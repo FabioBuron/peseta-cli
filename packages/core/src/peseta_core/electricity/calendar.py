@@ -63,6 +63,7 @@ def is_national_holiday_20td(day: date, *, include_good_friday: bool = False) ->
     return day in national_holidays_spain(day.year, include_good_friday=include_good_friday)
 
 
+@lru_cache(maxsize=512)
 def is_all_day_p3(day: date, *, include_good_friday: bool = False) -> bool:
     """Indica si todo el día es periodo valle P3 (sábado, domingo o festivo nacional)."""
     return day.weekday() >= 5 or is_national_holiday_20td(
@@ -107,8 +108,8 @@ def classify_power_period(
     return "P1"
 
 
-def hours_in_local_day(day: date, tz: ZoneInfo = MADRID_TZ) -> list[datetime]:
-    """Devuelve todas las horas locales reales del día (23, 24 o 25 en días DST)."""
+@lru_cache(maxsize=512)
+def _hours_in_local_day_cached(day: date, tz: ZoneInfo) -> tuple[datetime, ...]:
     midnight_local = datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz)
     cursor_utc = midnight_local.astimezone(UTC)
     hours: list[datetime] = []
@@ -118,7 +119,12 @@ def hours_in_local_day(day: date, tz: ZoneInfo = MADRID_TZ) -> list[datetime]:
             break
         hours.append(current_local)
         cursor_utc += timedelta(hours=1)
-    return hours
+    return tuple(hours)
+
+
+def hours_in_local_day(day: date, tz: ZoneInfo = MADRID_TZ) -> list[datetime]:
+    """Devuelve todas las horas locales reales del día (23, 24 o 25 en días DST)."""
+    return list(_hours_in_local_day_cached(day, tz))
 
 
 def resolve_datadis_hour(day: date, hour_index: int, tz: ZoneInfo = MADRID_TZ) -> datetime:

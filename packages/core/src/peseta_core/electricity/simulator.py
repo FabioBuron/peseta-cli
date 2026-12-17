@@ -9,8 +9,8 @@ from pydantic import BaseModel, Field
 
 from peseta_core.electricity.calendar import (
     MADRID_TZ,
-    classify_energy_period,
     classify_power_period,
+    is_all_day_p3,
 )
 from peseta_core.electricity.errors import ElectricityError
 from peseta_core.electricity.qr import CnmcQrInvoice
@@ -175,6 +175,8 @@ class ElectricitySimulationOutput(BaseModel):
 
 def _to_utc_key(dt: datetime) -> datetime:
     """Normaliza un datetime timezone-aware a UTC para cruces horarios exactos."""
+    if dt.tzinfo is UTC:
+        return dt
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ElectricityError("Todos los instantes horarios deben ser timezone-aware.")
     return dt.astimezone(UTC)
@@ -191,28 +193,35 @@ def _compute_hourly_energy(
     """Calcula energía y kWh totales de un subperiodo a partir de curva horaria."""
     energy_total = _DECIMAL_ZERO
     kwh_total = _DECIMAL_ZERO
+    is_indexed = tariff.mode in ("pvpc", "indexed")
+    p1_price = tariff.energy_p1_eur_kwh
+    p2_price = tariff.energy_p2_eur_kwh
+    p3_price = tariff.energy_p3_eur_kwh
 
     for point in hourly_consumption:
         utc_dt = _to_utc_key(point.ts_utc)
-        local_day = utc_dt.astimezone(MADRID_TZ).date()
+        local_dt = utc_dt.astimezone(MADRID_TZ)
+        local_day = local_dt.date()
         if not (sub_start <= local_day <= sub_end):
             continue
 
         kwh_total += point.kwh
-        if tariff.mode in ("pvpc", "indexed"):
+        if is_indexed:
             if price_map is None or utc_dt not in price_map:
                 raise ElectricityError(
                     f"Falta precio horario para {utc_dt.isoformat()} en tarifa {tariff.offer_id}."
                 )
             unit_price = price_map[utc_dt]
+        elif is_all_day_p3(local_day):
+            unit_price = p3_price
         else:
-            period = classify_energy_period(utc_dt)
-            if period == "P1":
-                unit_price = tariff.energy_p1_eur_kwh
-            elif period == "P2":
-                unit_price = tariff.energy_p2_eur_kwh
+            hour = local_dt.hour
+            if hour < 8:
+                unit_price = p3_price
+            elif (10 <= hour < 14) or (18 <= hour < 22):
+                unit_price = p1_price
             else:
-                unit_price = tariff.energy_p3_eur_kwh
+                unit_price = p2_price
         energy_total += point.kwh * unit_price
 
     return energy_total, kwh_total

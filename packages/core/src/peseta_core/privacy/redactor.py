@@ -146,6 +146,7 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         None,
     ),
 )
+_NON_DIGIT_RE = re.compile(r"\D")
 
 
 class PiiLeakError(ValueError):
@@ -184,7 +185,7 @@ def _canonical_key(entity_type: PiiEntityType, raw_value: str) -> str:
     if entity_type == "EMAIL":
         return raw_value.strip().lower()
     if entity_type == "TELEFONO":
-        digits = re.sub(r"\D", "", raw_value)
+        digits = _NON_DIGIT_RE.sub("", raw_value)
         if digits.startswith("0034") and len(digits) == 13:
             digits = digits[4:]
         elif digits.startswith("34") and len(digits) == 11:
@@ -253,16 +254,36 @@ def redact_pii(text: str) -> RedactionResult:
 
 
 def contains_pii(text: str) -> bool:
-    """Devuelve True si el texto contiene alguna entidad PII válida."""
-    return redact_pii(text).has_pii
+    """Devuelve True si el texto contiene alguna entidad PII válida sin construir copias."""
+    if not text:
+        return False
+    for _, pattern, validator in _PATTERNS:
+        for match in pattern.finditer(text):
+            if validator is None or validator(match.group(0)):
+                return True
+    return False
 
 
 def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
     """Bloquea el texto si contiene PII sin redactar sin filtrar valores en el error."""
-    result = redact_pii(text)
-    if result.has_pii:
-        found_types = ", ".join(sorted({finding.entity_type for finding in result.findings}))
+    if not text:
+        return text
+
+    occupied: list[tuple[int, int]] = []
+    found_types: set[PiiEntityType] = set()
+    for entity_type, pattern, validator in _PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if occupied and _overlaps(start, end, occupied):
+                continue
+            if validator is not None and not validator(match.group(0)):
+                continue
+            occupied.append((start, end))
+            found_types.add(entity_type)
+
+    if found_types:
+        found_summary = ", ".join(sorted(found_types))
         raise PiiLeakError(
-            f"PII detectada en {context} ({found_types}); bloqueado por política fail-closed."
+            f"PII detectada en {context} ({found_summary}); bloqueado por política fail-closed."
         )
     return text

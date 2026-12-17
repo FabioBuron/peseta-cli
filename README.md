@@ -153,6 +153,8 @@ uv run pytest -m "not evals and not integration" -v
 PESETA_EVAL_PROVIDER=openai uv run pytest -m evals -v
 ```
 
+Consulta las métricas de arranque CLI y *throughput* del núcleo determinista en [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py`).
+
 ---
 
 ## Estructura del monorepo (`uv` workspace)

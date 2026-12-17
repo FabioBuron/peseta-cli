@@ -16,7 +16,9 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 def normalize_grounding_text(text: str) -> str:
     """Normaliza guiones de salto de línea y colapsa espacios múltiples sin lógica difusa."""
-    joined = _HYPHEN_BREAK_RE.sub("", text.replace("\xa0", " "))
+    joined = text.replace("\xa0", " ") if "\xa0" in text else text
+    if "-" in joined:
+        joined = _HYPHEN_BREAK_RE.sub("", joined)
     return _WHITESPACE_RE.sub(" ", joined).strip()
 
 
@@ -25,8 +27,11 @@ def verify_grounding(
     quotes: Sequence[tuple[str, str, int]],
 ) -> GroundingReport:
     """Comprueba que cada cita literal existe en la página declarada tras normalización."""
+    needed_pages = {page_number for _, _, page_number in quotes}
     normalized_pages = {
-        page_num: normalize_grounding_text(text) for page_num, text in pages.items()
+        page_num: normalize_grounding_text(pages[page_num])
+        for page_num in needed_pages
+        if page_num in pages
     }
     verified_items: list[GroundingCheckItem] = []
     failed_items: list[GroundingCheckItem] = []

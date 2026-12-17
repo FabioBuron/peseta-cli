@@ -3,6 +3,7 @@
 import calendar
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel
@@ -87,8 +88,9 @@ def _build_gas_ruleset_table() -> tuple[GasFiscalRuleSet, ...]:
 GAS_FISCAL_RULESETS: tuple[GasFiscalRuleSet, ...] = _build_gas_ruleset_table()
 
 
+@lru_cache(maxsize=256)
 def get_gas_fiscal_ruleset(target_date: date, territory: Territory) -> GasFiscalRuleSet:
-    """Devuelve la regla fiscal de gas vigente para una fecha y territorio."""
+    """Devuelve (cacheado) la regla fiscal de gas vigente para una fecha y territorio."""
     for rule in GAS_FISCAL_RULESETS:
         if rule.territory != territory:
             continue
@@ -101,17 +103,12 @@ def get_gas_fiscal_ruleset(target_date: date, territory: Territory) -> GasFiscal
     )
 
 
-def split_gas_fiscal_subperiods(
+@lru_cache(maxsize=512)
+def _split_gas_fiscal_subperiods_cached(
     start_date: date,
     end_date: date,
     territory: Territory,
-) -> list[GasFiscalSubperiod]:
-    """Divide [start_date, end_date] inclusivo en subperiodos fiscales homogéneos de gas."""
-    if start_date > end_date:
-        raise ValueError(
-            f"Rango de fechas inválido en gas: {start_date.isoformat()} > {end_date.isoformat()}."
-        )
-
+) -> tuple[GasFiscalSubperiod, ...]:
     subperiods: list[GasFiscalSubperiod] = []
     cursor = start_date
     while cursor <= end_date:
@@ -134,4 +131,17 @@ def split_gas_fiscal_subperiods(
         )
         cursor = sub_end + timedelta(days=1)
 
-    return subperiods
+    return tuple(subperiods)
+
+
+def split_gas_fiscal_subperiods(
+    start_date: date,
+    end_date: date,
+    territory: Territory,
+) -> list[GasFiscalSubperiod]:
+    """Divide [start_date, end_date] inclusivo en subperiodos fiscales homogéneos de gas."""
+    if start_date > end_date:
+        raise ValueError(
+            f"Rango de fechas inválido en gas: {start_date.isoformat()} > {end_date.isoformat()}."
+        )
+    return list(_split_gas_fiscal_subperiods_cached(start_date, end_date, territory))

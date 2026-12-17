@@ -1,19 +1,18 @@
 """Orquestación de optimización de carburantes en ruta (demo, VPS y fallback ORS+MITECO)."""
 
+from __future__ import annotations
+
 import io
 import math
 import os
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-import httpx
-import segno
 from pydantic import BaseModel
 
-from peseta_cli.clients import MitecoClient, VpsClient, VpsUnavailableError
-from peseta_cli.storage import LocalDatabase
 from peseta_core.data import load_demo_profile
 from peseta_core.fuel import (
     FuelError,
@@ -27,6 +26,13 @@ from peseta_core.fuel import (
     parse_maps_url,
 )
 from peseta_core.privacy import assert_no_pii
+
+if TYPE_CHECKING:
+    import httpx
+
+    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.vps import VpsClient
+    from peseta_cli.storage.db import LocalDatabase
 
 _SHORT_HOSTS = frozenset({"maps.app.goo.gl", "goo.gl"})
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
@@ -45,6 +51,8 @@ class FuelOptimizationBundle(BaseModel):
 
 def render_qr_unicode(url: str) -> str:
     """Genera un código QR compacto en Unicode puro (sin escapes ANSI) con segno."""
+    import segno
+
     buf = io.StringIO()
     segno.make(url).terminal(out=buf, compact=True)
     return buf.getvalue().rstrip("\n")
@@ -52,6 +60,8 @@ def render_qr_unicode(url: str) -> str:
 
 def expand_maps_short_url(url: str, *, http_client: httpx.Client | None = None) -> str:
     """Sigue redirecciones HTTP de enlaces cortos de Maps sin hacer scraping HTML."""
+    import httpx
+
     current = url.strip()
     host = (urlparse(current).hostname or "").lower()
     if host not in _SHORT_HOSTS:
@@ -130,6 +140,8 @@ def _project_onto_polyline(
 
 
 def _ors_geocode(query: str, api_key: str, client: httpx.Client) -> GeoPoint:
+    import httpx
+
     cleaned = query.strip()
     if match := _COORDS_RE.fullmatch(cleaned):
         lat = float(match.group(1))
@@ -162,6 +174,8 @@ def _ors_route(
     api_key: str,
     client: httpx.Client,
 ) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
+    import httpx
+
     try:
         resp = client.post(
             f"{_ORS_BASE}/v2/directions/driving-car/geojson",
@@ -191,6 +205,10 @@ def _run_ors_miteco_fallback(
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
+    import httpx
+
+    from peseta_cli.clients.miteco import MitecoClient
+
     if request.origin and request.destination:
         origin_str = request.origin
         dest_str = request.destination
@@ -356,6 +374,9 @@ def run_fuel_optimization(
             "El cálculo real de rutas requiere conexión con el VPS (PESETA_API_URL) o "
             "ORS_API_KEY; usa --demo para probar offline."
         )
+
+    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.storage.db import LocalDatabase
 
     warnings: list[str] = []
     active_vps = vps_client if vps_client is not None else VpsClient.from_env()

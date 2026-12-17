@@ -14,6 +14,7 @@ _SPANISH_IBAN_RE = re.compile(r"^ES([0-9]{22})$")
 _CUPS_RE = re.compile(r"^ES([0-9]{16})([A-Z]{2})(?:[0-9][A-Z])?$")
 _MODERN_PLATE_RE = re.compile(r"^[0-9]{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$")
 _PROVINCIAL_PLATE_RE = re.compile(r"^([A-Z]{1,2})([0-9]{4})([A-Z]{1,2})$")
+_NORM_SEP_RE = re.compile(r"[\s-]+")
 
 SPANISH_PROVINCE_PREFIXES = frozenset(
     {
@@ -78,7 +79,7 @@ SPANISH_PROVINCE_PREFIXES = frozenset(
 
 def normalize_identifier(value: str) -> str:
     """Normaliza espacios, guiones y mayúsculas de un identificador."""
-    return re.sub(r"[\s-]+", "", value.strip().upper())
+    return _NORM_SEP_RE.sub("", value.strip().upper())
 
 
 def is_valid_dni_nie(value: str) -> bool:

@@ -1,18 +1,14 @@
 """Orquestación de simulación eléctrica 2.0TD para CLI y TUI."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
-from peseta_cli.ai.extractors import extract_invoice_from_pdf
-from peseta_cli.ai.privacy import LocalNerRedactor
-from peseta_cli.ai.providers import StructuredLlmClient, resolve_llm_client
-from peseta_cli.clients import PvpcFetchResult, ReePvpcClient, VpsClient, VpsUnavailableError
-from peseta_cli.clients.ree import resolve_ree_geo
-from peseta_cli.storage import LocalDatabase, mask_cups
 from peseta_core.data import load_curated_catalog, load_demo_profile
 from peseta_core.electricity import (
     MADRID_TZ,
@@ -32,8 +28,15 @@ from peseta_core.electricity import (
     simulate_bill,
 )
 from peseta_core.fiscal import round_eur, territory_from_postal_code
-from peseta_core.insurance import InvoicePdfExtracted
 from peseta_core.privacy import assert_no_pii
+
+if TYPE_CHECKING:
+    from peseta_cli.ai.privacy import LocalNerRedactor
+    from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient
+    from peseta_cli.clients.vps import VpsClient
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.insurance import InvoicePdfExtracted
 
 _PVPC_REGULATED_TARIFF = ElectricityTariff(
     offer_id="pvpc-20td",
@@ -82,6 +85,8 @@ def _mean_pvpc_by_period(prices: list[HourlyPricePoint]) -> tuple[Decimal, Decim
 
 def _run_demo_simulation() -> ElectricitySimulationBundle:
     """Ejecuta la simulación completa 100% offline sobre demo.json."""
+    from peseta_cli.storage.db import mask_cups
+
     demo = load_demo_profile()
     curated = load_curated_catalog()
     qr_demo = parse_cnmc_qr(demo.qr_url)
@@ -248,6 +253,9 @@ def run_electricity_simulation(
     pdf_ai_source: str | None = None
 
     if qr_invoice is None and pdf_invoice_path is not None:
+        from peseta_cli.ai.extractors import extract_invoice_from_pdf
+        from peseta_cli.ai.providers import resolve_llm_client
+
         active_llm: StructuredLlmClient = llm_client or resolve_llm_client(
             provider=ai_provider,
             model=ai_model,
@@ -307,6 +315,8 @@ def run_electricity_simulation(
     )
     if resolved_cups is None and maximeter_ds is not None:
         resolved_cups = maximeter_ds.cups
+    from peseta_cli.storage.db import LocalDatabase, mask_cups
+
     cups_masked = mask_cups(resolved_cups) if resolved_cups else None
 
     assumptions: list[str] = []
@@ -417,6 +427,9 @@ def run_electricity_simulation(
         hourly_ds=hourly_ds,
         maximeter_ds=maximeter_ds,
     )
+
+    from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient, resolve_ree_geo
+    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
 
     geo_id, _ = resolve_ree_geo(territory=territory, postal_code=resolved_cp)
     active_vps = (
