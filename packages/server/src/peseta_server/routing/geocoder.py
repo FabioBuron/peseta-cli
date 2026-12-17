@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from peseta_core.fuel.models import FuelError, GeoPoint
 from peseta_server.db.repository import GeocodeCacheEntry, ServerRepository
+from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
@@ -32,11 +33,15 @@ class GeocoderService:
         http_client: httpx.AsyncClient | None = None,
         base_url: str = "https://photon.komoot.io/api",
         ttl_days: int = 30,
+        max_retries: int = 2,
+        retry_delay: float = 0.2,
     ) -> None:
         self.repo = repo
         self._http_client = http_client
         self.base_url = base_url.rstrip("/")
         self.ttl_days = ttl_days
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
 
     async def geocode(
         self,
@@ -99,14 +104,18 @@ class GeocoderService:
     async def _fetch_remote(self, query: str) -> tuple[float, float, str, str]:
         """Consulta Photon (por defecto) o Nominatim si la URL apunta a Nominatim."""
         owns_client = self._http_client is None
-        client = self._http_client or httpx.AsyncClient(timeout=10.0)
+        client = self._http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
         try:
             is_nominatim = "nominatim" in self.base_url.lower()
             if is_nominatim:
-                resp = await client.get(
+                resp = await request_with_retry(
+                    client,
+                    "GET",
                     self.base_url,
                     params={"q": query, "format": "json", "limit": 1, "countrycodes": "es"},
-                    headers={"User-Agent": "peseta-server/0.1"},
+                    headers={"User-Agent": "peseta-server/0.2"},
+                    max_retries=self.max_retries,
+                    retry_delay=self.retry_delay,
                 )
                 resp.raise_for_status()
                 data = resp.json()
@@ -120,9 +129,13 @@ class GeocoderService:
                     "nominatim",
                 )
 
-            resp = await client.get(
+            resp = await request_with_retry(
+                client,
+                "GET",
                 self.base_url,
                 params={"q": query, "limit": 1, "lang": "es"},
+                max_retries=self.max_retries,
+                retry_delay=self.retry_delay,
             )
             resp.raise_for_status()
             payload = resp.json()

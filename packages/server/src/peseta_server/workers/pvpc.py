@@ -9,6 +9,7 @@ import httpx
 
 from peseta_core.electricity.calendar import MADRID_TZ, classify_energy_period, hours_in_local_day
 from peseta_server.db.repository import PvpcRow, ServerRepository
+from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 REE_PVPC_ENDPOINT = "https://apidatos.ree.es/es/datos/mercados/precios-mercados-tiempo-real"
 
@@ -78,16 +79,20 @@ async def ingest_pvpc_range(
     geo_id: int = 8741,
     geo_limit: str = "peninsular",
     http_client: httpx.AsyncClient | None = None,
+    max_retries: int = 2,
+    retry_delay: float = 0.2,
 ) -> int:
     """Descarga e inserta precios horarios PVPC por bloques mensuales."""
     owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=20.0)
+    client = http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
     total_persisted = 0
     try:
         for chunk_start, chunk_end in chunk_date_range_monthly(start_date, end_date):
             start_local = hours_in_local_day(chunk_start, MADRID_TZ)[0]
             end_local = hours_in_local_day(chunk_end, MADRID_TZ)[-1]
-            resp = await client.get(
+            resp = await request_with_retry(
+                client,
+                "GET",
                 REE_PVPC_ENDPOINT,
                 params={
                     "start_date": start_local.strftime("%Y-%m-%dT%H:%M"),
@@ -96,6 +101,8 @@ async def ingest_pvpc_range(
                     "geo_limit": geo_limit,
                     "geo_ids": str(geo_id),
                 },
+                max_retries=max_retries,
+                retry_delay=retry_delay,
             )
             resp.raise_for_status()
             payload = resp.json()
