@@ -1,0 +1,76 @@
+[project]
+name = "peseta-workspace"
+version = "0.2.0"
+description = "Monorepo de peseta (core, cli, server)"
+requires-python = ">=3.11"
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+peseta-core = { workspace = true }
+peseta = { workspace = true }
+peseta-server = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "peseta-core",
+    "peseta",
+    "peseta-server",
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "fpdf2>=2.8",
+    "pypdfium2>=4.30",
+    "pyyaml>=6.0",
+]
+evals = [
+    "fpdf2>=2.8",
+    "pypdfium2>=4.30",
+    "langfuse>=2.50",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["packages/core/src", "packages/cli/src", "packages/server/src", "tests", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+explicit_package_bases = true
+mypy_path = ["packages/core/src", "packages/cli/src", "packages/server/src"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "pypdfium2",
+    "pypdfium2.*",
+    "presidio_analyzer",
+    "presidio_analyzer.*",
+    "spacy",
+    "spacy.*",
+    "langfuse",
+    "langfuse.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+    "unit: Tests unitarios deterministas (0 EUR, sin red)",
+    "integration: Tests de integración con red, VPS o Docker",
+    "evals: Suite de evaluación LLM sobre Golden Dataset (Fase 2)",
+]

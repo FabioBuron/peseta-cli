@@ -1,0 +1,51 @@
+"""Script reproducible para generar capturas SVG de la TUI (--demo, 120x36)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from peseta_cli.tui import PesetaApp
+from peseta_core.privacy import assert_no_pii
+
+SCREENSHOTS_DIR = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
+
+_TAB_CAPTURES: tuple[tuple[str, str], ...] = (
+    ("1", "electricity.svg"),
+    ("2", "fuel.svg"),
+    ("3", "insurance.svg"),
+    ("4", "gas.svg"),
+)
+
+
+async def capture_all_tabs(output_dir: Path = SCREENSHOTS_DIR) -> list[Path]:
+    """Arranca PesetaApp(demo=True) en 120x36 y exporta un SVG limpio por cada pestaña."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    saved_paths: list[Path] = []
+
+    app = PesetaApp(demo=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        for key, filename in _TAB_CAPTURES:
+            await pilot.press(key)
+            await pilot.pause()
+            dest = Path(app.save_screenshot(filename=filename, path=str(output_dir)))
+            svg_text = dest.read_text(encoding="utf-8")
+            if "<svg" not in svg_text:
+                raise RuntimeError(f"La captura {dest} no contiene un SVG válido.")
+            assert_no_pii(svg_text, context=f"TUI screenshot {filename}")
+            saved_paths.append(dest)
+        await pilot.press("q")
+
+    return saved_paths
+
+
+def main() -> None:
+    """Genera las 4 capturas SVG de la TUI en docs/screenshots/."""
+    paths = asyncio.run(capture_all_tabs())
+    for path in paths:
+        print(f"Captura generada: {path} ({path.stat().st_size} bytes)")
+
+
+if __name__ == "__main__":
+    main()

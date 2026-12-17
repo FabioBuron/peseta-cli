@@ -1,0 +1,62 @@
+"""Auditoría determinista de pólizas, grounding literal y cálculo de preaviso legal."""
+
+from peseta_core.insurance.comparator import compare_insurance_policies
+from peseta_core.insurance.grounding import (
+    extract_invoice_pdf_grounding_quotes,
+    extract_policy_grounding_quotes,
+    normalize_grounding_text,
+    verify_grounding,
+    verify_invoice_pdf_grounding,
+    verify_policy_grounding,
+)
+from peseta_core.insurance.legal import calculate_legal_deadlines, subtract_calendar_months
+from peseta_core.insurance.models import (
+    CoverageItem,
+    DemoInsuranceScenario,
+    ExclusionClause,
+    ExclusionSeverity,
+    GroundedField,
+    GroundingCheckItem,
+    GroundingReport,
+    InsuranceAuditResult,
+    InsuranceError,
+    InsurancePolicyExtracted,
+    InvoicePdfExtracted,
+    LegalNoticeDeadlines,
+    NoticeWindowStatus,
+    PolicyComparisonItem,
+    PolicyGeneralConditions,
+    PolicyLineOfBusiness,
+    PolicyParticularConditions,
+    normalize_line_of_business,
+)
+
+__all__ = [
+    "CoverageItem",
+    "DemoInsuranceScenario",
+    "ExclusionClause",
+    "ExclusionSeverity",
+    "GroundedField",
+    "GroundingCheckItem",
+    "GroundingReport",
+    "InsuranceAuditResult",
+    "InsuranceError",
+    "InsurancePolicyExtracted",
+    "InvoicePdfExtracted",
+    "LegalNoticeDeadlines",
+    "NoticeWindowStatus",
+    "PolicyComparisonItem",
+    "PolicyGeneralConditions",
+    "PolicyLineOfBusiness",
+    "PolicyParticularConditions",
+    "calculate_legal_deadlines",
+    "compare_insurance_policies",
+    "extract_invoice_pdf_grounding_quotes",
+    "extract_policy_grounding_quotes",
+    "normalize_grounding_text",
+    "normalize_line_of_business",
+    "subtract_calendar_months",
+    "verify_grounding",
+    "verify_invoice_pdf_grounding",
+    "verify_policy_grounding",
+]

@@ -1,0 +1,1018 @@
+"""Interfaz TUI interactiva en Textual para Electricidad, Carburantes, Seguros y Gas."""
+
+import importlib.util
+import os
+from decimal import Decimal
+from typing import ClassVar
+
+from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Footer, Header, Static, TabbedContent, TabPane
+
+from peseta_cli.services.electricity import ElectricitySimulationBundle, run_electricity_simulation
+from peseta_cli.services.fuel import (
+    FuelOptimizationBundle,
+    render_qr_unicode,
+    run_fuel_optimization,
+)
+from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
+from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
+from peseta_core.fuel import RankedFuelStop, StationCandidate
+from peseta_core.insurance import PolicyComparisonItem
+
+_MODE_LABELS = {
+    "fixed_24h": "Fija 24h",
+    "three_periods": "3 tramos",
+    "indexed": "Indexada",
+    "pvpc": "Regulada PVPC",
+}
+
+
+def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str, str]:
+    """Inspecciona el estado operativo (modo, VPS y extra [ai]) sin importar librerías pesadas."""
+    mode_label = "--demo (100% offline)" if demo else "Live (datos locales/públicos)"
+    api_url = os.environ.get("PESETA_API_URL", "").strip()
+    if demo:
+        vps_status = "Inactivo en --demo (offline)"
+    elif not api_url:
+        vps_status = "Sin PESETA_API_URL (fallback directo REE/MITECO)"
+    elif degraded:
+        vps_status = f"Degradado (fallback activo sobre {api_url})"
+    else:
+        vps_status = f"Configurado ({api_url})"
+
+    has_pdf = importlib.util.find_spec("pypdfium2") is not None
+    has_spacy = importlib.util.find_spec("spacy") is not None
+    has_presidio = importlib.util.find_spec("presidio_analyzer") is not None
+    if has_pdf and has_spacy and has_presidio:
+        ai_status = "Disponible (pypdfium2 + Presidio/spaCy)"
+    else:
+        ai_status = "No instalado (base ligera; instala peseta\\[ai] bajo demanda)"
+    return mode_label, vps_status, ai_status
+
+
+class HelpModalScreen(ModalScreen[None]):
+    """Pantalla modal de ayuda con atajos, guía de pestañas y estado del entorno."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "dismiss_modal", "Cerrar"),
+        Binding("question_mark", "dismiss_modal", "Cerrar"),
+        Binding("enter", "dismiss_modal", "Cerrar"),
+    ]
+
+    DEFAULT_CSS: ClassVar[str] = """
+    HelpModalScreen {
+        align: center middle;
+        background: rgba(15, 23, 42, 0.80);
+    }
+
+    #help-dialog {
+        width: 80;
+        max-width: 94%;
+        height: auto;
+        max-height: 88%;
+        border: round #38bdf8;
+        background: #1e293b;
+        color: #e2e8f0;
+        padding: 1 2;
+        overflow-y: auto;
+    }
+    """
+
+    def __init__(self, *, mode_label: str, vps_status: str, ai_status: str) -> None:
+        super().__init__()
+        self._mode_label = mode_label
+        self._vps_status = vps_status
+        self._ai_status = ai_status
+
+    def compose(self) -> ComposeResult:
+        """Compone el cuadro de ayuda modal sin alterar el estado de la app."""
+        content = (
+            "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
+            "[bold]Atajos de teclado:[/bold]\n"
+            "  • [bold]1 / 2 / 3 / 4[/bold]  Cambiar entre Electricidad, Fuel, Seguros y Gas\n"
+            "  • [bold]↑ / ↓[/bold]          Navegar por filas de tarifas, paradas o pólizas\n"
+            "  • [bold]r[/bold]              Alternar detalle de subperiodos fiscales\n"
+            "  • [bold]?[/bold]              Abrir o cerrar esta pantalla de ayuda\n"
+            "  • [bold]q[/bold]              Salir de peseta\n\n"
+            "[bold]Verticales disponibles:[/bold]\n"
+            "  1. [cyan]Electricidad 2.0TD[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
+            "  2. [cyan]Carburantes[/cyan]: paradas en ruta con desvío real, ahorro y QR Maps\n"
+            "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
+            "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n\n"
+            "[bold]Estado actual del entorno:[/bold]\n"
+            f"  • Modo:        {self._mode_label}\n"
+            f"  • VPS:         {self._vps_status}\n"
+            f"  • peseta\\[ai]:  {self._ai_status}\n\n"
+            "[dim]Pulsa Esc, ? o Enter para cerrar esta ventana.[/dim]"
+        )
+        with Vertical(id="help-dialog"):
+            yield Static(content, id="help-modal-body")
+
+    def action_dismiss_modal(self) -> None:
+        """Cierra la modal sin salir de la aplicación principal."""
+        self.dismiss(None)
+
+
+class PesetaApp(App[None]):
+    """Aplicación TUI principal de peseta (Electricidad 2.0TD, Carburantes, Seguros y Gas)."""
+
+    TITLE = "peseta — Auditor y Optimizador Local-First"
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("q", "quit", "Salir"),
+        Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
+        Binding("question_mark", "show_help", "Ayuda", key_display="?"),
+        Binding("1", "show_tab('tab-electricity')", "Electricidad"),
+        Binding("2", "show_tab('tab-fuel')", "Carburantes"),
+        Binding("3", "show_tab('tab-insurance')", "Seguros"),
+        Binding("4", "show_tab('tab-gas')", "Gas"),
+    ]
+
+    DEFAULT_CSS: ClassVar[str] = """
+    Screen {
+        background: #0f172a;
+        color: #e2e8f0;
+    }
+
+    #global-summary-bar {
+        height: 1;
+        background: #1e293b;
+        color: #e2e8f0;
+        padding: 0 1;
+        margin: 0 1;
+    }
+
+    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row {
+        height: 5;
+        margin: 0 1;
+    }
+
+    .kpi-card {
+        width: 1fr;
+        height: 100%;
+        border: round #38bdf8;
+        background: #1e293b;
+        padding: 0 1;
+        margin-right: 1;
+    }
+
+    .kpi-card:last-child {
+        margin-right: 0;
+    }
+
+    #main-tabs {
+        height: 1fr;
+        margin: 0 1;
+    }
+
+    #tariffs-table, #fuel-table, #insurance-table, #gas-table {
+        height: 9;
+        min-height: 6;
+        border: round #475569;
+        background: #0f172a;
+    }
+
+    #details-row, #fuel-details-row, #insurance-details-row, #gas-details-row {
+        height: 1fr;
+        min-height: 6;
+        margin-top: 1;
+    }
+
+    .detail-box {
+        width: 1fr;
+        height: 100%;
+        border: round #475569;
+        background: #1e293b;
+        padding: 0 1;
+        margin-right: 1;
+        overflow-y: auto;
+    }
+
+    .detail-box:last-child {
+        margin-right: 0;
+    }
+    """
+
+    def __init__(
+        self,
+        *,
+        demo: bool = False,
+        bundle: ElectricitySimulationBundle | None = None,
+        fuel_bundle: FuelOptimizationBundle | None = None,
+        insurance_bundle: InsuranceAuditBundle | None = None,
+        gas_bundle: GasSimulationBundle | None = None,
+    ) -> None:
+        super().__init__()
+        self._demo = demo
+        self._bundle = bundle
+        self._fuel_bundle = fuel_bundle
+        self._insurance_bundle = insurance_bundle
+        self._gas_bundle = gas_bundle
+        self._detailed_breakdown = False
+        self._row_offer_ids: list[str] = []
+        self._selected_offer_id: str | None = None
+        self._gas_offer_ids: list[str] = []
+        self._selected_gas_offer_id: str | None = None
+        self._fuel_rows_by_id: dict[
+            str, tuple[str, RankedFuelStop | None, StationCandidate | None]
+        ] = {}
+        self._insurance_rows_by_id: dict[str, PolicyComparisonItem | None] = {}
+
+    def compose(self) -> ComposeResult:
+        """Compone la barra de resumen global y las 4 pestañas verticales."""
+        yield Header(show_clock=False)
+        yield Static("", id="global-summary-bar")
+
+        with TabbedContent(id="main-tabs", initial="tab-electricity"):
+            with TabPane("Electricidad", id="tab-electricity"):
+                with Horizontal(id="kpi-row"):
+                    yield Static("", id="kpi-annual-spend", classes="kpi-card")
+                    yield Static("", id="kpi-best-offer", classes="kpi-card")
+                    yield Static("", id="kpi-savings", classes="kpi-card")
+                    yield Static("", id="kpi-power", classes="kpi-card")
+                yield DataTable(id="tariffs-table", cursor_type="row")
+                with Horizontal(id="details-row"):
+                    yield Static("", id="fiscal-breakdown", classes="detail-box")
+                    yield Static("", id="warnings-panel", classes="detail-box")
+
+            with TabPane("Carburantes", id="tab-fuel"):
+                with Horizontal(id="fuel-kpi-row"):
+                    yield Static("", id="fuel-kpi-route", classes="kpi-card")
+                    yield Static("", id="fuel-kpi-cost", classes="kpi-card")
+                    yield Static("", id="fuel-kpi-savings", classes="kpi-card")
+                    yield Static("", id="fuel-kpi-detour", classes="kpi-card")
+                yield DataTable(id="fuel-table", cursor_type="row")
+                with Horizontal(id="fuel-details-row"):
+                    yield Static("", id="fuel-stop-detail", classes="detail-box")
+                    yield Static("", id="fuel-qr-panel", classes="detail-box")
+
+            with TabPane("Seguros", id="tab-insurance"):
+                with Horizontal(id="insurance-kpi-row"):
+                    yield Static("", id="ins-kpi-current", classes="kpi-card")
+                    yield Static("", id="ins-kpi-best", classes="kpi-card")
+                    yield Static("", id="ins-kpi-savings", classes="kpi-card")
+                    yield Static("", id="ins-kpi-deadline", classes="kpi-card")
+                yield DataTable(id="insurance-table", cursor_type="row")
+                with Horizontal(id="insurance-details-row"):
+                    yield Static("", id="ins-detail-panel", classes="detail-box")
+                    yield Static("", id="ins-exclusions-panel", classes="detail-box")
+
+            with TabPane("Gas", id="tab-gas"):
+                with Horizontal(id="gas-kpi-row"):
+                    yield Static("", id="gas-kpi-spend", classes="kpi-card")
+                    yield Static("", id="gas-kpi-best", classes="kpi-card")
+                    yield Static("", id="gas-kpi-savings", classes="kpi-card")
+                    yield Static("", id="gas-kpi-toll", classes="kpi-card")
+                yield DataTable(id="gas-table", cursor_type="row")
+                with Horizontal(id="gas-details-row"):
+                    yield Static("", id="gas-fiscal-breakdown", classes="detail-box")
+                    yield Static("", id="gas-warnings-panel", classes="detail-box")
+
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Carga las vistas iniciales al montar la aplicación."""
+        if self._bundle is None:
+            self._bundle = run_electricity_simulation(demo=self._demo)
+        if self._fuel_bundle is None and self._demo:
+            self._fuel_bundle = run_fuel_optimization(demo=True)
+        if self._insurance_bundle is None and self._demo:
+            self._insurance_bundle = run_insurance_audit(demo=True)
+        if self._gas_bundle is None and self._demo:
+            self._gas_bundle = run_gas_simulation(demo=True)
+
+        if self._demo:
+            self.sub_title = f"MODO DEMO OFFLINE · {self._bundle.profile_label}"
+        else:
+            self.sub_title = self._bundle.profile_label
+
+        self._render_global_summary()
+        self._render_kpis()
+        self._populate_table()
+        self._render_warnings()
+
+        if self._row_offer_ids:
+            self._selected_offer_id = self._row_offer_ids[0]
+            self._render_fiscal_breakdown(self._selected_offer_id)
+
+        self._render_fuel_view()
+        self._render_insurance_view()
+        self._render_gas_view()
+
+        table = self.query_one("#tariffs-table", DataTable)
+        table.focus()
+
+    def _render_global_summary(self) -> None:
+        elec_sav = Decimal("0.00")
+        if self._bundle is not None:
+            rep = self._bundle.output.report
+            t_sav = rep.best_offer.savings_annual_eur if rep.best_offer else Decimal("0.00")
+            p_sav = rep.power_recommendation.estimated_annual_savings_eur
+            elec_sav = max(Decimal("0.00"), t_sav) + max(Decimal("0.00"), p_sav)
+
+        gas_sav = Decimal("0.00")
+        if self._gas_bundle is not None and self._gas_bundle.output.best_offer is not None:
+            gas_sav = max(Decimal("0.00"), self._gas_bundle.output.best_offer.savings_annual_eur)
+
+        ins_sav = Decimal("0.00")
+        if self._insurance_bundle is not None:
+            ins_sav = max(Decimal("0.00"), self._insurance_bundle.result.best_annual_savings_eur)
+
+        fuel_sav = Decimal("0.00")
+        if self._fuel_bundle is not None and self._fuel_bundle.result.best_stop is not None:
+            fuel_sav = max(
+                Decimal("0.00"),
+                self._fuel_bundle.result.best_stop.estimated_savings_eur,
+            )
+
+        combined = elec_sav + gas_sav + ins_sav
+        badge = "DEMO OFFLINE" if self._demo else "LIVE"
+        self.query_one("#global-summary-bar", Static).update(
+            f"[bold #4ade80]Ahorro anual combinado: {combined:.2f} EUR/año[/bold #4ade80] "
+            f"[dim](Luz {elec_sav:.2f} + Gas {gas_sav:.2f} + Seguros {ins_sav:.2f} | "
+            f"Ruta +{fuel_sav:.2f} EUR)[/dim] · [bold #38bdf8]\\[{badge}][/bold #38bdf8] · "
+            "[dim]? Ayuda[/dim]"
+        )
+
+    def _render_kpis(self) -> None:
+        assert self._bundle is not None
+        out = self._bundle.output
+        report = out.report
+        proj_tag = " (proy.)" if out.is_annual_projection else ""
+
+        self.query_one("#kpi-annual-spend", Static).update(
+            f"[bold #38bdf8]Gasto anual actual{proj_tag}[/bold #38bdf8]\n"
+            f"[bold]{report.baseline_annualized_eur:.2f} EUR/año[/bold]\n"
+            f"[dim]Periodo ({out.billing_days}d): {report.baseline_total_eur:.2f} EUR[/dim]"
+        )
+
+        if report.best_offer is not None:
+            best = report.best_offer
+            best_text = (
+                f"[bold #38bdf8]Mejor oferta[/bold #38bdf8]\n"
+                f"[bold]{best.marketer}[/bold] ({best.annualized_eur:.2f} EUR/año)\n"
+                f"[dim]{best.tariff_name} · {_MODE_LABELS[best.mode]}[/dim]"
+            )
+            tariff_savings = best.savings_annual_eur
+        else:
+            best_text = "[bold #38bdf8]Mejor oferta[/bold #38bdf8]\nSin ofertas"
+            tariff_savings = report.power_recommendation.estimated_annual_savings_eur
+
+        self.query_one("#kpi-best-offer", Static).update(best_text)
+
+        power = report.power_recommendation
+        total_potential = tariff_savings + max(power.estimated_annual_savings_eur, Decimal("0"))
+        self.query_one("#kpi-savings", Static).update(
+            f"[bold #4ade80]Ahorro potencial anual{proj_tag}[/bold #4ade80]\n"
+            f"[bold #4ade80]{total_potential:.2f} EUR/año[/bold #4ade80]\n"
+            f"[dim]Tarifa: {tariff_savings:.2f} + "
+            f"Potencia: {power.estimated_annual_savings_eur:.2f}[/dim]"
+        )
+
+        conf_label = (
+            "[green]EXACTA (Maxímetro)[/green]"
+            if power.confidence == "exact"
+            else "[yellow]ORIENTATIVA (Sin maxímetro)[/yellow]"
+        )
+        self.query_one("#kpi-power", Static).update(
+            f"[bold #38bdf8]Potencia contratada[/bold #38bdf8]\n"
+            f"{power.current_p1_kw}/{power.current_p2_kw} → "
+            f"[bold]{power.recommended_p1_kw}/{power.recommended_p2_kw} kW[/bold]\n"
+            f"{conf_label}"
+        )
+
+    def _populate_table(self) -> None:
+        assert self._bundle is not None
+        table: DataTable[str] = self.query_one("#tariffs-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "#",
+            "Comercializadora",
+            "Tarifa",
+            "Modalidad",
+            "Periodo (EUR)",
+            "Anual (EUR)",
+            "Ahorro/año (EUR)",
+        )
+        self._row_offer_ids = []
+        for item in self._bundle.output.report.comparisons:
+            self._row_offer_ids.append(item.offer_id)
+            table.add_row(
+                str(item.rank),
+                item.marketer,
+                item.tariff_name,
+                _MODE_LABELS[item.mode],
+                f"{item.simulated_total_eur:.2f}",
+                f"{item.annualized_eur:.2f}",
+                f"{item.savings_annual_eur:+.2f}",
+                key=item.offer_id,
+            )
+
+    def _render_fiscal_breakdown(self, offer_id: str) -> None:
+        assert self._bundle is not None
+        sim = self._bundle.simulations_by_offer.get(offer_id)
+        widget = self.query_one("#fiscal-breakdown", Static)
+        if sim is None:
+            widget.update("Sin desglose disponible para la oferta seleccionada.")
+            return
+
+        lines = [
+            f"[bold #38bdf8]Desglose fiscal — {sim.marketer} ({sim.tariff_name})[/bold #38bdf8]",
+            f"Periodo: {sim.start_date.isoformat()} .. {sim.end_date.isoformat()} "
+            f"({sim.billing_days} días · {sim.territory})",
+            f"Potencia: {sim.power_eur:.2f} EUR  |  Energía ({sim.total_kwh:.2f} kWh): "
+            f"{sim.energy_eur:.2f} EUR",
+            f"Financ. Bono Social: {sim.bono_social_financing_eur:.2f} EUR  |  "
+            f"Dto. Bono Social: -{sim.bono_social_discount_eur:.2f} EUR",
+            f"IEE: {sim.iee_eur:.2f} EUR  |  Alquiler contador: {sim.meter_rental_eur:.2f} EUR  |  "
+            f"IVA/IGIC/IPSI: {sim.vat_eur:.2f} EUR",
+            f"[bold]Total periodo: {sim.total_eur:.2f} EUR[/bold]  "
+            f"([dim]Anualizado: {sim.annualized_eur:.2f} EUR[/dim])",
+        ]
+
+        if self._detailed_breakdown:
+            lines.append("\n[bold]Subperiodos fiscales:[/bold]")
+            for sub in sim.subperiods:
+                lines.append(
+                    f"• {sub.start_date}..{sub.end_date} ({sub.days}/{sub.days_in_year}d): "
+                    f"IEE={sub.iee_rate:.4%}, Imp={sub.vat_rate:.0%}, "
+                    f"Subtotal={sub.subtotal_eur:.2f} EUR"
+                )
+        else:
+            lines.append("\n[dim]Pulsa 'r' para ver el detalle por subperiodo fiscal.[/dim]")
+
+        widget.update("\n".join(lines))
+
+    def _render_warnings(self) -> None:
+        assert self._bundle is not None
+        out = self._bundle.output
+        lines = ["[bold #fbbf24]Avisos y supuestos[/bold #fbbf24]"]
+        if out.projection_note:
+            lines.append(f"• [yellow]{out.projection_note}[/yellow]")
+        for warning in out.warnings:
+            lines.append(f"• [yellow]{warning}[/yellow]")
+        for assumption in out.assumptions:
+            lines.append(f"• [dim]{assumption}[/dim]")
+        lines.append(f"\n[dim]Fuente: {out.source}[/dim]")
+        self.query_one("#warnings-panel", Static).update("\n".join(lines))
+
+    def _render_fuel_view(self) -> None:
+        table: DataTable[str] = self.query_one("#fuel-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "Estado",
+            "Estación",
+            "Municipio",
+            "Precio €/L",
+            "Dist. origen",
+            "Desvío",
+            "Coste neto",
+        )
+        self._fuel_rows_by_id = {}
+
+        if self._fuel_bundle is None:
+            self.query_one("#fuel-kpi-route", Static).update(
+                "[bold #38bdf8]Ruta[/bold #38bdf8]\nEjecuta 'peseta fuel optimize' o '--demo'"
+            )
+            self.query_one("#fuel-kpi-cost", Static).update(
+                "[bold #38bdf8]Coste neto[/bold #38bdf8]\n—"
+            )
+            self.query_one("#fuel-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro[/bold #4ade80]\n—"
+            )
+            self.query_one("#fuel-kpi-detour", Static).update(
+                "[bold #38bdf8]Desvío[/bold #38bdf8]\n—"
+            )
+            self.query_one("#fuel-stop-detail", Static).update(
+                "Sin ruta de carburantes cargada en esta sesión."
+            )
+            self.query_one("#fuel-qr-panel", Static).update(
+                "Usa 'peseta --demo' para ver la ruta demo."
+            )
+            return
+
+        res = self._fuel_bundle.result
+        self.query_one("#fuel-kpi-route", Static).update(
+            f"[bold #38bdf8]Ruta ({res.fuel_type})[/bold #38bdf8]\n"
+            f"[bold]{self._fuel_bundle.scenario_label}[/bold]\n"
+            f"[dim]{res.base_distance_km} km · {res.liters_to_refuel} L[/dim]"
+        )
+
+        if res.best_stop is not None:
+            best = res.best_stop
+            self.query_one("#fuel-kpi-cost", Static).update(
+                f"[bold #38bdf8]Coste neto óptimo[/bold #38bdf8]\n"
+                f"[bold]{best.net_cost_eur:.2f} EUR[/bold]\n"
+                f"[dim]{best.rotulo} ({best.price_eur_l:.3f} €/L)[/dim]"
+            )
+            self.query_one("#fuel-kpi-savings", Static).update(
+                f"[bold #4ade80]Ahorro vs media ruta[/bold #4ade80]\n"
+                f"[bold #4ade80]{best.estimated_savings_eur:+.2f} EUR[/bold #4ade80]\n"
+                f"[dim]Media corredor: {res.corridor_avg_price_eur_l:.3f} €/L[/dim]"
+            )
+            self.query_one("#fuel-kpi-detour", Static).update(
+                f"[bold #38bdf8]Desvío real[/bold #38bdf8]\n"
+                f"[bold]+{best.extra_km:.1f} km / +{best.extra_min:.1f} min[/bold]\n"
+                f"[dim]Combustible desvío: {best.detour_fuel_l:.3f} L[/dim]"
+            )
+        else:
+            self.query_one("#fuel-kpi-cost", Static).update(
+                "[bold #38bdf8]Coste neto[/bold #38bdf8]\nSin parada"
+            )
+            self.query_one("#fuel-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro[/bold #4ade80]\n0.00 EUR"
+            )
+            self.query_one("#fuel-kpi-detour", Static).update(
+                "[bold #38bdf8]Desvío[/bold #38bdf8]\n—"
+            )
+
+        ranked_ids = {stop.station_id for stop in res.stops}
+        for stop in res.stops:
+            if stop.rank == 1:
+                status = "#1 ÓPTIMA"
+            elif stop.extra_km >= Decimal("5.0"):
+                status = f"#{stop.rank} PENALIZADA"
+            else:
+                status = f"#{stop.rank} VÁLIDA"
+            self._fuel_rows_by_id[stop.station_id] = (status, stop, None)
+            table.add_row(
+                status,
+                stop.rotulo,
+                stop.municipality,
+                f"{stop.price_eur_l:.3f}",
+                f"{stop.distance_from_origin_km:.1f} km",
+                f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} m",
+                f"{stop.net_cost_eur:.2f} EUR",
+                key=stop.station_id,
+            )
+
+        for cand in self._fuel_bundle.all_candidates:
+            if cand.station_id in ranked_ids:
+                continue
+            status = "DESCARTADA (Autonomía)"
+            self._fuel_rows_by_id[cand.station_id] = (status, None, cand)
+            table.add_row(
+                status,
+                cand.rotulo,
+                cand.municipality,
+                f"{cand.price_eur_l:.3f}",
+                f"{cand.distance_from_origin_km:.1f} km",
+                f"+{cand.extra_km:.1f} km",
+                "Fuera rango",
+                key=cand.station_id,
+            )
+
+        first_key = next(iter(self._fuel_rows_by_id), None)
+        if first_key is not None:
+            self._render_fuel_stop_detail(first_key)
+
+    def _render_fuel_stop_detail(self, station_id: str) -> None:
+        if self._fuel_bundle is None or station_id not in self._fuel_rows_by_id:
+            return
+        res = self._fuel_bundle.result
+        status, stop, cand = self._fuel_rows_by_id[station_id]
+        detail_widget = self.query_one("#fuel-stop-detail", Static)
+        qr_widget = self.query_one("#fuel-qr-panel", Static)
+
+        if stop is not None:
+            detail_lines = [
+                f"[bold #38bdf8]{stop.rotulo}[/bold #38bdf8] ({status})",
+                f"{stop.address} · {stop.municipality} ({stop.province}) · {stop.schedule}",
+                f"Repostaje: {stop.refuel_cost_eur:.2f} EUR + Desvío "
+                f"({stop.detour_fuel_l:.3f} L): {stop.detour_fuel_cost_eur:.2f} EUR = "
+                f"[bold]{stop.net_cost_eur:.2f} EUR[/bold]",
+                f"Ahorro estimado frente a media: "
+                f"[bold]{stop.estimated_savings_eur:+.2f} EUR[/bold]",
+                f"Google Maps: {stop.google_maps_url}",
+                f"Apple Maps:  {stop.apple_maps_url}",
+            ]
+            for warn in res.warnings:
+                detail_lines.append(f"[yellow]• {warn}[/yellow]")
+            detail_widget.update("\n".join(detail_lines))
+
+            qr_text = render_qr_unicode(stop.google_maps_url)
+            qr_widget.update(
+                f"[bold #38bdf8]QR Google Maps ({stop.rotulo})[/bold #38bdf8]\n{qr_text}"
+            )
+            return
+
+        if cand is not None:
+            safe_km = (
+                (res.remaining_range_km * Decimal("0.90")).quantize(Decimal("0.1"))
+                if res.remaining_range_km is not None
+                else None
+            )
+            detail_widget.update(
+                f"[bold #f87171]{cand.rotulo}[/bold #f87171] ({status})\n"
+                f"{cand.address} · {cand.municipality} ({cand.province})\n"
+                f"Distancia desde origen: {cand.distance_from_origin_km:.1f} km "
+                f"(límite seguro 90% autonomía: {safe_km} km).\n"
+                "Descartada automáticamente para evitar quedarte sin combustible."
+            )
+            best_url = res.best_stop.google_maps_url if res.best_stop else ""
+            if best_url and res.best_stop is not None:
+                qr_text = render_qr_unicode(best_url)
+                qr_widget.update(
+                    f"[bold #38bdf8]QR Parada óptima ({res.best_stop.rotulo})[/bold #38bdf8]\n"
+                    f"{qr_text}"
+                )
+            else:
+                qr_widget.update("Sin parada válida para generar QR.")
+
+    def _render_insurance_view(self) -> None:
+        table: DataTable[str] = self.query_one("#insurance-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "Pos.",
+            "Aseguradora",
+            "Producto",
+            "Prima/año",
+            "Ahorro/año",
+            "Franquicia",
+            "Estado cobertura",
+        )
+        self._insurance_rows_by_id = {}
+
+        if self._insurance_bundle is None:
+            self.query_one("#ins-kpi-current", Static).update(
+                "[bold #38bdf8]Póliza actual[/bold #38bdf8]\n"
+                "Ejecuta 'peseta insurance audit' o '--demo'"
+            )
+            self.query_one("#ins-kpi-best", Static).update(
+                "[bold #38bdf8]Mejor presupuesto[/bold #38bdf8]\n—"
+            )
+            self.query_one("#ins-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro potencial[/bold #4ade80]\n—"
+            )
+            self.query_one("#ins-kpi-deadline", Static).update(
+                "[bold #fbbf24]Preaviso art. 22 LCS[/bold #fbbf24]\n—"
+            )
+            self.query_one("#ins-detail-panel", Static).update(
+                "Sin auditoría de seguros cargada en esta sesión."
+            )
+            self.query_one("#ins-exclusions-panel", Static).update(
+                "Usa 'peseta --demo' para explorar la auditoría de pólizas offline."
+            )
+            return
+
+        res = self._insurance_bundle.result
+        curr = res.current_policy.particular_conditions
+        deadlines = res.legal_deadlines
+
+        self.query_one("#ins-kpi-current", Static).update(
+            f"[bold #38bdf8]Prima actual ({res.line_of_business})[/bold #38bdf8]\n"
+            f"[bold]{curr.annual_premium_eur.value:.2f} EUR/año[/bold]\n"
+            f"[dim]{curr.insurer} (pág. {curr.annual_premium_eur.page_number})[/dim]"
+        )
+
+        if res.best_quote is not None:
+            best = res.best_quote
+            trap_note = " · ALERTA COBERTURA" if best.has_coverage_trap else " · Equivalente"
+            self.query_one("#ins-kpi-best", Static).update(
+                f"[bold #38bdf8]Mejor presupuesto[/bold #38bdf8]\n"
+                f"[bold]{best.insurer}[/bold] ({best.annual_premium_eur:.2f} EUR)\n"
+                f"[dim]{best.product_name}{trap_note}[/dim]"
+            )
+            self.query_one("#ins-kpi-savings", Static).update(
+                f"[bold #4ade80]Ahorro bruto máx.[/bold #4ade80]\n"
+                f"[bold #4ade80]{res.best_annual_savings_eur:+.2f} EUR/año[/bold #4ade80]\n"
+                f"[dim]Presupuesto #{best.rank} frente a actual[/dim]"
+            )
+        else:
+            self.query_one("#ins-kpi-best", Static).update(
+                "[bold #38bdf8]Mejor presupuesto[/bold #38bdf8]\n—"
+            )
+            self.query_one("#ins-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro bruto máx.[/bold #4ade80]\n0.00 EUR/año"
+            )
+
+        status_color = "#f87171" if deadlines.status != "SAFE" else "#4ade80"
+        self.query_one("#ins-kpi-deadline", Static).update(
+            f"[bold {status_color}]Preaviso legal ({deadlines.status})[/bold {status_color}]\n"
+            f"[bold]{deadlines.policyholder_cancel_deadline.isoformat()}[/bold] "
+            f"({deadlines.days_until_cancel_deadline} d)\n"
+            f"[dim]Vence: {deadlines.expiry_date.isoformat()} · Art. 22 LCS[/dim]"
+        )
+
+        curr_ded = (
+            f"{curr.general_deductible_eur.value:.2f} EUR"
+            if curr.general_deductible_eur is not None
+            else "—"
+        )
+        self._insurance_rows_by_id["current"] = None
+        table.add_row(
+            "ACTUAL",
+            curr.insurer,
+            curr.product_name,
+            f"{curr.annual_premium_eur.value:.2f} EUR",
+            "0.00 EUR",
+            curr_ded,
+            "Póliza vigente",
+            key="current",
+        )
+
+        for item in res.comparisons:
+            ded_str = (
+                f"{item.general_deductible_eur:.2f} EUR"
+                if item.general_deductible_eur is not None
+                else "—"
+            )
+            state = "TRAMPA COBERTURA" if item.has_coverage_trap else "EQUIVALENTE"
+            self._insurance_rows_by_id[item.quote_id] = item
+            table.add_row(
+                f"#{item.rank}",
+                item.insurer,
+                item.product_name,
+                f"{item.annual_premium_eur:.2f} EUR",
+                f"{item.annual_savings_eur:+.2f} EUR",
+                ded_str,
+                state,
+                key=item.quote_id,
+            )
+
+        initial_key = res.comparisons[0].quote_id if res.comparisons else "current"
+        self._render_insurance_row_detail(initial_key)
+
+    def _render_insurance_row_detail(self, row_key: str) -> None:
+        if self._insurance_bundle is None or row_key not in self._insurance_rows_by_id:
+            return
+
+        res = self._insurance_bundle.result
+        deadlines = res.legal_deadlines
+        item = self._insurance_rows_by_id[row_key]
+        detail_widget = self.query_one("#ins-detail-panel", Static)
+        excl_widget = self.query_one("#ins-exclusions-panel", Static)
+
+        if item is None:
+            policy = res.current_policy
+            pc = policy.particular_conditions
+            detail_lines = [
+                f"[bold #38bdf8]Póliza vigente — {pc.insurer} ({pc.product_name})[/bold #38bdf8]",
+                f"Prima anual: {pc.annual_premium_eur.value:.2f} EUR "
+                f"(pág. {pc.annual_premium_eur.page_number})",
+                f"Vencimiento: {deadlines.expiry_date.isoformat()} "
+                f"(pág. {pc.expiry_date.page_number})",
+                "Límite baja tomador (1 mes): "
+                f"{deadlines.policyholder_cancel_deadline.isoformat()}",
+                "Límite subida aseguradora (2 meses): "
+                f"{deadlines.insurer_notice_deadline.isoformat()}",
+                "\n[bold]Coberturas incluidas:[/bold]",
+            ]
+            for cov in pc.coverages:
+                detail_lines.append(f'• {cov.name} (pág. {cov.page_number}): "{cov.source_quote}"')
+        else:
+            policy = item.policy
+            pc = policy.particular_conditions
+            detail_lines = [
+                f"[bold #38bdf8]#{item.rank} {item.insurer} — {item.product_name}[/bold #38bdf8]",
+                f"Prima anual: {item.annual_premium_eur:.2f} EUR "
+                f"(Ahorro: [bold]{item.annual_savings_eur:+.2f} EUR/año[/bold])",
+                f"Preaviso legal tomador: {deadlines.policyholder_cancel_deadline.isoformat()} "
+                f"[{deadlines.status}]",
+            ]
+            if item.coverage_alerts:
+                detail_lines.append(
+                    "\n[bold #f87171]Alertas de cobertura y trampas:[/bold #f87171]"
+                )
+                for alert in item.coverage_alerts:
+                    detail_lines.append(f"• [yellow]{alert}[/yellow]")
+            else:
+                detail_lines.append(
+                    "\n[green]Sin recortes de cobertura ni subidas de franquicia.[/green]"
+                )
+            if item.added_coverages:
+                detail_lines.append(
+                    "\n[bold]Coberturas añadidas:[/bold] " + ", ".join(item.added_coverages)
+                )
+            detail_lines.append("\n[bold]Citas verificadas en carátula:[/bold]")
+            detail_lines.append(
+                f"• Prima (pág. {pc.annual_premium_eur.page_number}): "
+                f'"{pc.annual_premium_eur.source_quote}"'
+            )
+            if pc.general_deductible_eur is not None:
+                detail_lines.append(
+                    f"• Franquicia (pág. {pc.general_deductible_eur.page_number}): "
+                    f'"{pc.general_deductible_eur.source_quote}"'
+                )
+
+        detail_widget.update("\n".join(detail_lines))
+
+        excl_lines = [f"[bold #fbbf24]Exclusiones y letra pequeña — {pc.insurer}[/bold #fbbf24]"]
+        if policy.general_conditions.exclusions:
+            for exc in policy.general_conditions.exclusions:
+                sev_color = "#f87171" if exc.severity == "high" else "#fbbf24"
+                excl_lines.append(
+                    f"• [{sev_color}]{exc.severity.upper()}[/{sev_color}] "
+                    f"{exc.category} (pág. {exc.page_number}): {exc.summary}"
+                )
+                excl_lines.append(f'  [dim]Cita literal: "{exc.source_quote}"[/dim]')
+        else:
+            excl_lines.append("• Sin exclusiones críticas registradas.")
+
+        if policy.general_conditions.special_limits:
+            excl_lines.append("\n[bold]Sublímites especiales:[/bold]")
+            for lim in policy.general_conditions.special_limits:
+                excl_lines.append(f'• {lim.value} (pág. {lim.page_number}): "{lim.source_quote}"')
+
+        for warning in res.warnings:
+            excl_lines.append(f"• [yellow]{warning}[/yellow]")
+
+        excl_widget.update("\n".join(excl_lines))
+
+    def _render_gas_view(self) -> None:
+        table: DataTable[str] = self.query_one("#gas-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "#",
+            "Comercializadora",
+            "Tarifa",
+            "Tipo",
+            "Periodo (EUR)",
+            "Anual (EUR)",
+            "Ahorro/año (EUR)",
+        )
+        self._gas_offer_ids = []
+
+        if self._gas_bundle is None:
+            self.query_one("#gas-kpi-spend", Static).update(
+                "[bold #38bdf8]Gasto anual gas[/bold #38bdf8]\n"
+                "Ejecuta 'peseta gas simulate' o '--demo'"
+            )
+            self.query_one("#gas-kpi-best", Static).update(
+                "[bold #38bdf8]Mejor tarifa / TUR[/bold #38bdf8]\n—"
+            )
+            self.query_one("#gas-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro anual gas[/bold #4ade80]\n—"
+            )
+            self.query_one("#gas-kpi-toll", Static).update(
+                "[bold #38bdf8]Peaje RL[/bold #38bdf8]\n—"
+            )
+            self.query_one("#gas-fiscal-breakdown", Static).update(
+                "Sin simulación de gas cargada en esta sesión."
+            )
+            self.query_one("#gas-warnings-panel", Static).update(
+                "Usa 'peseta --demo' para explorar Gas Natural (RL.2 vs TUR.2)."
+            )
+            return
+
+        out = self._gas_bundle.output
+        proj_tag = " (proy.)" if out.is_annual_projection else ""
+        self.query_one("#gas-kpi-spend", Static).update(
+            f"[bold #38bdf8]Gasto anual gas{proj_tag}[/bold #38bdf8]\n"
+            f"[bold]{out.baseline_annualized_eur:.2f} EUR/año[/bold]\n"
+            f"[dim]Periodo ({out.billing_days}d): {out.baseline_total_eur:.2f} EUR[/dim]"
+        )
+        if out.best_offer is not None:
+            best = out.best_offer
+            tag = "TUR BOE" if best.tariff_type == "TUR" else "Mercado libre"
+            self.query_one("#gas-kpi-best", Static).update(
+                f"[bold #38bdf8]Mejor tarifa gas[/bold #38bdf8]\n"
+                f"[bold]{best.marketer}[/bold] ({best.annualized_eur:.2f} EUR/año)\n"
+                f"[dim]{best.tariff_name} · {tag}[/dim]"
+            )
+            self.query_one("#gas-kpi-savings", Static).update(
+                f"[bold #4ade80]Ahorro potencial anual{proj_tag}[/bold #4ade80]\n"
+                f"[bold #4ade80]{best.savings_annual_eur:+.2f} EUR/año[/bold #4ade80]\n"
+                f"[dim]Periodo: {best.savings_period_eur:+.2f} EUR ({out.total_kwh:.0f} kWh)[/dim]"
+            )
+        else:
+            self.query_one("#gas-kpi-best", Static).update(
+                "[bold #38bdf8]Mejor tarifa gas[/bold #38bdf8]\n—"
+            )
+            self.query_one("#gas-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro potencial anual[/bold #4ade80]\n0.00 EUR/año"
+            )
+
+        toll_status = (
+            f"[yellow]Revisar → {out.inferred_toll}[/yellow]"
+            if out.toll_mismatch
+            else "[green]Peaje óptimo[/green]"
+        )
+        self.query_one("#gas-kpi-toll", Static).update(
+            f"[bold #38bdf8]Peaje gas ({out.current_toll})[/bold #38bdf8]\n"
+            f"[bold]~{out.annualized_kwh:.0f} kWh/año[/bold]\n"
+            f"{toll_status}"
+        )
+
+        for item in out.comparisons:
+            self._gas_offer_ids.append(item.offer_id)
+            tipo = "TUR BOE" if item.tariff_type == "TUR" else "Libre"
+            table.add_row(
+                str(item.rank),
+                item.marketer,
+                item.tariff_name,
+                tipo,
+                f"{item.simulated_total_eur:.2f}",
+                f"{item.annualized_eur:.2f}",
+                f"{item.savings_annual_eur:+.2f}",
+                key=item.offer_id,
+            )
+
+        warn_lines = ["[bold #fbbf24]Avisos y supuestos Gas Natural[/bold #fbbf24]"]
+        if out.projection_note:
+            warn_lines.append(f"• [yellow]{out.projection_note}[/yellow]")
+        for warning in out.warnings:
+            warn_lines.append(f"• [yellow]{warning}[/yellow]")
+        for assumption in out.assumptions:
+            warn_lines.append(f"• [dim]{assumption}[/dim]")
+        warn_lines.append(f"\n[dim]Fuente: {out.source}[/dim]")
+        self.query_one("#gas-warnings-panel", Static).update("\n".join(warn_lines))
+
+        if self._gas_offer_ids:
+            self._selected_gas_offer_id = self._gas_offer_ids[0]
+            self._render_gas_fiscal_breakdown(self._selected_gas_offer_id)
+
+    def _render_gas_fiscal_breakdown(self, offer_id: str) -> None:
+        if self._gas_bundle is None:
+            return
+        sim = self._gas_bundle.simulations_by_offer.get(offer_id)
+        widget = self.query_one("#gas-fiscal-breakdown", Static)
+        if sim is None:
+            widget.update("Sin desglose fiscal disponible para la oferta de gas seleccionada.")
+            return
+
+        lines = [
+            (
+                f"[bold #38bdf8]Desglose fiscal Gas — {sim.marketer} "
+                f"({sim.tariff_name})[/bold #38bdf8]"
+            ),
+            f"Periodo: {sim.start_date.isoformat()} .. {sim.end_date.isoformat()} "
+            f"({sim.billing_days} días · {sim.territory} · Peaje {sim.toll})",
+            f"Término fijo: {sim.fixed_eur:.2f} EUR  |  Energía ({sim.total_kwh:.2f} kWh): "
+            f"{sim.variable_eur:.2f} EUR",
+            f"IEH (Hidrocarburos): {sim.ieh_eur:.2f} EUR  |  "
+            f"Alquiler contador: {sim.meter_rental_eur:.2f} EUR  |  "
+            f"IVA/IGIC/IPSI: {sim.vat_eur:.2f} EUR",
+            f"[bold]Total periodo: {sim.total_eur:.2f} EUR[/bold]  "
+            f"([dim]Anualizado: {sim.annualized_eur:.2f} EUR[/dim])",
+        ]
+        if self._detailed_breakdown:
+            lines.append("\n[bold]Subperiodos fiscales de gas:[/bold]")
+            for sub in sim.subperiods:
+                lines.append(
+                    f"• {sub.start_date}..{sub.end_date} ({sub.days}/{sub.days_in_year}d): "
+                    f"IEH={sub.ieh_eur:.2f} EUR, Imp={sub.vat_rate:.0%}, "
+                    f"Subtotal={sub.subtotal_eur:.2f} EUR"
+                )
+        else:
+            lines.append("\n[dim]Pulsa 'r' para ver subperiodos fiscales de gas.[/dim]")
+        widget.update("\n".join(lines))
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """Actualiza el panel de detalle según la tabla activa."""
+        row_key = event.row_key.value
+        if not isinstance(row_key, str):
+            return
+        table_id = event.data_table.id
+        if table_id == "tariffs-table" and row_key in self._row_offer_ids:
+            self._selected_offer_id = row_key
+            self._render_fiscal_breakdown(row_key)
+        elif table_id == "fuel-table" and row_key in self._fuel_rows_by_id:
+            self._render_fuel_stop_detail(row_key)
+        elif table_id == "insurance-table" and row_key in self._insurance_rows_by_id:
+            self._render_insurance_row_detail(row_key)
+        elif table_id == "gas-table" and row_key in self._gas_offer_ids:
+            self._selected_gas_offer_id = row_key
+            self._render_gas_fiscal_breakdown(row_key)
+
+    def action_toggle_breakdown_mode(self) -> None:
+        """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
+        self._detailed_breakdown = not self._detailed_breakdown
+        if self._selected_offer_id is not None:
+            self._render_fiscal_breakdown(self._selected_offer_id)
+        if self._selected_gas_offer_id is not None:
+            self._render_gas_fiscal_breakdown(self._selected_gas_offer_id)
+
+    def action_show_tab(self, tab_id: str) -> None:
+        """Cambia la pestaña activa mediante atajos numéricos 1/2/3/4."""
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        tabs.active = tab_id
+        if tab_id == "tab-electricity":
+            self.query_one("#tariffs-table", DataTable).focus()
+        elif tab_id == "tab-fuel":
+            self.query_one("#fuel-table", DataTable).focus()
+        elif tab_id == "tab-insurance":
+            self.query_one("#insurance-table", DataTable).focus()
+        elif tab_id == "tab-gas":
+            self.query_one("#gas-table", DataTable).focus()
+
+    def action_show_help(self) -> None:
+        """Abre la pantalla modal de ayuda y estado del entorno (tecla ?)."""
+        degraded = bool(
+            (self._bundle is not None and self._bundle.output.degraded_mode)
+            or (self._fuel_bundle is not None and self._fuel_bundle.result.degraded_mode)
+            or (self._gas_bundle is not None and self._gas_bundle.output.degraded_mode)
+        )
+        mode_label, vps_status, ai_status = _runtime_environment_status(
+            demo=self._demo,
+            degraded=degraded,
+        )
+        self.push_screen(
+            HelpModalScreen(
+                mode_label=mode_label,
+                vps_status=vps_status,
+                ai_status=ai_status,
+            )
+        )

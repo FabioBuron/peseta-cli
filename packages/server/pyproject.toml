@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "peseta-server"
+version = "0.2.0"
+description = "Backend FastAPI, workers de ingesta y routing PostGIS/Valhalla para peseta"
+requires-python = ">=3.11"
+dependencies = [
+    "peseta-core",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "asyncpg>=0.30",
+    "httpx>=0.28",
+]
+
+[project.scripts]
+peseta-server = "peseta_server.main:main"
+peseta-worker = "peseta_server.workers.runner:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/peseta_server"]

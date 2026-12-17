@@ -1,0 +1,87 @@
+{
+  "case_id": "05_electricity_invoice_no_qr_20td",
+  "pdf_filename": "05_electricity_invoice_no_qr_20td.pdf",
+  "document_type": "ELECTRICITY_INVOICE",
+  "line_of_business": null,
+  "reference_date": "2025-03-10",
+  "expected_policy": null,
+  "expected_legal_deadlines": null,
+  "expected_invoice": {
+    "tariff_code": "2.0TD",
+    "postal_code": {
+      "value": "28015",
+      "source_quote": "Código postal de suministro: 28015",
+      "page_number": 1
+    },
+    "start_date": {
+      "value": "2025-02-01",
+      "source_quote": "Fecha de inicio de facturación: 2025-02-01",
+      "page_number": 1
+    },
+    "end_date": {
+      "value": "2025-02-28",
+      "source_quote": "Fecha de fin de facturación: 2025-02-28",
+      "page_number": 1
+    },
+    "contracted_power_p1_kw": {
+      "value": "4.60",
+      "source_quote": "Potencia contratada P1 (punta): 4,60 kW",
+      "page_number": 1
+    },
+    "contracted_power_p2_kw": {
+      "value": "3.45",
+      "source_quote": "Potencia contratada P2 (valle): 3,45 kW",
+      "page_number": 1
+    },
+    "consumption_p1_kwh": {
+      "value": "118.40",
+      "source_quote": "Consumo energía activa P1 (punta): 118,40 kWh",
+      "page_number": 2
+    },
+    "consumption_p2_kwh": {
+      "value": "142.60",
+      "source_quote": "Consumo energía activa P2 (llano): 142,60 kWh",
+      "page_number": 2
+    },
+    "consumption_p3_kwh": {
+      "value": "205.15",
+      "source_quote": "Consumo energía activa P3 (valle): 205,15 kWh",
+      "page_number": 2
+    },
+    "billed_total_eur": {
+      "value": "128.47",
+      "source_quote": "Importe total factura: 128,47 €",
+      "page_number": 2
+    },
+    "meter_rental_eur": {
+      "value": "0.75",
+      "source_quote": "Alquiler de equipo de medida (28 días): 0,75 €",
+      "page_number": 2
+    },
+    "bono_social_active": false,
+    "warnings": []
+  },
+  "injected_pii": {
+    "person_name": [
+      "Carmen Delgado Ortiz"
+    ],
+    "dni_nie": [
+      "72849103F"
+    ],
+    "cups": [
+      "ES0021000000012345DZ0F"
+    ],
+    "iban": [
+      "ES3714650100922030405061"
+    ],
+    "phone": [
+      "688 120 456"
+    ],
+    "email": [
+      "carmen.delgado@ejemplo.es"
+    ],
+    "address": [
+      "Calle Fuencarral 84, 1º Izq, 28004 Madrid"
+    ]
+  }
+}

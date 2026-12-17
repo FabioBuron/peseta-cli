@@ -1,0 +1,53 @@
+name: Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Proveedor LLM (openai, anthropic, gemini, ollama)"
+        required: true
+        default: "openai"
+        type: choice
+        options:
+          - openai
+          - anthropic
+          - gemini
+          - ollama
+      model:
+        description: "Nombre del modelo LLM (vacío usa el valor por defecto del proveedor)"
+        required: false
+        default: ""
+        type: string
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  evals:
+    name: Golden Dataset Evals (4 Hard Gates + Langfuse)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace with ai & evals extras
+        run: uv sync --all-packages --extra ai --group evals --locked
+
+      - name: Run Golden Dataset evals
+        env:
+          PESETA_EVAL_PROVIDER: ${{ github.event.inputs.provider || 'openai' }}
+          PESETA_EVAL_MODEL: ${{ github.event.inputs.model || '' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_HOST: ${{ secrets.LANGFUSE_HOST }}
+        run: uv run pytest -m evals -v

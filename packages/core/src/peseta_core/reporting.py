@@ -1,0 +1,402 @@
+"""Generador determinista de informes ejecutivos en Markdown sin PII."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from peseta_core.electricity.simulator import ElectricitySimulationOutput
+from peseta_core.fuel.models import FuelRouteOptimizationResult
+from peseta_core.gas.models import GasSimulationOutput
+from peseta_core.insurance.models import InsuranceAuditResult
+from peseta_core.privacy import assert_no_pii
+
+
+def _fmt_dt(value: datetime | None) -> str:
+    if value is None:
+        return "N/D"
+    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _electricity_savings_parts(
+    electricity: ElectricitySimulationOutput | None,
+) -> tuple[Decimal, Decimal]:
+    if electricity is None:
+        return Decimal("0.00"), Decimal("0.00")
+    rep = electricity.report
+    tariff_sav = rep.best_offer.savings_annual_eur if rep.best_offer else Decimal("0.00")
+    power_sav = rep.power_recommendation.estimated_annual_savings_eur
+    return max(Decimal("0.00"), tariff_sav), max(Decimal("0.00"), power_sav)
+
+
+def _electricity_savings(electricity: ElectricitySimulationOutput | None) -> Decimal:
+    tariff_sav, power_sav = _electricity_savings_parts(electricity)
+    return tariff_sav + power_sav
+
+
+def _gas_savings(gas: GasSimulationOutput | None) -> Decimal:
+    if gas is None or gas.best_offer is None:
+        return Decimal("0.00")
+    return max(Decimal("0.00"), gas.best_offer.savings_annual_eur)
+
+
+def _insurance_savings(insurance: InsuranceAuditResult | None) -> Decimal:
+    if insurance is None:
+        return Decimal("0.00")
+    return max(Decimal("0.00"), insurance.best_annual_savings_eur)
+
+
+def _fuel_savings(fuel: FuelRouteOptimizationResult | None) -> Decimal:
+    if fuel is None or fuel.best_stop is None:
+        return Decimal("0.00")
+    return max(Decimal("0.00"), fuel.best_stop.estimated_savings_eur)
+
+
+def _render_electricity_section(out: ElectricitySimulationOutput) -> list[str]:
+    rep = out.report
+    lines = [
+        "## 1. Electricidad 2.0TD",
+        "",
+        f"- **Periodo analizado:** {out.start_date.isoformat()} .. {out.end_date.isoformat()} "
+        f"({out.billing_days} días · {out.territory})",
+        f"- **Suministro (enmascarado):** `{out.cups_masked or 'N/D'}` · Modo: `{out.input_mode}`",
+        f"- **Gasto base:** {rep.baseline_total_eur:.2f} EUR "
+        f"(anualizado: **{rep.baseline_annualized_eur:.2f} EUR/año**)",
+    ]
+    power = rep.power_recommendation
+    lines.append(
+        f"- **Potencia contratada:** {power.current_p1_kw}/{power.current_p2_kw} kW → "
+        f"**{power.recommended_p1_kw}/{power.recommended_p2_kw} kW** "
+        f"(confianza: `{power.confidence}`, ahorro estimado: "
+        f"{power.estimated_annual_savings_eur:+.2f} EUR/año)"
+    )
+    if out.projection_note:
+        lines.append(f"- **Proyección:** {out.projection_note}")
+
+    lines.extend(
+        [
+            "",
+            (
+                "| # | Comercializadora | Tarifa | Modalidad | Periodo (EUR) | "
+                "Anual (EUR) | Ahorro/año |"
+            ),
+            "| ---: | :--- | :--- | :--- | ---: | ---: | ---: |",
+        ]
+    )
+    for item in rep.comparisons[:5]:
+        lines.append(
+            f"| {item.rank} | {item.marketer} | {item.tariff_name} | `{item.mode}` | "
+            f"{item.simulated_total_eur:.2f} | {item.annualized_eur:.2f} | "
+            f"{item.savings_annual_eur:+.2f} EUR |"
+        )
+
+    if out.best_simulation is not None:
+        sim = out.best_simulation
+        lines.extend(
+            [
+                "",
+                f"**Desglose fiscal mejor oferta ({sim.marketer} — {sim.tariff_name}):** "
+                f"Potencia `{sim.power_eur:.2f} EUR` · Energía `{sim.energy_eur:.2f} EUR` "
+                f"({sim.total_kwh:.2f} kWh) · "
+                f"Bono Social `{sim.bono_social_financing_eur:.2f} EUR` "
+                f"(dto. `-{sim.bono_social_discount_eur:.2f} EUR`) · IEE `{sim.iee_eur:.2f} EUR` · "
+                f"Contador `{sim.meter_rental_eur:.2f} EUR` · IVA/Imp `{sim.vat_eur:.2f} EUR` · "
+                f"**Total `{sim.total_eur:.2f} EUR`**",
+            ]
+        )
+
+    if out.warnings:
+        lines.append("")
+        lines.append("**Alertas eléctricas / ICP:**")
+        for warn in out.warnings:
+            lines.append(f"- ⚠️ {warn}")
+
+    lines.append("")
+    return lines
+
+
+def _render_gas_section(out: GasSimulationOutput) -> list[str]:
+    lines = [
+        "## 2. Gas Natural",
+        "",
+        f"- **Periodo analizado:** {out.start_date.isoformat()} .. {out.end_date.isoformat()} "
+        f"({out.billing_days} días · {out.territory})",
+        f"- **Consumo:** {out.total_kwh:.2f} kWh (proyección anual: ~{out.annualized_kwh:.0f} "
+        "kWh/año)",
+        f"- **Peaje:** `{out.current_toll}` (inferido por consumo: `{out.inferred_toll}`"
+        f"{' — ⚠️ Revisar peaje' if out.toll_mismatch else ''})",
+        f"- **Gasto base:** {out.baseline_total_eur:.2f} EUR "
+        f"(anualizado: **{out.baseline_annualized_eur:.2f} EUR/año**)",
+    ]
+    if out.tur_offer is not None:
+        lines.append(
+            f"- **Referencia regulada TUR BOE:** {out.tur_offer.tariff_name} → "
+            f"**{out.tur_offer.annualized_eur:.2f} EUR/año** "
+            f"(ahorro: {out.tur_offer.savings_annual_eur:+.2f} EUR/año)"
+        )
+
+    lines.extend(
+        [
+            "",
+            "| # | Comercializadora | Tarifa | Tipo | Periodo (EUR) | Anual (EUR) | Ahorro/año |",
+            "| ---: | :--- | :--- | :--- | ---: | ---: | ---: |",
+        ]
+    )
+    for item in out.comparisons[:5]:
+        tipo = "TUR BOE" if item.tariff_type == "TUR" else "Libre"
+        lines.append(
+            f"| {item.rank} | {item.marketer} | {item.tariff_name} | {tipo} | "
+            f"{item.simulated_total_eur:.2f} | {item.annualized_eur:.2f} | "
+            f"{item.savings_annual_eur:+.2f} EUR |"
+        )
+
+    if out.best_simulation is not None:
+        sim = out.best_simulation
+        lines.extend(
+            [
+                "",
+                f"**Desglose fiscal mejor oferta ({sim.marketer} — {sim.tariff_name}):** "
+                f"Fijo `{sim.fixed_eur:.2f} EUR` · Variable `{sim.variable_eur:.2f} EUR` · "
+                f"IEH `{sim.ieh_eur:.2f} EUR` · Contador `{sim.meter_rental_eur:.2f} EUR` · "
+                f"IVA/Imp `{sim.vat_eur:.2f} EUR` · **Total `{sim.total_eur:.2f} EUR`**",
+            ]
+        )
+
+    if out.warnings:
+        lines.append("")
+        lines.append("**Alertas de gas natural:**")
+        for warn in out.warnings:
+            lines.append(f"- ⚠️ {warn}")
+
+    lines.append("")
+    return lines
+
+
+def _render_fuel_section(res: FuelRouteOptimizationResult) -> list[str]:
+    orig = res.origin.label or f"{res.origin.lat:.4f},{res.origin.lon:.4f}"
+    dest = res.destination.label or f"{res.destination.lat:.4f},{res.destination.lon:.4f}"
+    lines = [
+        "## 3. Carburantes en Ruta",
+        "",
+        f"- **Ruta:** {orig} → {dest} ({res.base_distance_km} km · {res.base_duration_min} min)",
+        f"- **Vehículo / Repostaje:** `{res.fuel_type}` · {res.liters_to_refuel} L · "
+        f"Consumo {res.consumption_l_per_100km} L/100km · Media corredor: "
+        f"{res.corridor_avg_price_eur_l:.3f} EUR/L",
+    ]
+    if res.remaining_range_km is not None:
+        lines.append(f"- **Autonomía declarada:** {res.remaining_range_km:.1f} km")
+
+    lines.extend(
+        [
+            "",
+            "| # | Estación | Municipio | Precio €/L | Desvío real | Coste neto | Ahorro |",
+            "| ---: | :--- | :--- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for stop in res.stops[:5]:
+        lines.append(
+            f"| {stop.rank} | {stop.rotulo} | {stop.municipality} | {stop.price_eur_l:.3f} | "
+            f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} min | "
+            f"{stop.net_cost_eur:.2f} EUR | {stop.estimated_savings_eur:+.2f} EUR |"
+        )
+
+    if res.best_stop is not None:
+        best = res.best_stop
+        lines.extend(
+            [
+                "",
+                f"- **Parada óptima:** {best.rotulo} ({best.municipality}) — "
+                f"Coste neto **{best.net_cost_eur:.2f} EUR** "
+                f"(ahorro **{best.estimated_savings_eur:+.2f} EUR**)",
+                f"- **Google Maps:** {best.google_maps_url}",
+                f"- **Apple Maps:** {best.apple_maps_url}",
+            ]
+        )
+
+    if res.warnings:
+        lines.append("")
+        lines.append("**Alertas de ruta / autovía:**")
+        for warn in res.warnings:
+            lines.append(f"- ⚠️ {warn}")
+
+    lines.append("")
+    return lines
+
+
+def _render_insurance_section(res: InsuranceAuditResult) -> list[str]:
+    curr = res.current_policy.particular_conditions
+    dl = res.legal_deadlines
+    lines = [
+        "## 4. Seguros y Preaviso Legal (art. 22 Ley 50/1980)",
+        "",
+        f"- **Ramo:** `{res.line_of_business}` · **Póliza actual:** {curr.insurer} — "
+        f"{curr.product_name} (**{curr.annual_premium_eur.value:.2f} EUR/año**, "
+        f"pág. {curr.annual_premium_eur.page_number})",
+        f"- **Vencimiento:** {dl.expiry_date.isoformat()} · **Límite baja tomador (1 mes):** "
+        f"**{dl.policyholder_cancel_deadline.isoformat()}** (`{dl.status}`, "
+        f"{dl.days_until_cancel_deadline} d) · Límite aseguradora (2 meses): "
+        f"{dl.insurer_notice_deadline.isoformat()}",
+        f"- **Grounding verificado:** {'100% verificado' if res.grounding_verified else 'Fallido'}",
+        "",
+        "| # | Aseguradora | Producto | Prima/año | Ahorro/año | Franquicia | Estado |",
+        "| ---: | :--- | :--- | ---: | ---: | ---: | :--- |",
+    ]
+    for item in res.comparisons:
+        ded_str = (
+            f"{item.general_deductible_eur:.2f} EUR"
+            if item.general_deductible_eur is not None
+            else "—"
+        )
+        state = "⚠️ TRAMPA COBERTURA" if item.has_coverage_trap else "Equivalente / Mejora"
+        lines.append(
+            f"| {item.rank} | {item.insurer} | {item.product_name} | "
+            f"{item.annual_premium_eur:.2f} EUR | {item.annual_savings_eur:+.2f} EUR | "
+            f"{ded_str} | {state} |"
+        )
+
+    for item in res.comparisons:
+        if item.coverage_alerts or item.high_severity_exclusions:
+            lines.append("")
+            lines.append(f"**Alertas y exclusiones en {item.insurer} ({item.product_name}):**")
+            for alert in item.coverage_alerts:
+                lines.append(f"- ⚠️ {alert}")
+            for exc in item.high_severity_exclusions:
+                lines.append(f'- 🔴 Exclusión alta (pág. {exc.page_number}): "{exc.source_quote}"')
+
+    if res.warnings:
+        lines.append("")
+        lines.append("**Avisos de auditoría:**")
+        for warn in res.warnings:
+            lines.append(f"- ⚠️ {warn}")
+
+    lines.append("")
+    return lines
+
+
+def render_markdown_report(
+    *,
+    electricity: ElectricitySimulationOutput | None = None,
+    gas: GasSimulationOutput | None = None,
+    fuel: FuelRouteOptimizationResult | None = None,
+    insurance: InsuranceAuditResult | None = None,
+    title: str = "Informe Ejecutivo — peseta",
+    generated_at: datetime | None = None,
+) -> str:
+    """Genera un informe ejecutivo en Markdown consolidado, verificado contra PII."""
+    if electricity is None and gas is None and fuel is None and insurance is None:
+        raise ValueError("Debes aportar al menos una vertical para generar el informe Markdown.")
+
+    ts = (generated_at or datetime.now(UTC)).astimezone(UTC)
+    elec_sav = _electricity_savings(electricity)
+    gas_sav = _gas_savings(gas)
+    ins_sav = _insurance_savings(insurance)
+    fuel_sav = _fuel_savings(fuel)
+    total_annual = elec_sav + gas_sav + ins_sav
+
+    lines: list[str] = [
+        f"# {title}",
+        "",
+        f"> Generado el `{ts.strftime('%Y-%m-%d %H:%M UTC')}` · Impuestos incluidos: **Sí** · "
+        "Garantía cero-PII aplicada.",
+        "",
+        "## Resumen global de ahorro estimado",
+        "",
+        "| Vertical | Ahorro estimado | Unidad | Desglose | Estado |",
+        "| :--- | ---: | :--- | :--- | :--- |",
+    ]
+    annual_parts: list[str] = []
+    if electricity is not None:
+        tariff_sav, power_sav = _electricity_savings_parts(electricity)
+        conf = electricity.report.power_recommendation.confidence
+        elec_detail = f"Tarifa `{tariff_sav:.2f}` + Potencia ({conf}) `{power_sav:.2f}`"
+        annual_parts.extend([f"{tariff_sav:.2f}", f"{power_sav:.2f}"])
+        lines.append(
+            f"| Electricidad 2.0TD | **{elec_sav:.2f}** | EUR/año | {elec_detail} | "
+            f"{'Degradado' if electricity.degraded_mode else 'OK'} |"
+        )
+    if gas is not None:
+        gas_detail = (
+            f"Mejor oferta: {gas.best_offer.tariff_name} ({gas.current_toll})"
+            if gas.best_offer is not None
+            else "—"
+        )
+        annual_parts.append(f"{gas_sav:.2f}")
+        lines.append(
+            f"| Gas Natural | **{gas_sav:.2f}** | EUR/año | {gas_detail} | "
+            f"{'Degradado' if gas.degraded_mode else 'OK'} |"
+        )
+    if insurance is not None:
+        best_q = insurance.best_quote
+        trap_note = (
+            ", alerta cobertura" if (best_q is not None and best_q.has_coverage_trap) else ""
+        )
+        ins_detail = f"Mejor presupuesto bruto ({insurance.line_of_business}{trap_note})"
+        annual_parts.append(f"{ins_sav:.2f}")
+        lines.append(
+            f"| Seguros | **{ins_sav:.2f}** | EUR/año | {ins_detail} | "
+            f"{'Degradado' if insurance.degraded_mode else 'OK'} |"
+        )
+    if fuel is not None:
+        lines.append(
+            f"| Carburantes en ruta | **{fuel_sav:.2f}** | EUR/ruta | "
+            "Parada óptima vs media corredor (no anualizado) | "
+            f"{'Degradado' if fuel.degraded_mode else 'OK'} |"
+        )
+    total_expr = " + ".join(f"`{part}`" for part in annual_parts) if annual_parts else "—"
+    lines.append(
+        f"| **Total ahorro anual recurrente** | **{total_annual:.2f}** | **EUR/año** | "
+        f"{total_expr} | — |"
+    )
+    lines.append("")
+
+    if electricity is not None:
+        lines.extend(_render_electricity_section(electricity))
+    if gas is not None:
+        lines.extend(_render_gas_section(gas))
+    if fuel is not None:
+        lines.extend(_render_fuel_section(fuel))
+    if insurance is not None:
+        lines.extend(_render_insurance_section(insurance))
+
+    lines.extend(
+        [
+            "## Metadatos de frescura, fuentes y supuestos",
+            "",
+            "| Vertical | Fuente | Frescura | Modo degradado |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+    )
+    assumptions: list[str] = []
+    if electricity is not None:
+        lines.append(
+            f"| Electricidad | `{electricity.source}` | "
+            f"{_fmt_dt(electricity.data_freshness)} | {electricity.degraded_mode} |"
+        )
+        assumptions.extend(electricity.assumptions)
+    if gas is not None:
+        lines.append(
+            f"| Gas Natural | `{gas.source}` | {_fmt_dt(gas.data_freshness)} | "
+            f"{gas.degraded_mode} |"
+        )
+        assumptions.extend(gas.assumptions)
+    if fuel is not None:
+        lines.append(
+            f"| Carburantes | `{fuel.source}` | {_fmt_dt(fuel.data_freshness)} | "
+            f"{fuel.degraded_mode} |"
+        )
+        assumptions.extend(fuel.assumptions)
+    if insurance is not None:
+        lines.append(
+            f"| Seguros | `{insurance.source}` | {_fmt_dt(insurance.data_freshness)} | "
+            f"{insurance.degraded_mode} |"
+        )
+        assumptions.extend(insurance.assumptions)
+
+    if assumptions:
+        lines.extend(["", "**Supuestos aplicados:**"])
+        for item in dict.fromkeys(assumptions):
+            lines.append(f"- {item}")
+
+    markdown = "\n".join(lines).rstrip() + "\n"
+    assert_no_pii(markdown, context="Markdown executive report")
+    return markdown
