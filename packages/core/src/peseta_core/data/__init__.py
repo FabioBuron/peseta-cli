@@ -1,0 +1,23 @@
+"""Catálogos curados locales y fixtures de demostración offline."""
+
+from peseta_core.data.loader import (
+    CuratedCatalog,
+    CuratedGasCatalog,
+    DemoProfile,
+    load_curated_catalog,
+    load_curated_gas_catalog,
+    load_curated_gas_tariffs,
+    load_curated_tariffs,
+    load_demo_profile,
+)
+
+__all__ = [
+    "CuratedCatalog",
+    "CuratedGasCatalog",
+    "DemoProfile",
+    "load_curated_catalog",
+    "load_curated_gas_catalog",
+    "load_curated_gas_tariffs",
+    "load_curated_tariffs",
+    "load_demo_profile",
+]

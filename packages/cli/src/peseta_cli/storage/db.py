@@ -1,0 +1,593 @@
+"""Repositorio SQLite local para datos privados anonimizados y cachés públicas con TTL."""
+
+import hashlib
+import os
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from peseta_core.electricity.calendar import (
+    MADRID_TZ,
+    classify_energy_period,
+    classify_power_period,
+    hours_in_local_day,
+)
+from peseta_core.electricity.simulator import (
+    HourlyConsumptionPoint,
+    HourlyPricePoint,
+    MaximeterPeakPoint,
+)
+from peseta_core.fiscal.rules import Territory
+from peseta_core.privacy import assert_no_pii
+from peseta_core.privacy.validators import normalize_identifier
+
+
+def resolve_db_path(explicit_path: Path | None = None) -> Path:
+    """Resuelve la ruta de la base SQLite local creando el directorio si no existe."""
+    if explicit_path is not None:
+        target = explicit_path
+    elif env_path := os.environ.get("PESETA_DB_PATH"):
+        target = Path(env_path)
+    else:
+        xdg_base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        target = xdg_base / "peseta" / "peseta.db"
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def hash_cups(cups: str) -> str:
+    """Calcula el hash SHA-256 del CUPS normalizado para evitar almacenar PII en claro."""
+    normalized = normalize_identifier(cups)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def mask_cups(cups: str) -> str:
+    """Enmascara un CUPS conservando solo prefijo y sufijo."""
+    normalized = normalize_identifier(cups)
+    if len(normalized) <= 8:
+        return "***"
+    return f"{normalized[:4]}...{normalized[-4:]}"
+
+
+def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime]:
+    """Convierte [start_date, end_date] en Europe/Madrid a límites exactos UTC inclusivos."""
+    start_hours = hours_in_local_day(start_date, MADRID_TZ)
+    end_hours = hours_in_local_day(end_date, MADRID_TZ)
+    return start_hours[0].astimezone(UTC), end_hours[-1].astimezone(UTC)
+
+
+class LocalDatabase:
+    """Almacenamiento SQLite local para suministros privados y cachés públicas."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = resolve_db_path(db_path)
+        self._init_schema()
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        """Crea las tablas privadas y de caché pública si todavía no existen."""
+        with self._connection() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS user_supplies (
+                    supply_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cups_hash TEXT NOT NULL UNIQUE,
+                    cups_masked TEXT NOT NULL,
+                    postal_code TEXT NOT NULL,
+                    territory TEXT NOT NULL,
+                    contracted_p1_kw TEXT NOT NULL,
+                    contracted_p2_kw TEXT NOT NULL,
+                    current_marketer TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS hourly_consumption (
+                    supply_id INTEGER NOT NULL
+                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                    ts_utc TEXT NOT NULL,
+                    kwh TEXT NOT NULL,
+                    period TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    PRIMARY KEY (supply_id, ts_utc)
+                );
+
+                CREATE TABLE IF NOT EXISTS maximeter_peaks (
+                    supply_id INTEGER NOT NULL
+                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                    ts_utc TEXT NOT NULL,
+                    peak_kw TEXT NOT NULL,
+                    period TEXT NOT NULL,
+                    PRIMARY KEY (supply_id, ts_utc)
+                );
+
+                CREATE TABLE IF NOT EXISTS invoices_parsed (
+                    invoice_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    supply_id INTEGER NOT NULL
+                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                    ini_date TEXT NOT NULL,
+                    fin_date TEXT NOT NULL,
+                    total_eur TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cache_pvpc (
+                    geo_id INTEGER NOT NULL,
+                    ts_utc TEXT NOT NULL,
+                    price_eur_kwh TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL,
+                    PRIMARY KEY (geo_id, ts_utc)
+                );
+
+                CREATE TABLE IF NOT EXISTS cache_cnmc_lkg (
+                    snapshot_id TEXT PRIMARY KEY,
+                    fetched_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS cache_miteco (
+                    cache_key TEXT PRIMARY KEY,
+                    fetched_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS policy_audits (
+                    policy_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    line_of_business TEXT NOT NULL,
+                    insurer TEXT NOT NULL,
+                    annual_premium_eur TEXT NOT NULL,
+                    expiry_date TEXT NOT NULL,
+                    cancellation_deadline TEXT NOT NULL,
+                    audit_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def list_tables(self) -> set[str]:
+        """Devuelve los nombres de tablas presentes en la base SQLite."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        return {str(row["name"]) for row in rows}
+
+    def upsert_supply(
+        self,
+        *,
+        cups: str,
+        postal_code: str,
+        territory: Territory,
+        contracted_p1_kw: Decimal,
+        contracted_p2_kw: Decimal,
+        current_marketer: str | None = None,
+    ) -> int:
+        """Inserta o actualiza un suministro guardando únicamente cups_hash y cups_masked."""
+        cups_digest = hash_cups(cups)
+        masked = mask_cups(cups)
+        now_iso = datetime.now(UTC).isoformat()
+
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_supplies (
+                    cups_hash, cups_masked, postal_code, territory,
+                    contracted_p1_kw, contracted_p2_kw, current_marketer, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cups_hash) DO UPDATE SET
+                    cups_masked = excluded.cups_masked,
+                    postal_code = excluded.postal_code,
+                    territory = excluded.territory,
+                    contracted_p1_kw = excluded.contracted_p1_kw,
+                    contracted_p2_kw = excluded.contracted_p2_kw,
+                    current_marketer = COALESCE(
+                        excluded.current_marketer,
+                        user_supplies.current_marketer
+                    )
+                """,
+                (
+                    cups_digest,
+                    masked,
+                    postal_code,
+                    territory,
+                    str(contracted_p1_kw),
+                    str(contracted_p2_kw),
+                    current_marketer,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT supply_id FROM user_supplies WHERE cups_hash = ?",
+                (cups_digest,),
+            ).fetchone()
+            assert row is not None
+            return int(row["supply_id"])
+
+    def save_hourly_consumption(
+        self,
+        supply_id: int,
+        points: Sequence[HourlyConsumptionPoint],
+        *,
+        source: str = "datadis_csv",
+    ) -> int:
+        """Persiste consumos horarios clasificados por periodo 2.0TD."""
+        if not points:
+            return 0
+        rows = [
+            (
+                supply_id,
+                p.ts_utc.astimezone(UTC).isoformat(),
+                str(p.kwh),
+                classify_energy_period(p.ts_utc),
+                source,
+            )
+            for p in points
+        ]
+        with self._connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO hourly_consumption (supply_id, ts_utc, kwh, period, source)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(supply_id, ts_utc) DO UPDATE SET
+                    kwh = excluded.kwh,
+                    period = excluded.period,
+                    source = excluded.source
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def save_maximeter_peaks(
+        self,
+        supply_id: int,
+        peaks: Sequence[MaximeterPeakPoint],
+    ) -> int:
+        """Persiste picos cuartohorarios de maxímetro clasificados en P1/P2."""
+        if not peaks:
+            return 0
+        rows = [
+            (
+                supply_id,
+                p.ts_utc.astimezone(UTC).isoformat(),
+                str(p.peak_kw),
+                classify_power_period(p.ts_utc),
+            )
+            for p in peaks
+        ]
+        with self._connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO maximeter_peaks (supply_id, ts_utc, peak_kw, period)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(supply_id, ts_utc) DO UPDATE SET
+                    peak_kw = excluded.peak_kw,
+                    period = excluded.period
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def save_parsed_invoice(
+        self,
+        *,
+        supply_id: int,
+        ini_date: date,
+        fin_date: date,
+        total_eur: Decimal,
+        source_type: str,
+        payload_json: str,
+    ) -> int:
+        """Registra una factura parseada asociada al suministro."""
+        now_iso = datetime.now(UTC).isoformat()
+        with self._connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO invoices_parsed (
+                    supply_id, ini_date, fin_date, total_eur,
+                    source_type, payload_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    supply_id,
+                    ini_date.isoformat(),
+                    fin_date.isoformat(),
+                    str(total_eur),
+                    source_type,
+                    payload_json,
+                    now_iso,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def upsert_pvpc_prices(
+        self,
+        geo_id: int,
+        points: Sequence[HourlyPricePoint],
+        *,
+        fetched_at: datetime | None = None,
+    ) -> int:
+        """Guarda o actualiza precios horarios PVPC en la caché SQLite."""
+        if not points:
+            return 0
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        rows = [
+            (
+                geo_id,
+                p.ts_utc.astimezone(UTC).isoformat(),
+                str(p.price_eur_kwh),
+                ts_fetched,
+            )
+            for p in points
+        ]
+        with self._connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO cache_pvpc (geo_id, ts_utc, price_eur_kwh, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(geo_id, ts_utc) DO UPDATE SET
+                    price_eur_kwh = excluded.price_eur_kwh,
+                    fetched_at = excluded.fetched_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def get_cached_pvpc(
+        self,
+        geo_id: int,
+        start_date: date,
+        end_date: date,
+        *,
+        now_utc: datetime | None = None,
+    ) -> list[HourlyPricePoint]:
+        """Recupera precios PVPC vigentes según TTL (24h días pasados, 1h día en curso)."""
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        today_madrid = current_now.astimezone(MADRID_TZ).date()
+        start_utc, end_utc = _day_range_utc(start_date, end_date)
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ts_utc, price_eur_kwh, fetched_at
+                FROM cache_pvpc
+                WHERE geo_id = ? AND ts_utc >= ? AND ts_utc <= ?
+                ORDER BY ts_utc ASC
+                """,
+                (geo_id, start_utc.isoformat(), end_utc.isoformat()),
+            ).fetchall()
+
+        valid: list[HourlyPricePoint] = []
+        for row in rows:
+            ts = datetime.fromisoformat(str(row["ts_utc"])).astimezone(UTC)
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+            row_day = ts.astimezone(MADRID_TZ).date()
+            ttl = timedelta(hours=24) if row_day < today_madrid else timedelta(hours=1)
+            if current_now - fetched <= ttl:
+                valid.append(
+                    HourlyPricePoint(ts_utc=ts, price_eur_kwh=Decimal(str(row["price_eur_kwh"])))
+                )
+        return valid
+
+    def get_stale_cached_pvpc(
+        self,
+        geo_id: int,
+        start_date: date,
+        end_date: date,
+    ) -> tuple[list[HourlyPricePoint], datetime | None]:
+        """Recupera precios PVPC en caché ignorando TTL para modo degradado sin red."""
+        start_utc, end_utc = _day_range_utc(start_date, end_date)
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ts_utc, price_eur_kwh, fetched_at
+                FROM cache_pvpc
+                WHERE geo_id = ? AND ts_utc >= ? AND ts_utc <= ?
+                ORDER BY ts_utc ASC
+                """,
+                (geo_id, start_utc.isoformat(), end_utc.isoformat()),
+            ).fetchall()
+
+        prices: list[HourlyPricePoint] = []
+        latest_fetch: datetime | None = None
+        for row in rows:
+            ts = datetime.fromisoformat(str(row["ts_utc"])).astimezone(UTC)
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+            if latest_fetch is None or fetched > latest_fetch:
+                latest_fetch = fetched
+            prices.append(
+                HourlyPricePoint(ts_utc=ts, price_eur_kwh=Decimal(str(row["price_eur_kwh"])))
+            )
+        return prices, latest_fetch
+
+    def save_cnmc_lkg_snapshot(
+        self,
+        snapshot_id: str,
+        payload_json: str,
+        *,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Persiste el snapshot activo Last-Known-Good del catálogo CNMC."""
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        with self._connection() as conn:
+            conn.execute("UPDATE cache_cnmc_lkg SET is_active = 0 WHERE is_active = 1")
+            conn.execute(
+                """
+                INSERT INTO cache_cnmc_lkg (snapshot_id, fetched_at, payload_json, is_active)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT(snapshot_id) DO UPDATE SET
+                    fetched_at = excluded.fetched_at,
+                    payload_json = excluded.payload_json,
+                    is_active = 1
+                """,
+                (snapshot_id, ts_fetched, payload_json),
+            )
+
+    def get_active_cnmc_lkg(self) -> tuple[str, datetime, str] | None:
+        """Devuelve (snapshot_id, fetched_at, payload_json) del snapshot CNMC activo."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT snapshot_id, fetched_at, payload_json
+                FROM cache_cnmc_lkg
+                WHERE is_active = 1
+                LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        return (
+            str(row["snapshot_id"]),
+            datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
+            str(row["payload_json"]),
+        )
+
+    def save_miteco_cache(
+        self,
+        payload_json: str,
+        *,
+        fetched_at: datetime | None = None,
+        cache_key: str = "all_stations",
+    ) -> None:
+        """Persiste el feed MITECO completo en SQLite local."""
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_miteco (cache_key, fetched_at, payload_json)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    fetched_at = excluded.fetched_at,
+                    payload_json = excluded.payload_json
+                """,
+                (cache_key, ts_fetched, payload_json),
+            )
+
+    def get_cached_miteco(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        ttl_minutes: int = 60,
+        cache_key: str = "all_stations",
+    ) -> tuple[str, datetime] | None:
+        """Recupera el feed MITECO desde caché SQLite si no supera el TTL (60 min)."""
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT fetched_at, payload_json
+                FROM cache_miteco
+                WHERE cache_key = ?
+                """,
+                (cache_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        if current_now - fetched > timedelta(minutes=ttl_minutes):
+            return None
+        return str(row["payload_json"]), fetched
+
+    def get_stale_cached_miteco(
+        self,
+        *,
+        cache_key: str = "all_stations",
+    ) -> tuple[str, datetime] | None:
+        """Recupera caché MITECO ignorando TTL para degradación sin red."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT fetched_at, payload_json
+                FROM cache_miteco
+                WHERE cache_key = ?
+                """,
+                (cache_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return (
+            str(row["payload_json"]),
+            datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
+        )
+
+    def save_policy_audit(
+        self,
+        *,
+        line_of_business: str,
+        insurer: str,
+        annual_premium_eur: Decimal,
+        expiry_date: date,
+        cancellation_deadline: date,
+        audit_json: str,
+    ) -> int:
+        """Persiste una auditoría de seguros redactada tras verificar cero PII."""
+        assert_no_pii(insurer, context="SQLite policy_audits.insurer")
+        assert_no_pii(audit_json, context="SQLite policy_audits.audit_json")
+        now_iso = datetime.now(UTC).isoformat()
+        with self._connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO policy_audits (
+                    line_of_business, insurer, annual_premium_eur,
+                    expiry_date, cancellation_deadline, audit_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    line_of_business,
+                    insurer,
+                    str(annual_premium_eur),
+                    expiry_date.isoformat(),
+                    cancellation_deadline.isoformat(),
+                    audit_json,
+                    now_iso,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def list_policy_audits(self, *, limit: int = 20) -> list[dict[str, str]]:
+        """Recupera el histórico reciente de auditorías de pólizas sin PII."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT policy_id, line_of_business, insurer, annual_premium_eur,
+                       expiry_date, cancellation_deadline, audit_json, created_at
+                FROM policy_audits
+                ORDER BY policy_id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "policy_id": str(row["policy_id"]),
+                "line_of_business": str(row["line_of_business"]),
+                "insurer": str(row["insurer"]),
+                "annual_premium_eur": str(row["annual_premium_eur"]),
+                "expiry_date": str(row["expiry_date"]),
+                "cancellation_deadline": str(row["cancellation_deadline"]),
+                "audit_json": str(row["audit_json"]),
+                "created_at": str(row["created_at"]),
+            }
+            for row in rows
+        ]

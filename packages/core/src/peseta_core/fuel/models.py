@@ -1,0 +1,177 @@
+"""Contratos Pydantic v2 y excepciones para optimización de carburantes en ruta."""
+
+import unicodedata
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+FuelType = Literal["G95E5", "G98E5", "GOA", "GOA_PLUS", "GLP"]
+
+_FUEL_ALIASES: dict[str, FuelType] = {
+    "g95": "G95E5",
+    "g95e5": "G95E5",
+    "95": "G95E5",
+    "gasolina95": "G95E5",
+    "gasolina95e5": "G95E5",
+    "sp95": "G95E5",
+    "g98": "G98E5",
+    "g98e5": "G98E5",
+    "98": "G98E5",
+    "gasolina98": "G98E5",
+    "gasolina98e5": "G98E5",
+    "sp98": "G98E5",
+    "goa": "GOA",
+    "diesel": "GOA",
+    "gasoil": "GOA",
+    "gasoila": "GOA",
+    "gasoleoa": "GOA",
+    "goa_plus": "GOA_PLUS",
+    "goaplus": "GOA_PLUS",
+    "goa+": "GOA_PLUS",
+    "diesel+": "GOA_PLUS",
+    "dieselplus": "GOA_PLUS",
+    "gasoil+": "GOA_PLUS",
+    "gasoleoa+": "GOA_PLUS",
+    "glp": "GLP",
+    "autogas": "GLP",
+    "lpg": "GLP",
+}
+
+
+class FuelError(ValueError):
+    """Error base del dominio de carburantes y optimización de rutas."""
+
+
+class MapUrlParseError(FuelError):
+    """Error tipado y accionable al interpretar una URL de Google Maps o Apple Maps."""
+
+
+def normalize_fuel_type(raw: str) -> FuelType:
+    """Normaliza alias habituales españoles al código estándar de combustible."""
+    nfkd = unicodedata.normalize("NFKD", raw.strip().lower())
+    ascii_only = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    key = "".join(ch for ch in ascii_only if ch.isalnum() or ch in {"+", "_"})
+    resolved = _FUEL_ALIASES.get(key)
+    if resolved is None:
+        raise FuelError(
+            f"Tipo de combustible no soportado: {raw!r}. "
+            "Valores válidos: G95E5, G98E5, GOA, GOA_PLUS, GLP."
+        )
+    return resolved
+
+
+class GeoPoint(BaseModel):
+    """Coordenada geográfica WGS84 opcionalmente etiquetada."""
+
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    label: str | None = None
+
+
+class FuelRouteRequest(BaseModel):
+    """Petición de optimización de repostaje sobre una ruta en España."""
+
+    origin: str | None = None
+    destination: str | None = None
+    waypoints: list[str] = Field(default_factory=list)
+    maps_url: str | None = None
+    fuel_type: FuelType = "G95E5"
+    liters_to_refuel: Decimal = Field(default=Decimal("40"), gt=Decimal("0"))
+    consumption_l_per_100km: Decimal = Field(default=Decimal("6.5"), gt=Decimal("0"))
+    remaining_range_km: Decimal | None = Field(default=None, gt=Decimal("0"))
+    corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
+    time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+
+    @model_validator(mode="after")
+    def _validate_route_inputs(self) -> "FuelRouteRequest":
+        has_endpoints = bool(
+            self.origin and self.origin.strip() and self.destination and self.destination.strip()
+        )
+        has_url = bool(self.maps_url and self.maps_url.strip())
+        if not has_endpoints and not has_url:
+            raise ValueError("Debe especificarse 'origin' y 'destination', o bien 'maps_url'.")
+        return self
+
+
+class StationCandidate(BaseModel):
+    """Estación candidata con métricas de desvío real calculadas por routing."""
+
+    station_id: str
+    rotulo: str
+    municipality: str
+    province: str
+    address: str = ""
+    schedule: str = "L-D: 24H"
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    price_eur_l: Decimal = Field(gt=Decimal("0"))
+    route_progress: Decimal = Field(ge=Decimal("0"), le=Decimal("1"))
+    distance_from_origin_km: Decimal = Field(ge=Decimal("0"))
+    extra_km: Decimal = Field(ge=Decimal("0"))
+    extra_min: Decimal = Field(ge=Decimal("0"))
+
+
+class RankedFuelStop(BaseModel):
+    """Parada recomendada ordenada por coste neto real (repostaje + desvío)."""
+
+    rank: int
+    station_id: str
+    rotulo: str
+    municipality: str
+    province: str
+    address: str
+    schedule: str
+    lat: float
+    lon: float
+    price_eur_l: Decimal
+    route_progress: Decimal
+    distance_from_origin_km: Decimal
+    extra_km: Decimal
+    extra_min: Decimal
+    refuel_cost_eur: Decimal
+    detour_fuel_l: Decimal
+    detour_fuel_cost_eur: Decimal
+    time_penalty_eur: Decimal
+    net_cost_eur: Decimal
+    estimated_savings_eur: Decimal
+    google_maps_url: str
+    apple_maps_url: str
+
+
+class FuelRouteOptimizationResult(BaseModel):
+    """Resultado completo de optimización de carburante en ruta con metadatos."""
+
+    origin: GeoPoint
+    destination: GeoPoint
+    fuel_type: FuelType
+    base_distance_km: Decimal
+    base_duration_min: Decimal
+    liters_to_refuel: Decimal
+    consumption_l_per_100km: Decimal
+    remaining_range_km: Decimal | None = None
+    corridor_avg_price_eur_l: Decimal
+    candidate_count: int
+    best_stop: RankedFuelStop | None = None
+    stops: list[RankedFuelStop] = Field(default_factory=list)
+    data_freshness: datetime | None = None
+    source: str
+    degraded_mode: bool = False
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class DemoFuelScenario(BaseModel):
+    """Escenario realista de autovía para ejecutar carburantes en modo --demo offline."""
+
+    scenario_name: str
+    origin: GeoPoint
+    destination: GeoPoint
+    fuel_type: FuelType
+    base_distance_km: Decimal
+    base_duration_min: Decimal
+    liters_to_refuel: Decimal
+    consumption_l_per_100km: Decimal
+    remaining_range_km: Decimal | None = None
+    candidates: list[StationCandidate]

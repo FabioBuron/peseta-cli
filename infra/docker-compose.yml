@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    restart: unless-stopped
+    mem_limit: 1536m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-peseta}
+      POSTGRES_USER: ${POSTGRES_USER:-peseta}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-peseta_dev_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../packages/server/src/peseta_server/db/schema.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-peseta} -d ${POSTGRES_DB:-peseta}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    restart: unless-stopped
+    mem_limit: 2048m
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /custom_files/valhalla_tiles.tar ]; then
+          echo "ERROR: Falta /custom_files/valhalla_tiles.tar (compilalo offline en tu PC y subelo a infra/valhalla/tiles/)." >&2
+          exit 1
+        fi
+        src_cfg="/custom_files/valhalla.json"
+        if [ ! -f "$$src_cfg" ]; then
+          valhalla_build_config > /tmp/valhalla_base.json
+          src_cfg="/tmp/valhalla_base.json"
+        fi
+        jq --arg tar "/custom_files/valhalla_tiles.tar" \
+           --argjson threads "$${server_threads:-2}" \
+           '.mjolnir.tile_extract = $$tar | .mjolnir.tile_dir = "" | .mjolnir.concurrency = $$threads | .additional_data.elevation = ""' \
+           "$$src_cfg" > /tmp/valhalla.json
+        exec valhalla_service /tmp/valhalla.json "$${server_threads:-2}"
+    environment:
+      serve_tiles: "True"
+      build_tiles: "False"
+      use_tiles_ignore_pbf: "True"
+      build_tar: "False"
+      update_existing_config: "False"
+      build_elevation: "False"
+      use_elevation: "false"
+      force_rebuild: "False"
+      server_threads: "2"
+    volumes:
+      - ./valhalla/tiles:/custom_files:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8002/status || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.server
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valhalla:
+        condition: service_healthy
+    environment:
+      PESETA_DATABASE_URL: postgresql://${POSTGRES_USER:-peseta}:${POSTGRES_PASSWORD:-peseta_dev_password}@postgres:5432/${POSTGRES_DB:-peseta}
+      PESETA_VALHALLA_URL: http://valhalla:8002
+      PESETA_GEOCODER_URL: ${PESETA_GEOCODER_URL:-https://photon.komoot.io/api}
+    ports:
+      - "127.0.0.1:${PESETA_API_PORT:-8010}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.server
+    restart: unless-stopped
+    mem_limit: 512m
+    command: ["/app/.venv/bin/peseta-worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PESETA_DATABASE_URL: postgresql://${POSTGRES_USER:-peseta}:${POSTGRES_PASSWORD:-peseta_dev_password}@postgres:5432/${POSTGRES_DB:-peseta}
+      PESETA_MITECO_INTERVAL_SEC: ${PESETA_MITECO_INTERVAL_SEC:-2700}
+      PESETA_PVPC_INTERVAL_SEC: ${PESETA_PVPC_INTERVAL_SEC:-3600}
+      PESETA_CNMC_INTERVAL_SEC: ${PESETA_CNMC_INTERVAL_SEC:-43200}
+
+volumes:
+  pgdata:

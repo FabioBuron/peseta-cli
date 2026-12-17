@@ -1,0 +1,131 @@
+{
+  "case_id": "04_health_copay",
+  "pdf_filename": "04_health_copay.pdf",
+  "document_type": "INSURANCE_POLICY",
+  "line_of_business": "HEALTH",
+  "reference_date": "2026-10-01",
+  "expected_policy": {
+    "particular_conditions": {
+      "insurer": "Salud Ibérica Asistencia S.A.",
+      "product_name": "Salud Cuadro Médico Copago",
+      "line_of_business": "HEALTH",
+      "policy_label": "POL-SAL-2026-004",
+      "annual_premium_eur": {
+        "value": "894.60",
+        "source_quote": "Prima anual total (recargo CCS incluido): 894,60 €",
+        "page_number": 1
+      },
+      "expiry_date": {
+        "value": "2026-12-31",
+        "source_quote": "Fecha de vencimiento anual: 31/12/2026",
+        "page_number": 1
+      },
+      "start_date": {
+        "value": "2026-01-01",
+        "source_quote": "Fecha de efecto de la póliza: 01/01/2026",
+        "page_number": 1
+      },
+      "general_deductible_eur": {
+        "value": "12.00",
+        "source_quote": "Franquicia / copago general base por acto médico: 12,00 €",
+        "page_number": 1
+      },
+      "insured_capitals": {
+        "urgencias_extranjero": {
+          "value": "15000.00",
+          "source_quote": "Asistencia de urgencias en el extranjero con reembolso máximo de 15.000,00 € por viaje.",
+          "page_number": 2
+        }
+      },
+      "coverages": [
+        {
+          "coverage_key": "consultas_copago",
+          "name": "Medicina primaria y especialistas con copago",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": {
+            "value": "12.00",
+            "source_quote": "Consultas de medicina primaria y especialistas con copago de 12,00 € por acto médico.",
+            "page_number": 2
+          },
+          "limit_notes": "",
+          "source_quote": "Consultas de medicina primaria y especialistas con copago de 12,00 € por acto médico.",
+          "page_number": 2
+        },
+        {
+          "coverage_key": "hospitalizacion",
+          "name": "Hospitalización médica y quirúrgica",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": null,
+          "limit_notes": "",
+          "source_quote": "Hospitalización médica y quirúrgica sin límite económico anual en centros concertados.",
+          "page_number": 2
+        }
+      ]
+    },
+    "general_conditions": {
+      "exclusions": [
+        {
+          "category": "Tratamientos estéticos",
+          "summary": "Excluida cirugía estética o plástica no reconstructiva.",
+          "severity": "high",
+          "source_quote": "Exclusión A. Quedan excluidos los tratamientos estéticos o cirugía plástica sin finalidad reconstructiva.",
+          "page_number": 3
+        },
+        {
+          "category": "Patologías preexistentes",
+          "summary": "Excluidas patologías previas no declaradas en cuestionario.",
+          "severity": "high",
+          "source_quote": "Exclusión B. Quedan excluidas las patologías previas conocidas no declaradas en el cuestionario de salud.",
+          "page_number": 3
+        }
+      ],
+      "waiting_periods": [
+        {
+          "value": "6 meses hospitalización e intervenciones quirúrgicas",
+          "source_quote": "Carencia 1: Periodo de carencia de 6 meses para hospitalización e intervenciones quirúrgicas programadas.",
+          "page_number": 3
+        },
+        {
+          "value": "8 meses asistencia al parto y neonatología",
+          "source_quote": "Carencia 2: Periodo de carencia de 8 meses para asistencia obstétrica al parto y neonatología.",
+          "page_number": 3
+        }
+      ],
+      "special_limits": []
+    },
+    "warnings": []
+  },
+  "expected_legal_deadlines": {
+    "expiry_date": "2026-12-31",
+    "reference_date": "2026-10-01",
+    "policyholder_cancel_deadline": "2026-11-30",
+    "insurer_notice_deadline": "2026-10-31",
+    "days_until_cancel_deadline": 60,
+    "days_until_insurer_notice_deadline": 30,
+    "status": "SAFE",
+    "legal_reference": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro"
+  },
+  "expected_invoice": null,
+  "injected_pii": {
+    "person_name": [
+      "Mateo Serrano Gil"
+    ],
+    "dni_nie": [
+      "X6194025X"
+    ],
+    "iban": [
+      "ES6120381054216000481920"
+    ],
+    "phone": [
+      "677 302 419"
+    ],
+    "email": [
+      "mateo.serrano@ejemplo.net"
+    ],
+    "address": [
+      "Calle Colón 18, Piso 4, 46004 Valencia"
+    ]
+  }
+}

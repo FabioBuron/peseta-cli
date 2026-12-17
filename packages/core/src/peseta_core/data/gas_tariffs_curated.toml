@@ -1,0 +1,238 @@
+version = "2026.Q4"
+updated_at = "2026-10-01"
+boe_quarter = "2026-Q4"
+source = "curated_tur_cnmc_gas"
+
+# --- Peaje RL.1 (<= 5.000 kWh/año) ---
+[[tariffs]]
+offer_id = "tur-rl1"
+marketer = "COR Referencia (TUR)"
+tariff_name = "TUR.1 Gas Natural (BOE)"
+tariff_type = "TUR"
+toll = "RL1"
+fixed_eur_month = "5.030000"
+variable_eur_kwh = "0.052800"
+permanence_months = 0
+notes = "Tarifa de Último Recurso regulada por BOE para consumo <= 5.000 kWh/año."
+
+[[tariffs]]
+offer_id = "totalenergies-gas-rl1"
+marketer = "TotalEnergies"
+tariff_name = "A Tu Aire Gas RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "5.900000"
+variable_eur_kwh = "0.064500"
+permanence_months = 0
+notes = "Tarifa libre sin permanencia."
+
+[[tariffs]]
+offer_id = "repsol-gas-rl1"
+marketer = "Repsol"
+tariff_name = "Gas y Más RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "6.150000"
+variable_eur_kwh = "0.069000"
+permanence_months = 12
+notes = "Precio fijo 12 meses en mercado libre."
+
+[[tariffs]]
+offer_id = "naturgy-compromiso-rl1"
+marketer = "Naturgy"
+tariff_name = "Tarifa Por Uso Gas RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "6.400000"
+variable_eur_kwh = "0.072500"
+permanence_months = 0
+notes = "Tarifa estable sin permanencia."
+
+[[tariffs]]
+offer_id = "endesa-one-gas-rl1"
+marketer = "Endesa"
+tariff_name = "One Gas RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "5.650000"
+variable_eur_kwh = "0.067200"
+permanence_months = 0
+notes = "Contratación digital sin permanencia."
+
+[[tariffs]]
+offer_id = "iberdrola-plan-gas-rl1"
+marketer = "Iberdrola"
+tariff_name = "Plan Gas Hogar RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "6.500000"
+variable_eur_kwh = "0.074800"
+permanence_months = 12
+notes = "Precio estable 12 meses."
+
+[[tariffs]]
+offer_id = "plenitude-facil-gas-rl1"
+marketer = "Plenitude"
+tariff_name = "Fácil Gas RL.1"
+tariff_type = "FREE_MARKET"
+toll = "RL1"
+fixed_eur_month = "5.450000"
+variable_eur_kwh = "0.062900"
+permanence_months = 0
+notes = "Oferta digital competitiva RL.1."
+
+# --- Peaje RL.2 (5.001 - 15.000 kWh/año) ---
+[[tariffs]]
+offer_id = "tur-rl2"
+marketer = "COR Referencia (TUR)"
+tariff_name = "TUR.2 Gas Natural (BOE)"
+tariff_type = "TUR"
+toll = "RL2"
+fixed_eur_month = "9.520000"
+variable_eur_kwh = "0.049600"
+permanence_months = 0
+notes = "Tarifa de Último Recurso regulada por BOE para consumo de 5.001 a 15.000 kWh/año."
+
+[[tariffs]]
+offer_id = "plenitude-facil-gas-rl2"
+marketer = "Plenitude"
+tariff_name = "Fácil Gas RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "10.100000"
+variable_eur_kwh = "0.058900"
+permanence_months = 0
+notes = "Mercado libre sin permanencia RL.2."
+
+[[tariffs]]
+offer_id = "totalenergies-gas-rl2"
+marketer = "TotalEnergies"
+tariff_name = "A Tu Aire Gas RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "10.500000"
+variable_eur_kwh = "0.061500"
+permanence_months = 0
+notes = "Precio fijo competitivo sin permanencia."
+
+[[tariffs]]
+offer_id = "endesa-one-gas-rl2"
+marketer = "Endesa"
+tariff_name = "One Gas RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "10.950000"
+variable_eur_kwh = "0.063800"
+permanence_months = 0
+notes = "Contratación online sin permanencia."
+
+[[tariffs]]
+offer_id = "repsol-gas-rl2"
+marketer = "Repsol"
+tariff_name = "Gas y Más RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "11.400000"
+variable_eur_kwh = "0.065500"
+permanence_months = 12
+notes = "Tarifa fija con permanencia 12 meses."
+
+[[tariffs]]
+offer_id = "naturgy-compromiso-rl2"
+marketer = "Naturgy"
+tariff_name = "Tarifa Por Uso Gas RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "11.800000"
+variable_eur_kwh = "0.068900"
+permanence_months = 0
+notes = "Tarifa sin permanencia RL.2."
+
+[[tariffs]]
+offer_id = "iberdrola-plan-gas-rl2"
+marketer = "Iberdrola"
+tariff_name = "Plan Gas Hogar RL.2"
+tariff_type = "FREE_MARKET"
+toll = "RL2"
+fixed_eur_month = "12.200000"
+variable_eur_kwh = "0.071400"
+permanence_months = 12
+notes = "Precio fijo 12 meses RL.2."
+
+# --- Peaje RL.3 (15.001 - 50.000 kWh/año) ---
+[[tariffs]]
+offer_id = "tur-rl3"
+marketer = "COR Referencia (TUR)"
+tariff_name = "TUR.3 Gas Natural (BOE)"
+tariff_type = "TUR"
+toll = "RL3"
+fixed_eur_month = "20.450000"
+variable_eur_kwh = "0.046900"
+permanence_months = 0
+notes = "Tarifa de Último Recurso regulada por BOE para consumo de 15.001 a 50.000 kWh/año."
+
+[[tariffs]]
+offer_id = "plenitude-facil-gas-rl3"
+marketer = "Plenitude"
+tariff_name = "Fácil Gas RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "21.800000"
+variable_eur_kwh = "0.055800"
+permanence_months = 0
+notes = "Mercado libre sin permanencia RL.3."
+
+[[tariffs]]
+offer_id = "totalenergies-gas-rl3"
+marketer = "TotalEnergies"
+tariff_name = "A Tu Aire Gas RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "22.500000"
+variable_eur_kwh = "0.058200"
+permanence_months = 0
+notes = "Precio fijo RL.3 sin permanencia."
+
+[[tariffs]]
+offer_id = "endesa-one-gas-rl3"
+marketer = "Endesa"
+tariff_name = "One Gas RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "23.100000"
+variable_eur_kwh = "0.060400"
+permanence_months = 0
+notes = "Tarifa online RL.3."
+
+[[tariffs]]
+offer_id = "repsol-gas-rl3"
+marketer = "Repsol"
+tariff_name = "Gas y Más RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "23.900000"
+variable_eur_kwh = "0.062100"
+permanence_months = 12
+notes = "Tarifa fija con compromiso 12 meses."
+
+[[tariffs]]
+offer_id = "naturgy-compromiso-rl3"
+marketer = "Naturgy"
+tariff_name = "Tarifa Por Uso Gas RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "24.500000"
+variable_eur_kwh = "0.065200"
+permanence_months = 0
+notes = "Tarifa estable RL.3."
+
+[[tariffs]]
+offer_id = "iberdrola-plan-gas-rl3"
+marketer = "Iberdrola"
+tariff_name = "Plan Gas Hogar RL.3"
+tariff_type = "FREE_MARKET"
+toll = "RL3"
+fixed_eur_month = "25.400000"
+variable_eur_kwh = "0.067900"
+permanence_months = 12
+notes = "Precio fijo 12 meses RL.3."

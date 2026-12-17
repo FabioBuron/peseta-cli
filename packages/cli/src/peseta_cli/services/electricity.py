@@ -1,0 +1,655 @@
+"""Orquestación de simulación eléctrica 2.0TD para CLI y TUI."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, TypeAdapter
+
+from peseta_cli.ai.extractors import extract_invoice_from_pdf
+from peseta_cli.ai.privacy import LocalNerRedactor
+from peseta_cli.ai.providers import StructuredLlmClient, resolve_llm_client
+from peseta_cli.clients import PvpcFetchResult, ReePvpcClient, VpsClient, VpsUnavailableError
+from peseta_cli.clients.ree import resolve_ree_geo
+from peseta_cli.storage import LocalDatabase, mask_cups
+from peseta_core.data import load_curated_catalog, load_demo_profile
+from peseta_core.electricity import (
+    MADRID_TZ,
+    BillSimulationResult,
+    CnmcQrInvoice,
+    DatadisHourlyDataset,
+    DatadisMaximeterDataset,
+    ElectricityError,
+    ElectricitySimulationOutput,
+    ElectricityTariff,
+    HourlyPricePoint,
+    classify_energy_period,
+    compare_tariffs,
+    parse_cnmc_qr,
+    read_datadis_hourly_csv,
+    read_datadis_maximeter_csv,
+    simulate_bill,
+)
+from peseta_core.fiscal import round_eur, territory_from_postal_code
+from peseta_core.insurance import InvoicePdfExtracted
+from peseta_core.privacy import assert_no_pii
+
+_PVPC_REGULATED_TARIFF = ElectricityTariff(
+    offer_id="pvpc-20td",
+    marketer="COR Referencia (PVPC)",
+    tariff_name="PVPC 2.0TD",
+    mode="pvpc",
+    power_p1_eur_kw_year=Decimal("26.90"),
+    power_p2_eur_kw_year=Decimal("0.80"),
+    notes="Tarifa regulada PVPC (peajes/cargos BOE + precio horario OMIE/REE).",
+)
+
+
+class ElectricitySimulationBundle(BaseModel):
+    """Paquete completo con la salida JSON validada y los desgloses para la TUI."""
+
+    output: ElectricitySimulationOutput
+    simulations_by_offer: dict[str, BillSimulationResult]
+    profile_label: str
+
+
+def _load_qr_url(qr_input: str) -> str:
+    """Acepta una URL directa del QR CNMC o la ruta a un fichero .txt."""
+    cleaned = qr_input.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned
+    path = Path(cleaned)
+    if not path.is_file():
+        raise ElectricityError(f"No se encontró el archivo QR CNMC: {qr_input}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _mean_pvpc_by_period(prices: list[HourlyPricePoint]) -> tuple[Decimal, Decimal, Decimal]:
+    """Calcula el precio medio PVPC en P1, P2 y P3 cuando no hay curva horaria."""
+    buckets: dict[str, list[Decimal]] = {"P1": [], "P2": [], "P3": []}
+    for point in prices:
+        period = classify_energy_period(point.ts_utc)
+        buckets[period].append(point.price_eur_kwh)
+
+    def _avg(vals: list[Decimal]) -> Decimal:
+        if not vals:
+            return Decimal("0")
+        return (sum(vals, Decimal("0")) / Decimal(len(vals))).quantize(Decimal("0.000001"))
+
+    return _avg(buckets["P1"]), _avg(buckets["P2"]), _avg(buckets["P3"])
+
+
+def _run_demo_simulation() -> ElectricitySimulationBundle:
+    """Ejecuta la simulación completa 100% offline sobre demo.json."""
+    demo = load_demo_profile()
+    curated = load_curated_catalog()
+    qr_demo = parse_cnmc_qr(demo.qr_url)
+
+    local_days = [pt.ts_utc.astimezone(MADRID_TZ).date() for pt in demo.hourly_consumption]
+    start_date = min(local_days)
+    end_date = max(local_days)
+    billing_days = (end_date - start_date).days + 1
+
+    baseline_sim = simulate_bill(
+        tariff=demo.current_tariff,
+        start_date=start_date,
+        end_date=end_date,
+        contracted_power_p1_kw=qr_demo.contracted_power_p1_kw,
+        contracted_power_p2_kw=qr_demo.contracted_power_p2_kw,
+        territory=qr_demo.territory,
+        hourly_consumption=demo.hourly_consumption,
+    )
+
+    tariffs: list[ElectricityTariff] = [_PVPC_REGULATED_TARIFF, *curated.tariffs]
+    report = compare_tariffs(
+        baseline_total_eur=baseline_sim.total_eur,
+        tariffs=tariffs,
+        start_date=start_date,
+        end_date=end_date,
+        contracted_power_p1_kw=qr_demo.contracted_power_p1_kw,
+        contracted_power_p2_kw=qr_demo.contracted_power_p2_kw,
+        territory=qr_demo.territory,
+        hourly_consumption=demo.hourly_consumption,
+        hourly_prices=demo.pvpc_hourly_prices,
+        maximeter_peaks=demo.maximeter_peaks,
+    )
+
+    simulations_by_offer: dict[str, BillSimulationResult] = {
+        demo.current_tariff.offer_id: baseline_sim
+    }
+    for tariff in tariffs:
+        simulations_by_offer[tariff.offer_id] = simulate_bill(
+            tariff=tariff,
+            start_date=start_date,
+            end_date=end_date,
+            contracted_power_p1_kw=qr_demo.contracted_power_p1_kw,
+            contracted_power_p2_kw=qr_demo.contracted_power_p2_kw,
+            territory=qr_demo.territory,
+            hourly_consumption=demo.hourly_consumption,
+            hourly_prices=demo.pvpc_hourly_prices,
+        )
+
+    best_sim = (
+        simulations_by_offer.get(report.best_offer.offer_id)
+        if report.best_offer is not None
+        else None
+    )
+    assumptions = [
+        f"Modo --demo 100% offline sobre perfil ficticio '{demo.profile_name}'.",
+        f"Catálogo curado CNMC versión {curated.version} ({len(curated.tariffs)} ofertas) + PVPC.",
+        "Potencia óptima exacta calculada con maxímetro demo (+0,2 kW margen de seguridad).",
+        "Ahorro anual proyectado linealmente (total_periodo * 365 / 7 días).",
+    ]
+    warnings = list(dict.fromkeys(report.warnings))
+
+    output = ElectricitySimulationOutput(
+        input_mode="demo",
+        source=f"demo.json + {curated.source}:{curated.version}",
+        degraded_mode=False,
+        data_freshness=datetime(
+            curated.updated_at.year,
+            curated.updated_at.month,
+            curated.updated_at.day,
+            tzinfo=UTC,
+        ),
+        cups_masked=mask_cups(demo.cups),
+        territory=qr_demo.territory,
+        start_date=start_date,
+        end_date=end_date,
+        billing_days=billing_days,
+        is_annual_projection=True,
+        projection_note=(
+            f"Proyección anual estimada desde una ventana de {billing_days} días (modo --demo)."
+        ),
+        baseline_simulation=baseline_sim,
+        best_simulation=best_sim,
+        report=report,
+        assumptions=assumptions,
+        warnings=warnings,
+    )
+    assert_no_pii(output.model_dump_json(), context="electricity --demo output")
+    return ElectricitySimulationBundle(
+        output=output,
+        simulations_by_offer=simulations_by_offer,
+        profile_label=f"{demo.profile_name} ({output.cups_masked})",
+    )
+
+
+def _persist_private_inputs(
+    *,
+    db: LocalDatabase,
+    cups: str | None,
+    postal_code: str,
+    territory: Literal["PENINSULA_BALEARES", "CANARIAS", "CEUTA", "MELILLA"],
+    p1_kw: Decimal,
+    p2_kw: Decimal,
+    qr_invoice: CnmcQrInvoice | None,
+    hourly_ds: DatadisHourlyDataset | None,
+    maximeter_ds: DatadisMaximeterDataset | None,
+) -> None:
+    """Guarda datos privados en SQLite local sin almacenar nunca CUPS en claro."""
+    if cups is None:
+        return
+    supply_id = db.upsert_supply(
+        cups=cups,
+        postal_code=postal_code,
+        territory=territory,
+        contracted_p1_kw=p1_kw,
+        contracted_p2_kw=p2_kw,
+    )
+    if hourly_ds is not None:
+        db.save_hourly_consumption(supply_id, hourly_ds.points)
+    if maximeter_ds is not None:
+        db.save_maximeter_peaks(supply_id, maximeter_ds.peaks)
+    if qr_invoice is not None:
+        sanitized_qr = qr_invoice.model_copy(update={"cups": qr_invoice.cups_masked})
+        db.save_parsed_invoice(
+            supply_id=supply_id,
+            ini_date=qr_invoice.start_date,
+            fin_date=qr_invoice.end_date,
+            total_eur=qr_invoice.billed_total_eur,
+            source_type="qr_cnmc",
+            payload_json=sanitized_qr.model_dump_json(),
+        )
+
+
+def run_electricity_simulation(
+    *,
+    demo: bool = False,
+    qr_input: str | None = None,
+    pdf_invoice_path: Path | None = None,
+    datadis_hourly_path: Path | None = None,
+    datadis_maximeter_path: Path | None = None,
+    power_p1_kw: Decimal | None = None,
+    power_p2_kw: Decimal | None = None,
+    postal_code: str = "28013",
+    offline: bool = False,
+    ai_provider: str | None = None,
+    ai_model: str | None = None,
+    db: LocalDatabase | None = None,
+    ree_client: ReePvpcClient | None = None,
+    vps_client: VpsClient | None = None,
+    llm_client: StructuredLlmClient | None = None,
+    ner_redactor: LocalNerRedactor | None = None,
+) -> ElectricitySimulationBundle:
+    """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR o CSV Datadis."""
+    if demo:
+        return _run_demo_simulation()
+
+    if qr_input is None and datadis_hourly_path is None and pdf_invoice_path is None:
+        raise ElectricityError(
+            "Debes indicar --demo, --qr, --pdf o --datadis-hourly para simular electricidad."
+        )
+
+    qr_invoice = parse_cnmc_qr(_load_qr_url(qr_input)) if qr_input is not None else None
+    pdf_invoice: InvoicePdfExtracted | None = None
+    pdf_ai_warnings: list[str] = []
+    pdf_ai_source: str | None = None
+
+    if qr_invoice is None and pdf_invoice_path is not None:
+        active_llm: StructuredLlmClient = llm_client or resolve_llm_client(
+            provider=ai_provider,
+            model=ai_model,
+        )
+        pdf_invoice, _, redaction_warnings = extract_invoice_from_pdf(
+            pdf_invoice_path,
+            llm_client=active_llm,
+            ner_redactor=ner_redactor,
+        )
+        pdf_ai_source = active_llm.provider_name
+        pdf_ai_warnings.append(
+            f"Factura eléctrica extraída desde PDF sin QR usando peseta[ai] ({pdf_ai_source}) "
+            "con grounding verificado por página."
+        )
+        pdf_ai_warnings.extend(redaction_warnings)
+        pdf_ai_warnings.extend(pdf_invoice.warnings)
+    elif qr_invoice is not None and pdf_invoice_path is not None:
+        pdf_ai_warnings.append(
+            "Se aportaron --qr y --pdf; se prioriza el QR oficial CNMC determinista (0 EUR)."
+        )
+
+    hourly_ds = (
+        read_datadis_hourly_csv(datadis_hourly_path) if datadis_hourly_path is not None else None
+    )
+    maximeter_ds = (
+        read_datadis_maximeter_csv(datadis_maximeter_path)
+        if datadis_maximeter_path is not None
+        else None
+    )
+
+    input_mode: Literal["demo", "qr", "datadis", "qr+datadis", "pdf_ai", "pdf_ai+datadis"]
+    if qr_invoice is not None and hourly_ds is not None:
+        input_mode = "qr+datadis"
+    elif qr_invoice is not None:
+        input_mode = "qr"
+    elif pdf_invoice is not None and hourly_ds is not None:
+        input_mode = "pdf_ai+datadis"
+    elif pdf_invoice is not None:
+        input_mode = "pdf_ai"
+    else:
+        input_mode = "datadis"
+
+    if qr_invoice is not None:
+        resolved_cp = qr_invoice.postal_code
+        territory = qr_invoice.territory
+    elif pdf_invoice is not None and pdf_invoice.postal_code is not None:
+        resolved_cp = pdf_invoice.postal_code.value
+        territory = territory_from_postal_code(resolved_cp)
+    else:
+        resolved_cp = postal_code
+        territory = territory_from_postal_code(resolved_cp)
+
+    resolved_cups = (
+        qr_invoice.cups
+        if qr_invoice is not None
+        else (hourly_ds.cups if hourly_ds and hourly_ds.cups else None)
+    )
+    if resolved_cups is None and maximeter_ds is not None:
+        resolved_cups = maximeter_ds.cups
+    cups_masked = mask_cups(resolved_cups) if resolved_cups else None
+
+    assumptions: list[str] = []
+    warnings: list[str] = list(pdf_ai_warnings)
+
+    if qr_invoice is not None:
+        p1_kw = power_p1_kw if power_p1_kw is not None else qr_invoice.contracted_power_p1_kw
+        p2_kw = power_p2_kw if power_p2_kw is not None else qr_invoice.contracted_power_p2_kw
+        warnings.extend(qr_invoice.warnings)
+    elif pdf_invoice is not None:
+        p1_kw = power_p1_kw if power_p1_kw is not None else pdf_invoice.contracted_power_p1_kw.value
+        p2_kw = power_p2_kw if power_p2_kw is not None else pdf_invoice.contracted_power_p2_kw.value
+    else:
+        p1_kw = power_p1_kw if power_p1_kw is not None else Decimal("4.6")
+        p2_kw = power_p2_kw if power_p2_kw is not None else Decimal("4.6")
+        if power_p1_kw is None or power_p2_kw is None:
+            assumptions.append(
+                f"Potencia contratada no indicada; se asume P1={p1_kw} kW / P2={p2_kw} kW."
+            )
+
+    invoice_start = (
+        qr_invoice.start_date
+        if qr_invoice is not None
+        else (pdf_invoice.start_date.value if pdf_invoice is not None else None)
+    )
+    invoice_end = (
+        qr_invoice.end_date
+        if qr_invoice is not None
+        else (pdf_invoice.end_date.value if pdf_invoice is not None else None)
+    )
+    invoice_billed_total = (
+        qr_invoice.billed_total_eur
+        if qr_invoice is not None
+        else (pdf_invoice.billed_total_eur.value if pdf_invoice is not None else None)
+    )
+    invoice_p1_kwh = (
+        qr_invoice.consumption_p1_kwh
+        if qr_invoice is not None
+        else (pdf_invoice.consumption_p1_kwh.value if pdf_invoice is not None else None)
+    )
+    invoice_p2_kwh = (
+        qr_invoice.consumption_p2_kwh
+        if qr_invoice is not None
+        else (pdf_invoice.consumption_p2_kwh.value if pdf_invoice is not None else None)
+    )
+    invoice_p3_kwh = (
+        qr_invoice.consumption_p3_kwh
+        if qr_invoice is not None
+        else (pdf_invoice.consumption_p3_kwh.value if pdf_invoice is not None else None)
+    )
+    invoice_meter_rental = (
+        qr_invoice.meter_rental_eur
+        if qr_invoice is not None
+        else (
+            pdf_invoice.meter_rental_eur.value
+            if pdf_invoice is not None and pdf_invoice.meter_rental_eur is not None
+            else None
+        )
+    )
+    invoice_bs_active = (
+        qr_invoice.bono_social_active
+        if qr_invoice is not None
+        else (pdf_invoice.bono_social_active if pdf_invoice is not None else False)
+    )
+    invoice_bs_discount = (
+        qr_invoice.bono_social_discount_rate if qr_invoice is not None else Decimal("0.00")
+    )
+    invoice_bs_severe = qr_invoice.bono_social_severe if qr_invoice is not None else False
+
+    if hourly_ds is not None:
+        start_date = hourly_ds.start_date
+        end_date = hourly_ds.end_date
+        warnings.extend(hourly_ds.warnings)
+        if (
+            invoice_start is not None
+            and invoice_end is not None
+            and (start_date, end_date) != (invoice_start, invoice_end)
+        ):
+            warnings.append(
+                "El periodo del CSV horario Datadis difiere de la factura; se simula sobre "
+                "las fechas del CSV horario."
+            )
+    else:
+        assert invoice_start is not None and invoice_end is not None
+        start_date = invoice_start
+        end_date = invoice_end
+
+    if maximeter_ds is not None:
+        warnings.extend(maximeter_ds.warnings)
+
+    billing_days = (end_date - start_date).days + 1
+    is_annual_projection = billing_days < 360
+    projection_note = (
+        f"Proyección anual estimada linealmente desde un periodo de {billing_days} días."
+        if is_annual_projection
+        else None
+    )
+
+    database = db or LocalDatabase()
+    _persist_private_inputs(
+        db=database,
+        cups=resolved_cups,
+        postal_code=resolved_cp,
+        territory=territory,
+        p1_kw=p1_kw,
+        p2_kw=p2_kw,
+        qr_invoice=qr_invoice,
+        hourly_ds=hourly_ds,
+        maximeter_ds=maximeter_ds,
+    )
+
+    geo_id, _ = resolve_ree_geo(territory=territory, postal_code=resolved_cp)
+    active_vps = (
+        vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
+    )
+    degraded_mode = False
+    pvpc_fetch: PvpcFetchResult | None = None
+
+    if active_vps is not None and not offline:
+        try:
+            vps_prices, vps_fresh, vps_warnings = active_vps.get_pvpc(
+                start_date, end_date, geo_id=geo_id
+            )
+            if vps_prices:
+                database.upsert_pvpc_prices(geo_id, vps_prices, fetched_at=vps_fresh)
+                pvpc_fetch = PvpcFetchResult(
+                    prices=vps_prices,
+                    source="vps:/v1/pvpc",
+                    degraded_mode=False,
+                    data_freshness=vps_fresh,
+                    warnings=vps_warnings,
+                )
+            else:
+                warnings.extend(vps_warnings)
+        except VpsUnavailableError as exc:
+            degraded_mode = True
+            warnings.append(
+                f"VPS no disponible para PVPC ({exc}); degradando a apidatos.ree.es / caché SQLite."
+            )
+
+    if pvpc_fetch is None:
+        client = ree_client or ReePvpcClient(db=database)
+        pvpc_fetch = client.fetch_pvpc(
+            start_date,
+            end_date,
+            territory=territory,
+            postal_code=resolved_cp,
+            offline=offline,
+        )
+        degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
+
+    warnings.extend(pvpc_fetch.warnings)
+
+    curated = load_curated_catalog()
+    market_tariffs: list[ElectricityTariff] = curated.tariffs
+    cnmc_source_label = f"{curated.source}:{curated.version}"
+
+    if active_vps is not None and not offline:
+        try:
+            snap_id, vps_tariffs, cnmc_fresh, cnmc_warnings = active_vps.get_cnmc_tariffs()
+            if vps_tariffs:
+                tariff_json = TypeAdapter(list[ElectricityTariff]).dump_json(vps_tariffs).decode()
+                database.save_cnmc_lkg_snapshot(snap_id, tariff_json, fetched_at=cnmc_fresh)
+                market_tariffs = vps_tariffs
+                cnmc_source_label = f"vps:cnmc_lkg:{snap_id}"
+            warnings.extend(cnmc_warnings)
+        except VpsUnavailableError as exc:
+            degraded_mode = True
+            warnings.append(
+                f"VPS no disponible para tarifas CNMC ({exc}); "
+                "usando caché local o catálogo curado."
+            )
+            cached_lkg = database.get_active_cnmc_lkg()
+            if cached_lkg is not None:
+                snap_id, _, raw_lkg_json = cached_lkg
+                market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+                cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+    elif offline:
+        cached_lkg = database.get_active_cnmc_lkg()
+        if cached_lkg is not None:
+            snap_id, _, raw_lkg_json = cached_lkg
+            market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+            cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+
+    tariffs_to_compare: list[ElectricityTariff] = []
+    hourly_prices: list[HourlyPricePoint] | None = None
+
+    if hourly_ds is not None:
+        if pvpc_fetch.prices:
+            hourly_prices = pvpc_fetch.prices
+            tariffs_to_compare.append(_PVPC_REGULATED_TARIFF)
+        else:
+            degraded_mode = True
+            warnings.append(
+                "No se pudo simular PVPC horario al no disponer de precios de REE ni caché."
+            )
+        tariffs_to_compare.extend(market_tariffs)
+    else:
+        if pvpc_fetch.prices:
+            avg_p1, avg_p2, avg_p3 = _mean_pvpc_by_period(pvpc_fetch.prices)
+            tariffs_to_compare.append(
+                _PVPC_REGULATED_TARIFF.model_copy(
+                    update={
+                        "energy_p1_eur_kwh": avg_p1,
+                        "energy_p2_eur_kwh": avg_p2,
+                        "energy_p3_eur_kwh": avg_p3,
+                    }
+                )
+            )
+            warnings.append(
+                "PVPC estimado con promedios horarios oficiales del periodo al no disponer de "
+                "curva horaria Datadis."
+            )
+        else:
+            degraded_mode = True
+        tariffs_to_compare.extend(market_tariffs)
+
+    baseline_sim: BillSimulationResult | None = None
+    has_invoice_data = qr_invoice is not None or pdf_invoice is not None
+    invoice_label = "QR CNMC" if qr_invoice is not None else f"PDF AI ({pdf_ai_source})"
+    if has_invoice_data and hourly_ds is None:
+        assert invoice_billed_total is not None
+        baseline_total = invoice_billed_total
+        assumptions.append(
+            f"Importe base tomado directamente de la factura {invoice_label}; las ofertas de "
+            "mercado libre provienen del catálogo curado local."
+        )
+    elif (
+        has_invoice_data
+        and invoice_billed_total is not None
+        and invoice_start is not None
+        and invoice_end is not None
+        and (start_date, end_date) == (invoice_start, invoice_end)
+    ):
+        baseline_total = invoice_billed_total
+        assumptions.append(
+            f"Importe base tomado de la factura {invoice_label} y consumo simulado "
+            "con curva Datadis."
+        )
+    else:
+        ref_tariff = tariffs_to_compare[0]
+        baseline_sim = simulate_bill(
+            tariff=ref_tariff,
+            start_date=start_date,
+            end_date=end_date,
+            contracted_power_p1_kw=p1_kw,
+            contracted_power_p2_kw=p2_kw,
+            territory=territory,
+            hourly_consumption=hourly_ds.points if hourly_ds else None,
+            hourly_prices=hourly_prices,
+            consumption_p1_kwh=invoice_p1_kwh if has_invoice_data else None,
+            consumption_p2_kwh=invoice_p2_kwh if has_invoice_data else None,
+            consumption_p3_kwh=invoice_p3_kwh if has_invoice_data else None,
+        )
+        baseline_total = round_eur(baseline_sim.total_eur)
+        assumptions.append(
+            "Sin importe de factura comparable para el periodo; "
+            f"referencia base '{ref_tariff.offer_id}'."
+        )
+
+    report = compare_tariffs(
+        baseline_total_eur=baseline_total,
+        tariffs=tariffs_to_compare,
+        start_date=start_date,
+        end_date=end_date,
+        contracted_power_p1_kw=p1_kw,
+        contracted_power_p2_kw=p2_kw,
+        territory=territory,
+        consumption_p1_kwh=(invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None),
+        consumption_p2_kwh=(invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None),
+        consumption_p3_kwh=(invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None),
+        hourly_consumption=hourly_ds.points if hourly_ds else None,
+        hourly_prices=hourly_prices,
+        maximeter_peaks=maximeter_ds.peaks if maximeter_ds else None,
+        meter_rental_eur=invoice_meter_rental,
+        bono_social_active=invoice_bs_active,
+        bono_social_discount_rate=invoice_bs_discount,
+        bono_social_severe=invoice_bs_severe,
+    )
+
+    simulations_by_offer: dict[str, BillSimulationResult] = {}
+    for tariff in tariffs_to_compare:
+        try:
+            simulations_by_offer[tariff.offer_id] = simulate_bill(
+                tariff=tariff,
+                start_date=start_date,
+                end_date=end_date,
+                contracted_power_p1_kw=p1_kw,
+                contracted_power_p2_kw=p2_kw,
+                territory=territory,
+                consumption_p1_kwh=(
+                    invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None
+                ),
+                consumption_p2_kwh=(
+                    invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None
+                ),
+                consumption_p3_kwh=(
+                    invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None
+                ),
+                hourly_consumption=hourly_ds.points if hourly_ds else None,
+                hourly_prices=hourly_prices,
+                meter_rental_eur=invoice_meter_rental,
+                bono_social_active=invoice_bs_active,
+                bono_social_discount_rate=invoice_bs_discount,
+                bono_social_severe=invoice_bs_severe,
+            )
+        except ElectricityError:
+            continue
+
+    best_sim = (
+        simulations_by_offer.get(report.best_offer.offer_id)
+        if report.best_offer is not None
+        else None
+    )
+    all_warnings = list(dict.fromkeys([*warnings, *report.warnings]))
+    data_freshness = pvpc_fetch.data_freshness or datetime(
+        curated.updated_at.year,
+        curated.updated_at.month,
+        curated.updated_at.day,
+        tzinfo=UTC,
+    )
+
+    output = ElectricitySimulationOutput(
+        input_mode=input_mode,
+        source=f"{cnmc_source_label} + ree:{pvpc_fetch.source}",
+        degraded_mode=degraded_mode,
+        data_freshness=data_freshness,
+        cups_masked=cups_masked,
+        territory=territory,
+        start_date=start_date,
+        end_date=end_date,
+        billing_days=billing_days,
+        is_annual_projection=is_annual_projection,
+        projection_note=projection_note,
+        baseline_simulation=baseline_sim,
+        best_simulation=best_sim,
+        report=report,
+        assumptions=assumptions,
+        warnings=all_warnings,
+    )
+    assert_no_pii(output.model_dump_json(), context="electricity simulation output")
+    return ElectricitySimulationBundle(
+        output=output,
+        simulations_by_offer=simulations_by_offer,
+        profile_label=f"Suministro 2.0TD ({cups_masked or resolved_cp})",
+    )

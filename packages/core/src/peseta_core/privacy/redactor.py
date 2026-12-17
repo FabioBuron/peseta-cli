@@ -1,0 +1,268 @@
+"""Redactor determinista de PII española con puerta fail-closed."""
+
+import re
+from collections.abc import Callable
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from peseta_core.privacy.validators import (
+    is_valid_cif,
+    is_valid_cups,
+    is_valid_dni_nie,
+    is_valid_spanish_iban,
+    is_valid_spanish_plate,
+    normalize_identifier,
+)
+
+PiiEntityType = Literal[
+    "IBAN",
+    "CUPS",
+    "EMAIL",
+    "DNI_NIE",
+    "CIF",
+    "MATRICULA",
+    "TELEFONO",
+]
+
+_PROVINCE_ALT = "|".join(
+    sorted(
+        {
+            "A",
+            "AB",
+            "AL",
+            "AV",
+            "B",
+            "BA",
+            "BI",
+            "BU",
+            "C",
+            "CA",
+            "CC",
+            "CE",
+            "CO",
+            "CR",
+            "CS",
+            "CU",
+            "GC",
+            "GE",
+            "GI",
+            "GR",
+            "GU",
+            "H",
+            "HU",
+            "IB",
+            "J",
+            "L",
+            "LE",
+            "LO",
+            "LU",
+            "M",
+            "MA",
+            "ML",
+            "MU",
+            "NA",
+            "O",
+            "OR",
+            "OU",
+            "P",
+            "PM",
+            "PO",
+            "S",
+            "SA",
+            "SE",
+            "SG",
+            "SO",
+            "SS",
+            "T",
+            "TE",
+            "TF",
+            "TO",
+            "V",
+            "VA",
+            "VI",
+            "Z",
+            "ZA",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+
+_PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None], ...] = (
+    (
+        "IBAN",
+        re.compile(r"(?<![A-Z0-9])ES\d{2}(?:[\s-]?\d{4}){5}(?![A-Z0-9])", re.IGNORECASE),
+        is_valid_spanish_iban,
+    ),
+    (
+        "CUPS",
+        re.compile(
+            r"(?<![A-Z0-9])ES[\s-]?(?:\d[\s-]?){16}[A-Z]{2}(?:[\s-]?[0-9][A-Z])?(?![A-Z0-9])",
+            re.IGNORECASE,
+        ),
+        is_valid_cups,
+    ),
+    (
+        "EMAIL",
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*"
+            r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_-])"
+        ),
+        None,
+    ),
+    (
+        "DNI_NIE",
+        re.compile(
+            r"(?<![A-Z0-9])[0-9XYZ][\s-]?\d{7}[\s-]?[A-Z](?![A-Z0-9])",
+            re.IGNORECASE,
+        ),
+        is_valid_dni_nie,
+    ),
+    (
+        "CIF",
+        re.compile(
+            r"(?<![A-Z0-9])[ABCDEFGHJNPQRSUVW][\s-]?\d{7}[\s-]?[0-9A-J](?![A-Z0-9])",
+            re.IGNORECASE,
+        ),
+        is_valid_cif,
+    ),
+    (
+        "MATRICULA",
+        re.compile(
+            rf"(?<![A-Z0-9])(?:\d{{4}}[\s-]?[BCDFGHJKLMNPRSTVWXYZ]{{3}}"
+            rf"|(?:{_PROVINCE_ALT})[\s-]\d{{4}}[\s-][A-Z]{{1,2}})(?![A-Z0-9])",
+            re.IGNORECASE,
+        ),
+        is_valid_spanish_plate,
+    ),
+    (
+        "TELEFONO",
+        re.compile(
+            r"(?<![\d.,])(?:(?:\+34|0034)[\s.-]?)?"
+            r"(?:[6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3}|[6789]\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2})"
+            r"(?![\d.,])"
+        ),
+        None,
+    ),
+)
+
+
+class PiiLeakError(ValueError):
+    """Error lanzado por la puerta fail-closed si persiste PII sin redactar."""
+
+
+class PiiFinding(BaseModel):
+    """Hallazgo individual de PII redactada."""
+
+    entity_type: PiiEntityType
+    placeholder: str
+    start: int
+    end: int
+
+
+class RedactionResult(BaseModel):
+    """Resultado completo de la redacción determinista de PII."""
+
+    redacted_text: str
+    findings: list[PiiFinding] = Field(default_factory=list)
+    mapping: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def has_pii(self) -> bool:
+        """Indica si se detectó al menos una entidad PII."""
+        return len(self.findings) > 0
+
+
+def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
+    """Comprueba si el intervalo [start, end) solapa con alguno ya ocupado."""
+    return any(start < occ_end and end > occ_start for occ_start, occ_end in occupied)
+
+
+def _canonical_key(entity_type: PiiEntityType, raw_value: str) -> str:
+    """Normaliza una entidad para asignar placeholders consistentes al repetirse."""
+    if entity_type == "EMAIL":
+        return raw_value.strip().lower()
+    if entity_type == "TELEFONO":
+        digits = re.sub(r"\D", "", raw_value)
+        if digits.startswith("0034") and len(digits) == 13:
+            digits = digits[4:]
+        elif digits.startswith("34") and len(digits) == 11:
+            digits = digits[2:]
+        return digits
+    return normalize_identifier(raw_value)
+
+
+def redact_pii(text: str) -> RedactionResult:
+    """Detecta y sustituye PII española por placeholders deterministas."""
+    if not text:
+        return RedactionResult(redacted_text=text)
+
+    occupied: list[tuple[int, int]] = []
+    raw_matches: list[tuple[int, int, PiiEntityType, str]] = []
+
+    for entity_type, pattern, validator in _PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if _overlaps(start, end, occupied):
+                continue
+            raw_value = match.group(0)
+            if validator is not None and not validator(raw_value):
+                continue
+            occupied.append((start, end))
+            raw_matches.append((start, end, entity_type, raw_value))
+
+    raw_matches.sort(key=lambda item: item[0])
+
+    counters: dict[PiiEntityType, int] = {}
+    key_to_placeholder: dict[tuple[PiiEntityType, str], str] = {}
+    mapping: dict[str, str] = {}
+    findings: list[PiiFinding] = []
+    chunks: list[str] = []
+    cursor = 0
+
+    for start, end, entity_type, raw_value in raw_matches:
+        canon = _canonical_key(entity_type, raw_value)
+        cache_key = (entity_type, canon)
+        placeholder = key_to_placeholder.get(cache_key)
+        if placeholder is None:
+            next_idx = counters.get(entity_type, 0) + 1
+            counters[entity_type] = next_idx
+            placeholder = f"[{entity_type}_{next_idx}]"
+            key_to_placeholder[cache_key] = placeholder
+            mapping[placeholder] = raw_value
+
+        chunks.append(text[cursor:start])
+        chunks.append(placeholder)
+        findings.append(
+            PiiFinding(
+                entity_type=entity_type,
+                placeholder=placeholder,
+                start=start,
+                end=end,
+            )
+        )
+        cursor = end
+
+    chunks.append(text[cursor:])
+    return RedactionResult(
+        redacted_text="".join(chunks),
+        findings=findings,
+        mapping=mapping,
+    )
+
+
+def contains_pii(text: str) -> bool:
+    """Devuelve True si el texto contiene alguna entidad PII válida."""
+    return redact_pii(text).has_pii
+
+
+def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
+    """Bloquea el texto si contiene PII sin redactar sin filtrar valores en el error."""
+    result = redact_pii(text)
+    if result.has_pii:
+        found_types = ", ".join(sorted({finding.entity_type for finding in result.findings}))
+        raise PiiLeakError(
+            f"PII detectada en {context} ({found_types}); bloqueado por política fail-closed."
+        )
+    return text

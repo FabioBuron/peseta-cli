@@ -1,0 +1,236 @@
+"""Orquestador de doble pasada real PostGIS + Valhalla para carburantes en ruta."""
+
+from decimal import Decimal
+from urllib.parse import urlparse
+
+import httpx
+
+from peseta_core.fiscal.rules import round_eur
+from peseta_core.fuel.maps import ParsedMapRoute, parse_maps_url
+from peseta_core.fuel.models import (
+    FuelRouteOptimizationResult,
+    FuelRouteRequest,
+    GeoPoint,
+    MapUrlParseError,
+    StationCandidate,
+)
+from peseta_core.fuel.optimizer import optimize_fuel_stops
+from peseta_server.db.repository import CorridorStation, ServerRepository
+from peseta_server.routing.geocoder import GeocoderService
+from peseta_server.routing.valhalla import ValhallaClient
+
+_SHORT_HOSTS = frozenset({"maps.app.goo.gl", "goo.gl"})
+_RANGE_MARGIN = Decimal("0.90")
+
+
+class FuelRouteOrchestrator:
+    """Coordina geocodificación, corredor PostGIS y doble pasada en Valhalla."""
+
+    def __init__(
+        self,
+        *,
+        repo: ServerRepository,
+        valhalla: ValhallaClient,
+        geocoder: GeocoderService,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.repo = repo
+        self.valhalla = valhalla
+        self.geocoder = geocoder
+        self._http_client = http_client
+
+    async def _resolve_maps_url(self, raw_url: str) -> ParsedMapRoute:
+        """Sigue redirects HTTP si la URL es corta (sin scraping HTML) y la parsea."""
+        current_url = raw_url.strip()
+        parsed = urlparse(current_url)
+        host = (parsed.hostname or "").lower()
+
+        if host in _SHORT_HOSTS:
+            owns_client = self._http_client is None
+            client = self._http_client or httpx.AsyncClient(timeout=8.0)
+            try:
+                for _ in range(5):
+                    resp = await client.get(current_url, follow_redirects=False)
+                    if resp.is_redirect and "location" in resp.headers:
+                        current_url = str(resp.headers["location"])
+                        next_host = (urlparse(current_url).hostname or "").lower()
+                        if "consent.google." in next_host:
+                            break
+                        continue
+                    break
+            except httpx.HTTPError as exc:
+                raise MapUrlParseError(
+                    f"No se pudo resolver el enlace corto {raw_url!r}: {exc}. "
+                    "Indica la ruta manualmente con --from y --to."
+                ) from exc
+            finally:
+                if owns_client:
+                    await client.aclose()
+
+        return parse_maps_url(current_url)
+
+    async def optimize(self, request: FuelRouteRequest) -> FuelRouteOptimizationResult:
+        """Ejecuta el pipeline completo de optimización de repostaje en ruta."""
+        assumptions: list[str] = [
+            f"Radio de corredor espacial PostGIS: {request.corridor_radius_m} m.",
+            "Pasada 2 ejecutada con Valhalla type='break' (sin heading rígido sobre surtidor).",
+        ]
+        warnings: list[str] = []
+
+        if request.origin and request.destination:
+            origin_str = request.origin
+            dest_str = request.destination
+            waypoint_strs = list(request.waypoints)
+        else:
+            assert request.maps_url is not None
+            parsed_map = await self._resolve_maps_url(request.maps_url)
+            origin_str = parsed_map.origin
+            dest_str = parsed_map.destination
+            waypoint_strs = [*parsed_map.waypoints, *request.waypoints]
+            warnings.extend(parsed_map.warnings)
+
+        origin_geo = await self.geocoder.geocode(origin_str)
+        dest_geo = await self.geocoder.geocode(dest_str)
+        waypoint_geos = [await self.geocoder.geocode(wp) for wp in waypoint_strs]
+
+        route_points = [origin_geo.point, *[wp.point for wp in waypoint_geos], dest_geo.point]
+        base_route = await self.valhalla.base_route(route_points)
+
+        corridor_stations, avg_price, freshness = await self.repo.query_corridor_stations(
+            base_route.linestring_wkt,
+            request.fuel_type,
+            request.corridor_radius_m,
+            base_route.distance_km,
+            limit=30,
+        )
+
+        if not corridor_stations:
+            return optimize_fuel_stops(
+                origin=origin_geo.point,
+                destination=dest_geo.point,
+                fuel_type=request.fuel_type,
+                base_distance_km=base_route.distance_km,
+                base_duration_min=base_route.duration_min,
+                liters_to_refuel=request.liters_to_refuel,
+                consumption_l_per_100km=request.consumption_l_per_100km,
+                candidates=[],
+                remaining_range_km=request.remaining_range_km,
+                time_value_eur_h=request.time_value_eur_h,
+                data_freshness=freshness,
+                source="postgis+valhalla",
+                extra_assumptions=assumptions,
+                extra_warnings=warnings,
+            )
+
+        filtered: list[CorridorStation]
+        if request.remaining_range_km is not None:
+            safe_km = request.remaining_range_km * _RANGE_MARGIN
+            filtered = [s for s in corridor_stations if s.distance_from_origin_km <= safe_km]
+        else:
+            filtered = list(corridor_stations)
+
+        if not filtered:
+            return optimize_fuel_stops(
+                origin=origin_geo.point,
+                destination=dest_geo.point,
+                fuel_type=request.fuel_type,
+                base_distance_km=base_route.distance_km,
+                base_duration_min=base_route.duration_min,
+                liters_to_refuel=request.liters_to_refuel,
+                consumption_l_per_100km=request.consumption_l_per_100km,
+                candidates=[
+                    StationCandidate(
+                        station_id=s.station_id,
+                        rotulo=s.rotulo,
+                        municipality=s.municipality,
+                        province=s.province,
+                        address=s.address,
+                        schedule=s.schedule,
+                        lat=s.lat,
+                        lon=s.lon,
+                        price_eur_l=s.price_eur_l,
+                        route_progress=s.route_progress,
+                        distance_from_origin_km=s.distance_from_origin_km,
+                        extra_km=Decimal("0"),
+                        extra_min=Decimal("0"),
+                    )
+                    for s in corridor_stations
+                ],
+                remaining_range_km=request.remaining_range_km,
+                time_value_eur_h=request.time_value_eur_h,
+                corridor_avg_price_eur_l=avg_price,
+                data_freshness=freshness,
+                source="postgis+valhalla",
+                extra_assumptions=assumptions,
+                extra_warnings=warnings,
+            )
+
+        # Pasada 1: /sources_to_targets para filtrar el Top 5 preliminar
+        target_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo) for s in filtered]
+        matrix_entries = await self.valhalla.sources_to_targets([origin_geo.point], target_points)
+        matrix_by_idx = {entry.target_index: entry for entry in matrix_entries}
+
+        preliminary_ranked: list[tuple[Decimal, CorridorStation]] = []
+        for idx, station in enumerate(filtered):
+            entry = matrix_by_idx.get(idx)
+            approx_extra_km = (
+                max(Decimal("0"), entry.distance_km - station.distance_from_origin_km)
+                if entry is not None
+                else Decimal("0")
+            )
+            approx_detour_l = (approx_extra_km / Decimal("100")) * request.consumption_l_per_100km
+            prelim_cost = round_eur(
+                (request.liters_to_refuel + approx_detour_l) * station.price_eur_l
+            )
+            preliminary_ranked.append((prelim_cost, station))
+
+        preliminary_ranked.sort(key=lambda pair: (pair[0], pair[1].station_id))
+        top5 = [station for _, station in preliminary_ranked[:5]]
+
+        # Pasada 2: 5 llamadas reales a /route con type="break" y preferred_side="same"
+        candidates: list[StationCandidate] = []
+        for station in top5:
+            stop_point = GeoPoint(lat=station.lat, lon=station.lon, label=station.rotulo)
+            detour_route = await self.valhalla.route_with_fuel_stop(
+                origin_geo.point,
+                stop_point,
+                dest_geo.point,
+            )
+            extra_km = max(Decimal("0"), detour_route.distance_km - base_route.distance_km)
+            extra_min = max(Decimal("0"), detour_route.duration_min - base_route.duration_min)
+            candidates.append(
+                StationCandidate(
+                    station_id=station.station_id,
+                    rotulo=station.rotulo,
+                    municipality=station.municipality,
+                    province=station.province,
+                    address=station.address,
+                    schedule=station.schedule,
+                    lat=station.lat,
+                    lon=station.lon,
+                    price_eur_l=station.price_eur_l,
+                    route_progress=station.route_progress,
+                    distance_from_origin_km=station.distance_from_origin_km,
+                    extra_km=extra_km,
+                    extra_min=extra_min,
+                )
+            )
+
+        return optimize_fuel_stops(
+            origin=origin_geo.point,
+            destination=dest_geo.point,
+            fuel_type=request.fuel_type,
+            base_distance_km=base_route.distance_km,
+            base_duration_min=base_route.duration_min,
+            liters_to_refuel=request.liters_to_refuel,
+            consumption_l_per_100km=request.consumption_l_per_100km,
+            candidates=candidates,
+            remaining_range_km=request.remaining_range_km,
+            time_value_eur_h=request.time_value_eur_h,
+            corridor_avg_price_eur_l=avg_price,
+            max_stops=5,
+            data_freshness=freshness,
+            source="postgis+valhalla",
+            extra_assumptions=assumptions,
+            extra_warnings=warnings,
+        )

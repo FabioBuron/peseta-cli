@@ -1,0 +1,118 @@
+{
+  "case_id": "03_home_leap_year",
+  "pdf_filename": "03_home_leap_year.pdf",
+  "document_type": "INSURANCE_POLICY",
+  "line_of_business": "HOME",
+  "reference_date": "2028-02-01",
+  "expected_policy": {
+    "particular_conditions": {
+      "insurer": "Ibérica Hogar Protección S.A.",
+      "product_name": "Hogar Integral Plus",
+      "line_of_business": "HOME",
+      "policy_label": "POL-HOG-2028-003",
+      "annual_premium_eur": {
+        "value": "342.75",
+        "source_quote": "Prima anual total (Consorcio e IPS incluidos): 342,75 €",
+        "page_number": 1
+      },
+      "expiry_date": {
+        "value": "2028-03-31",
+        "source_quote": "Fecha de vencimiento anual (año bisiesto): 31/03/2028",
+        "page_number": 1
+      },
+      "start_date": {
+        "value": "2027-03-31",
+        "source_quote": "Fecha de efecto inicial: 31/03/2027",
+        "page_number": 1
+      },
+      "general_deductible_eur": {
+        "value": "100.00",
+        "source_quote": "Franquicia general aplicable en daños materiales: 100,00 €",
+        "page_number": 1
+      },
+      "insured_capitals": {
+        "continente": {
+          "value": "180000.00",
+          "source_quote": "Capital asegurado de Continente: 180.000,00 € a primer riesgo estructural según memoria constructiva vigente.",
+          "page_number": 2
+        },
+        "contenido": {
+          "value": "45000.00",
+          "source_quote": "Capital asegurado de Contenido: 45.000,00 € para ajuar doméstico y electrodomésticos habituales.",
+          "page_number": 2
+        },
+        "responsabilidad_civil_familiar": {
+          "value": "300000.00",
+          "source_quote": "Responsabilidad civil familiar privada: 300.000,00 € por siniestro frente a reclamaciones de terceros.",
+          "page_number": 2
+        }
+      },
+      "coverages": [
+        {
+          "coverage_key": "danos_agua",
+          "name": "Daños por agua y localización",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": null,
+          "limit_notes": "",
+          "source_quote": "Cobertura de daños por agua con búsqueda y reparación de tuberías empotradas incluida sin franquicia adicional.",
+          "page_number": 2
+        }
+      ]
+    },
+    "general_conditions": {
+      "exclusions": [
+        {
+          "category": "Tuberías sin mantenimiento",
+          "summary": "Excluidos daños por agua en tuberías vistas sin mantenimiento.",
+          "severity": "medium",
+          "source_quote": "Cláusula 9.2. Quedan excluidos los daños por agua derivados de tuberías vistas en evidente estado de abandono o falta de mantenimiento.",
+          "page_number": 3
+        }
+      ],
+      "waiting_periods": [],
+      "special_limits": [
+        {
+          "value": "Joyas en caja fuerte hasta 6.000,00 €",
+          "source_quote": "Sublímite específico para joyas y objetos de valor depositados en caja fuerte: 6.000,00 € por siniestro.",
+          "page_number": 3
+        }
+      ]
+    },
+    "warnings": []
+  },
+  "expected_legal_deadlines": {
+    "expiry_date": "2028-03-31",
+    "reference_date": "2028-02-01",
+    "policyholder_cancel_deadline": "2028-02-29",
+    "insurer_notice_deadline": "2028-01-31",
+    "days_until_cancel_deadline": 28,
+    "days_until_insurer_notice_deadline": -1,
+    "status": "SAFE",
+    "legal_reference": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro"
+  },
+  "expected_invoice": null,
+  "injected_pii": {
+    "person_name": [
+      "Elena Morales Vega"
+    ],
+    "dni_nie": [
+      "50984123T"
+    ],
+    "cif": [
+      "A28123453"
+    ],
+    "iban": [
+      "ES1001822370410201592837"
+    ],
+    "phone": [
+      "655 871 234"
+    ],
+    "email": [
+      "elena.morales@ejemplo.es"
+    ],
+    "address": [
+      "Paseo de la Castellana 110, 5º D, 28046 Madrid"
+    ]
+  }
+}

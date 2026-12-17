@@ -1,0 +1,199 @@
+"""Servidor MCP (FastMCP stdio) con respuestas tipadas y puerta cero-PII."""
+
+import logging
+import sys
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from fastmcp import FastMCP
+
+from peseta_cli.services.electricity import run_electricity_simulation
+from peseta_cli.services.fuel import run_fuel_optimization
+from peseta_cli.services.gas import run_gas_simulation
+from peseta_cli.services.insurance import run_insurance_audit
+from peseta_core.electricity.simulator import ElectricitySimulationOutput
+from peseta_core.fuel.models import FuelRouteOptimizationResult, normalize_fuel_type
+from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError, GasSimulationOutput
+from peseta_core.insurance import InsuranceAuditResult
+from peseta_core.models.mcp import McpToolResponse
+
+
+def _configure_stderr_logging() -> None:
+    """Fuerza todo el logging a stderr para no contaminar el canal JSON-RPC en stdout."""
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stderr,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        force=True,
+    )
+
+
+def simulate_electricity_20td(
+    demo: bool = False,
+    qr_input: str | None = None,
+    datadis_hourly_path: str | None = None,
+    datadis_maximeter_path: str | None = None,
+    power_p1_kw: float | None = None,
+    power_p2_kw: float | None = None,
+    postal_code: str = "28013",
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Simula ofertas eléctricas 2.0TD y potencia óptima devolviendo McpToolResponse sin PII."""
+    bundle = run_electricity_simulation(
+        demo=demo,
+        qr_input=qr_input,
+        datadis_hourly_path=Path(datadis_hourly_path) if datadis_hourly_path else None,
+        datadis_maximeter_path=Path(datadis_maximeter_path) if datadis_maximeter_path else None,
+        power_p1_kw=Decimal(str(power_p1_kw)) if power_p1_kw is not None else None,
+        power_p2_kw=Decimal(str(power_p2_kw)) if power_p2_kw is not None else None,
+        postal_code=postal_code,
+        offline=offline,
+    )
+    out = bundle.output
+    response = McpToolResponse[ElectricitySimulationOutput](
+        data=out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=out.assumptions,
+        warnings=out.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def optimize_fuel_route(
+    demo: bool = False,
+    origin: str | None = None,
+    destination: str | None = None,
+    waypoints: list[str] | None = None,
+    maps_url: str | None = None,
+    fuel_type: str = "G95E5",
+    liters: float = 40.0,
+    consumption_l_per_100km: float = 6.5,
+    remaining_range_km: float | None = None,
+    time_value_eur_h: float = 0.0,
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Optimiza paradas de repostaje en ruta devolviendo McpToolResponse sin PII."""
+    normalized_fuel = normalize_fuel_type(fuel_type)
+    bundle = run_fuel_optimization(
+        demo=demo,
+        origin=origin,
+        destination=destination,
+        waypoints=waypoints,
+        maps_url=maps_url,
+        fuel_type=normalized_fuel,
+        liters_to_refuel=Decimal(str(liters)),
+        consumption_l_per_100km=Decimal(str(consumption_l_per_100km)),
+        remaining_range_km=(
+            Decimal(str(remaining_range_km)) if remaining_range_km is not None else None
+        ),
+        time_value_eur_h=Decimal(str(time_value_eur_h)),
+        include_qr=False,
+        offline=offline,
+    )
+    res = bundle.result
+    response = McpToolResponse[FuelRouteOptimizationResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def audit_insurance_policies(
+    demo: bool = False,
+    current_pdf_path: str | None = None,
+    quote_pdf_paths: list[str] | None = None,
+    line_of_business: str = "AUTO",
+    provider: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Audita póliza actual vs 1-3 presupuestos PDF devolviendo McpToolResponse sin PII."""
+    bundle = run_insurance_audit(
+        demo=demo,
+        current_pdf=Path(current_pdf_path) if current_pdf_path else None,
+        quote_pdfs=[Path(p) for p in quote_pdf_paths] if quote_pdf_paths else None,
+        line_of_business=line_of_business,
+        provider=provider,
+        model=model,
+    )
+    res = bundle.result
+    response = McpToolResponse[InsuranceAuditResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def simulate_gas_tur(
+    demo: bool = False,
+    kwh: float | None = None,
+    m3: float | None = None,
+    pcs: float = float(DEFAULT_PCS_KWH_PER_M3),
+    days: int = 60,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    toll: str | None = None,
+    current_eur: float | None = None,
+    postal_code: str = "28013",
+) -> dict[str, Any]:
+    """Simula Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH) devolviendo McpToolResponse sin PII."""
+    try:
+        parsed_start = date.fromisoformat(start_date.strip()) if start_date else None
+        parsed_end = date.fromisoformat(end_date.strip()) if end_date else None
+    except ValueError as exc:
+        raise GasError(f"Fecha inválida en simulate_gas_tur: {exc}") from exc
+
+    bundle = run_gas_simulation(
+        demo=demo,
+        kwh=Decimal(str(kwh)) if kwh is not None else None,
+        m3=Decimal(str(m3)) if m3 is not None else None,
+        pcs=Decimal(str(pcs)),
+        days=days,
+        start_date=parsed_start,
+        end_date=parsed_end,
+        toll=toll,
+        current_eur=Decimal(str(current_eur)) if current_eur is not None else None,
+        postal_code=postal_code,
+    )
+    out = bundle.output
+    response = McpToolResponse[GasSimulationOutput](
+        data=out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=out.assumptions,
+        warnings=out.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def create_mcp_server() -> FastMCP:
+    """Construye la instancia de FastMCP con todas las tools registradas."""
+    server = FastMCP("peseta")
+    server.tool()(simulate_electricity_20td)
+    server.tool()(optimize_fuel_route)
+    server.tool()(audit_insurance_policies)
+    server.tool()(simulate_gas_tur)
+    return server
+
+
+def run_mcp_stdio_server() -> None:
+    """Arranca el servidor MCP exclusivamente sobre transporte stdio."""
+    _configure_stderr_logging()
+    server = create_mcp_server()
+    server.run(transport="stdio", show_banner=False)

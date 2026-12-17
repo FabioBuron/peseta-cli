@@ -1,0 +1,134 @@
+{
+  "case_id": "02_auto_hidden_trap",
+  "pdf_filename": "02_auto_hidden_trap.pdf",
+  "document_type": "INSURANCE_POLICY",
+  "line_of_business": "AUTO",
+  "reference_date": "2026-02-20",
+  "expected_policy": {
+    "particular_conditions": {
+      "insurer": "EcoDrive Direct Seguros S.A.",
+      "product_name": "Auto Básico Ahorro",
+      "line_of_business": "AUTO",
+      "policy_label": "PRE-AUTO-2026-002",
+      "annual_premium_eur": {
+        "value": "468.90",
+        "source_quote": "Prima anual total ofertada (impuestos incluidos): 468,90 €",
+        "page_number": 1
+      },
+      "expiry_date": {
+        "value": "2026-03-31",
+        "source_quote": "Fecha de vencimiento anual propuesta: 31/03/2026",
+        "page_number": 1
+      },
+      "start_date": {
+        "value": "2025-03-31",
+        "source_quote": "Fecha de inicio prevista: 31/03/2025",
+        "page_number": 1
+      },
+      "general_deductible_eur": {
+        "value": "450.00",
+        "source_quote": "Franquicia general aplicable en daños propios: 450,00 € por siniestro",
+        "page_number": 1
+      },
+      "insured_capitals": {
+        "responsabilidad_civil_voluntaria": {
+          "value": "50000000.00",
+          "source_quote": "Responsabilidad civil voluntaria: 50.000.000,00 € por siniestro",
+          "page_number": 2
+        },
+        "accidentes_conductor": {
+          "value": "15000.00",
+          "source_quote": "Accidentes personales del conductor con límite de 15.000,00 €",
+          "page_number": 2
+        }
+      },
+      "coverages": [
+        {
+          "coverage_key": "lunas",
+          "name": "Rotura de lunas con franquicia",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": {
+            "value": "250.00",
+            "source_quote": "Rotura de lunas con franquicia fija de 250,00 € en taller concertado",
+            "page_number": 2
+          },
+          "limit_notes": "",
+          "source_quote": "Rotura de lunas con franquicia fija de 250,00 € en taller concertado",
+          "page_number": 2
+        },
+        {
+          "coverage_key": "asistencia_carretera",
+          "name": "Asistencia en carretera limitada",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": null,
+          "limit_notes": "",
+          "source_quote": "Asistencia en carretera limitada a un radio de 50 km desde el domicilio",
+          "page_number": 2
+        }
+      ]
+    },
+    "general_conditions": {
+      "exclusions": [
+        {
+          "category": "Vehículo de sustitución",
+          "summary": "Excluido expresamente el vehículo de sustitución.",
+          "severity": "high",
+          "source_quote": "Cláusula 18.4. Queda expresamente excluido el vehículo de sustitución en cualquier modalidad de siniestro o avería.",
+          "page_number": 3
+        },
+        {
+          "category": "Pedrisco y granizo",
+          "summary": "Excluidos los daños por pedrisco o granizo.",
+          "severity": "high",
+          "source_quote": "Cláusula 21.1. No quedan cubiertos los daños ocasionados por pedrisco, granizo ni fenómenos meteorológicos extraordinarios.",
+          "page_number": 3
+        }
+      ],
+      "waiting_periods": [],
+      "special_limits": [
+        {
+          "value": "Límite máximo de repatriación sanitaria en extranjero: 1.200,00 €",
+          "source_quote": "Límite máximo de repatriación sanitaria en extranjero: 1.200,00 € por anualidad.",
+          "page_number": 3
+        }
+      ]
+    },
+    "warnings": []
+  },
+  "expected_legal_deadlines": {
+    "expiry_date": "2026-03-31",
+    "reference_date": "2026-02-20",
+    "policyholder_cancel_deadline": "2026-02-28",
+    "insurer_notice_deadline": "2026-01-31",
+    "days_until_cancel_deadline": 8,
+    "days_until_insurer_notice_deadline": -20,
+    "status": "URGENT",
+    "legal_reference": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro"
+  },
+  "expected_invoice": null,
+  "injected_pii": {
+    "person_name": [
+      "Javier Navarro Ruiz"
+    ],
+    "dni_nie": [
+      "Y3481920X"
+    ],
+    "iban": [
+      "ES6000491500051234567892"
+    ],
+    "plate": [
+      "7394 MNV"
+    ],
+    "phone": [
+      "644 218 903"
+    ],
+    "email": [
+      "j.navarro@ejemplo.org"
+    ],
+    "address": [
+      "Avenida Diagonal 418, 2º 1ª, 08037 Barcelona"
+    ]
+  }
+}

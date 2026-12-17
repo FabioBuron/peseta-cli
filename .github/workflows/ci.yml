@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    name: Lint, Types, Unit Tests & Dependency Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace (locked)
+        run: uv sync --all-packages --locked
+
+      - name: Lint with ruff
+        run: uv run ruff check .
+
+      - name: Format check with ruff
+        run: uv run ruff format --check .
+
+      - name: Type check with mypy
+        run: uv run mypy packages/core/src packages/cli/src packages/server/src
+
+      - name: Run deterministic unit tests (0 EUR)
+        run: uv run pytest -m "not evals and not integration"
+
+      - name: Audit peseta base dependency tree
+        run: |
+          export_output="$(uv export --package peseta --no-dev --no-hashes --no-header)"
+          echo "$export_output"
+          if echo "$export_output" | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab)([=[:space:];]|$)'; then
+            echo "ERROR: Forbidden server or ML dependency found in peseta base export!"
+            exit 1
+          fi
+          tree_output="$(uv tree --package peseta --no-dev --depth 1)"
+          echo "$tree_output"
+          if echo "$tree_output" | grep -v '(extra:' | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab)([[:space:]]|$)'; then
+            echo "ERROR: Forbidden non-extra dependency found in peseta base tree!"
+            exit 1
+          fi

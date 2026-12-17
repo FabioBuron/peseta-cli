@@ -1,0 +1,172 @@
+# `peseta` — Auditor y Optimizador Local-First de Gastos Fijos, Suministros y Rutas en España
+
+[![CI](.github/workflows/ci.yml)](.github/workflows/ci.yml)
+[![Evals](.github/workflows/evals.yml)](.github/workflows/evals.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+**`peseta`** cruza tus datos privados reales (QR de facturas CNMC, curvas horarias y de maxímetro de Datadis, consumos de gas, rutas reales y pólizas en PDF) contra datos públicos oficiales y catálogos comerciales de España mediante **motores deterministas al céntimo (`Decimal`)** e **IA quirúrgica protegida bajo Evals y privacidad *fail-closed***.
+
+No es otro wrapper MCP de datos abiertos crudos: la lógica fiscal, tarifaria, geoespacial y legal vive en motores auditables y offline, dejando los modelos de lenguaje únicamente para extraer PDFs no estructurados con *grounding* literal por página y cero PII saliente.
+
+---
+
+## Arquitectura híbrida (Local-First + VPS opcional)
+
+```mermaid
+flowchart LR
+    subgraph LOCAL["Cliente Local-First (uvx / pipx)"]
+        UI["TUI Textual · CLI Typer · MCP stdio"]
+        CORE["peseta-core (2.0TD, Gas TUR, Fuel, Seguros, Reporting)"]
+        PII["Redactor PII 2 capas (Regex+Checksum + NER local)"]
+        SQLITE["SQLite Local (CUPS hasheado + Cachés TTL)"]
+        AI["Extra opcional peseta-ai (pypdfium2 + Presidio/spaCy + BYOK/Ollama)"]
+
+        UI --> CORE
+        UI --> SQLITE
+        UI -.->|"Solo PDFs sin QR / Pólizas"| AI
+        AI --> PII
+    end
+
+    subgraph VPS["VPS Propio opcional (Docker Compose, 10 GB RAM)"]
+        API["FastAPI Read-Only"]
+        WORKERS["Workers (ESIOS, MITECO, CNMC LKG)"]
+        PG["PostgreSQL + PostGIS (GIST + LKG)"]
+        VAL["Valhalla (Tiles España :ro, sin elevación)"]
+
+        WORKERS --> PG
+        API --> PG
+        API --> VAL
+    end
+
+    subgraph PUBLIC["Fuentes Públicas / Fallback directo"]
+        REE["apidatos.ree.es (PVPC)"]
+        MITECO["Feed oficial MITECO (+11.400 EESS)"]
+        ORS["OpenRouteService (ORS_API_KEY)"]
+    end
+
+    UI -->|"HTTPS PESETA_API_URL"| API
+    WORKERS --> REE
+    WORKERS --> MITECO
+    UI -.->|"Degradación elegante (degraded_mode=true)"| REE
+    UI -.->|"Fallback directo"| MITECO
+    UI -.->|"Fallback rutas"| ORS
+```
+
+Si el VPS (`PESETA_API_URL`) no está configurado o cae, la CLI degrada automáticamente a `apidatos.ree.es`, feed MITECO cacheado en SQLite, catálogo CNMC curado y `ORS_API_KEY`, señalando siempre `degraded_mode: true` y la frescura del dato.
+
+---
+
+## Inicio rápido en 5 segundos (`--demo` 100% offline)
+
+```bash
+# Desde el repositorio con uv
+uv run peseta --demo
+
+# O sin clonar/instalar manualmente en tu entorno (pre-PyPI local)
+uvx --from ./packages/cli --with ./packages/core peseta --demo
+```
+
+Atajos dentro de la TUI (`Textual`):
+- **`1` / `2` / `3` / `4`**: cambiar entre **Electricidad**, **Carburantes**, **Seguros** y **Gas**.
+- **`r`**: alternar vista compacta/detallada de subperiodos fiscales (Electricidad y Gas).
+- **`?`**: abrir modal de ayuda con atajos, vertical activa y estado del entorno (`--demo`/VPS/`peseta[ai]`).
+- **`q`**: salir.
+
+### Capturas de la TUI (`--demo`, `120×36`)
+
+Generadas de forma reproducible con [`scripts/capture_tui_screenshots.py`](scripts/capture_tui_screenshots.py):
+
+| Pestaña | Vista |
+| :--- | :--- |
+| **1 · Electricidad 2.0TD** | ![TUI Electricidad 2.0TD](docs/screenshots/electricity.svg) |
+| **2 · Carburantes en ruta** | ![TUI Carburantes en ruta](docs/screenshots/fuel.svg) |
+| **3 · Seguros (art. 22 LCS)** | ![TUI Seguros](docs/screenshots/insurance.svg) |
+| **4 · Gas Natural (TUR/RL)** | ![TUI Gas Natural](docs/screenshots/gas.svg) |
+
+---
+
+## Referencia CLI (4 verticales + Informe + MCP)
+
+Todos los comandos analíticos aceptan `--json` (validado con Pydantic v2 y verificado contra PII) y `--report-md <ruta.md>`.
+
+| Comando | Qué resuelve | Entradas principales |
+| :--- | :--- | :--- |
+| `peseta electricity simulate` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | `--qr`, `--datadis-hourly`, `--datadis-maximeter`, `--pdf` (`peseta[ai]`), `--demo`, `--offline` |
+| `peseta gas simulate` | Compara TUR BOE (`RL1`/`RL2`/`RL3`) vs mercado libre con IEH, contador e IVA | `--kwh` o `--m3` (`--pcs`), `--days`, `--toll`, `--current-eur`, `--cp`, `--demo` |
+| `peseta fuel optimize` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `--from`/`--to`/`--via`, `--url`, `--fuel`, `--liters`, `--consumption`, `--range-km`, `--demo` |
+| `peseta insurance audit` | Audita póliza vs 1–3 presupuestos PDF con citas por página y preaviso art. 22 LCS | `--current`, `--quote`, `--line <auto\|home\|health>`, `--provider`, `--model`, `--demo` |
+| `peseta report` | Consolida las 4 verticales en un único informe ejecutivo Markdown sin PII | `--demo`, `--output / -o <ruta.md>` |
+| `peseta mcp serve` | Arranca el servidor MCP sobre transporte `stdio` estricto (logs a `stderr`) | — |
+| `peseta mcp config` | Instala el servidor MCP haciendo *merge* JSON seguro y copia `.bak` | `--target <claude\|cursor\|vscode\|opencode>`, `--dry-run`, `--config-path` |
+
+---
+
+## Servidor MCP (`stdio`) y garantía cero-PII
+
+Previsualiza o instala la configuración MCP sin sobrescribir otros servidores:
+
+```bash
+uv run peseta mcp config --target cursor --dry-run
+uv run peseta mcp config --target claude
+```
+
+Expone **4 *tools*** tipadas sobre `FastMCP` (`stdio`):
+1. `simulate_electricity_20td`
+2. `simulate_gas_tur`
+3. `optimize_fuel_route`
+4. `audit_insurance_policies`
+
+Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`, `source`, `degraded_mode`, `taxes_included`, `assumptions`, `warnings`) y pasa la puerta *fail-closed* `assert_no_pii`, bloqueando DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos.
+
+---
+
+## Privacidad 2 capas, Golden Dataset y Evals
+
+Para extraer pólizas y facturas sin QR se instala bajo demanda el extra `peseta[ai]` (manteniendo el paquete base ligero libre de ML/PDF/servidor):
+
+```bash
+uv pip install -e "./packages/cli[ai]"
+python -m spacy download es_core_news_md
+```
+
+- **Capa 1 (`peseta-core`, siempre activa):** redacción determinista con validación por *checksum* (DNI/NIE mod-23, CIF, IBAN mod-97, CUPS mod-529, matrículas, teléfonos y emails).
+- **Capa 2 (`peseta[ai]`):** NER local en español (`Presidio` + `spaCy`) para nombres propios y direcciones postales antes de llamar a BYOK (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) o ejecución 100% local con `OLLAMA_HOST`. Si falta NER local al usar una API externa, el pipeline aborta en modo *fail-closed*.
+
+La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Dataset](evals/golden_dataset/README.md) bajo **4 puertas duras** y registra trazas en Langfuse (`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, degradando limpiamente a `NoOpEvalTracer` si no están presentes):
+
+| Puerta dura | Umbral exigido | Qué verifica |
+| :--- | :--- | :--- |
+| `numeric_exactness` | **`0,00 €`** error | Primas, capitales, franquicias, potencias, consumos y totales exactos en `Decimal` |
+| `date_exactness` | **`100%`** exacto | Fechas de efecto/vencimiento y preaviso legal por meses naturales (art. 22 LCS, bisiestos) |
+| `grounding_rate` | **`100%`** verificado | Cada `source_quote` existe literalmente en la `page_number` real del PDF |
+| `pii_zero_leak` | **`0`** fugas | Cero PII sembrada o válida en *payload* saliente al LLM, salida final y trazas Langfuse |
+
+Ejecución de tests (CI determinista a `0 €` vs Evals bajo demanda):
+
+```bash
+# Suite determinista diaria (0 EUR, sin red)
+uv run pytest -m "not evals and not integration" -v
+
+# Suite de Evals reales sobre Golden Dataset (requiere [ai] + grupo evals + clave LLM)
+PESETA_EVAL_PROVIDER=openai uv run pytest -m evals -v
+```
+
+---
+
+## Estructura del monorepo (`uv` workspace)
+
+```text
+peseta-cli/
+├── packages/
+│   ├── core/          # peseta-core: motores deterministas, fiscalidad, PII base, reporting
+│   ├── cli/           # peseta: CLI Typer, TUI Textual, SQLite local, MCP stdio y extra [ai]
+│   └── server/        # peseta-server: FastAPI, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
+├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
+├── evals/             # Generador reproducible, Golden Dataset (6 PDFs) y runner de 4 puertas
+├── docs/screenshots/  # Capturas SVG de las 4 pestañas TUI generadas vía scripts/
+├── tests/             # Tests unitarios (0 EUR), fixtures QR/Datadis y suite evals
+├── ARCHITECTURE.md    # Diseño técnico y decisiones de arquitectura
+├── ROADMAP.md         # Plan por vertical slices y criterios Definition of Done
+└── SECURITY.md        # Modelo de amenazas y política fail-closed de PII
+```

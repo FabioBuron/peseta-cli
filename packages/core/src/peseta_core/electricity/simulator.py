@@ -1,0 +1,672 @@
+"""Simulador determinista 2.0TD al céntimo y recomendador de potencia óptima."""
+
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from decimal import ROUND_CEILING, Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from peseta_core.electricity.calendar import (
+    MADRID_TZ,
+    classify_energy_period,
+    classify_power_period,
+)
+from peseta_core.electricity.errors import ElectricityError
+from peseta_core.electricity.qr import CnmcQrInvoice
+from peseta_core.fiscal.rules import (
+    Territory,
+    get_fiscal_ruleset,
+    resolve_vat_rate,
+    round_eur,
+    split_fiscal_subperiods,
+)
+
+TariffPricingMode = Literal["fixed_24h", "three_periods", "indexed", "pvpc"]
+PowerConfidence = Literal["exact", "orientativo"]
+
+_DECIMAL_ZERO = Decimal("0")
+_DAYS_365 = Decimal("365")
+_TENTH = Decimal("10")
+
+
+class ElectricityTariff(BaseModel):
+    """Definición de tarifa eléctrica 2.0TD para simulación determinista."""
+
+    offer_id: str
+    marketer: str
+    tariff_name: str
+    mode: TariffPricingMode
+    power_p1_eur_kw_year: Decimal
+    power_p2_eur_kw_year: Decimal
+    energy_p1_eur_kwh: Decimal = _DECIMAL_ZERO
+    energy_p2_eur_kwh: Decimal = _DECIMAL_ZERO
+    energy_p3_eur_kwh: Decimal = _DECIMAL_ZERO
+    indexed_fee_eur_month: Decimal = _DECIMAL_ZERO
+    notes: str = ""
+
+
+class HourlyConsumptionPoint(BaseModel):
+    """Registro de consumo eléctrico horario en kWh."""
+
+    ts_utc: datetime
+    kwh: Decimal
+
+
+class HourlyPricePoint(BaseModel):
+    """Precio horario de energía eléctrica en EUR/kWh."""
+
+    ts_utc: datetime
+    price_eur_kwh: Decimal
+
+
+class MaximeterPeakPoint(BaseModel):
+    """Registro cuartohorario de potencia máxima demandada (kW)."""
+
+    ts_utc: datetime
+    peak_kw: Decimal
+
+
+class SubperiodBreakdown(BaseModel):
+    """Desglose fiscal exacto de un subperiodo continuo de facturación."""
+
+    start_date: date
+    end_date: date
+    days: int
+    days_in_year: int
+    power_eur: Decimal
+    energy_eur: Decimal
+    bono_social_financing_eur: Decimal
+    bono_social_discount_eur: Decimal
+    iee_rate: Decimal
+    iee_eur: Decimal
+    meter_rental_eur: Decimal
+    vat_rate: Decimal
+    meter_rental_tax_rate: Decimal
+    vat_eur: Decimal
+    subtotal_eur: Decimal
+
+
+class BillSimulationResult(BaseModel):
+    """Resultado completo de la simulación determinista de una factura 2.0TD."""
+
+    tariff_id: str
+    marketer: str
+    tariff_name: str
+    mode: TariffPricingMode
+    start_date: date
+    end_date: date
+    billing_days: int
+    territory: Territory
+    total_kwh: Decimal
+    power_eur: Decimal
+    energy_eur: Decimal
+    bono_social_financing_eur: Decimal
+    bono_social_discount_eur: Decimal
+    iee_eur: Decimal
+    meter_rental_eur: Decimal
+    vat_eur: Decimal
+    total_eur: Decimal
+    annualized_eur: Decimal
+    subperiods: list[SubperiodBreakdown]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PowerRecommendation(BaseModel):
+    """Recomendación de potencia contratada en múltiplos de 0,1 kW."""
+
+    current_p1_kw: Decimal
+    current_p2_kw: Decimal
+    recommended_p1_kw: Decimal
+    recommended_p2_kw: Decimal
+    observed_max_p1_kw: Decimal
+    observed_max_p2_kw: Decimal
+    confidence: PowerConfidence
+    estimated_annual_savings_eur: Decimal
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TariffComparisonItem(BaseModel):
+    """Resultado resumido de una oferta simulada frente a la factura base."""
+
+    rank: int
+    offer_id: str
+    marketer: str
+    tariff_name: str
+    mode: TariffPricingMode
+    simulated_total_eur: Decimal
+    annualized_eur: Decimal
+    savings_period_eur: Decimal
+    savings_annual_eur: Decimal
+
+
+class SimulationReport(BaseModel):
+    """Informe comparativo de tarifas y potencia óptima para un suministro 2.0TD."""
+
+    baseline_total_eur: Decimal
+    baseline_annualized_eur: Decimal
+    best_offer: TariffComparisonItem | None
+    comparisons: list[TariffComparisonItem]
+    power_recommendation: PowerRecommendation
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ElectricitySimulationOutput(BaseModel):
+    """Contrato completo validado para la salida JSON del comando CLI."""
+
+    schema_version: str = "1.0"
+    input_mode: Literal["demo", "qr", "datadis", "qr+datadis", "pdf_ai", "pdf_ai+datadis"]
+    source: str
+    degraded_mode: bool = False
+    data_freshness: datetime | None = None
+    cups_masked: str | None = None
+    territory: Territory
+    start_date: date
+    end_date: date
+    billing_days: int
+    is_annual_projection: bool
+    projection_note: str | None = None
+    baseline_simulation: BillSimulationResult | None = None
+    best_simulation: BillSimulationResult | None = None
+    report: SimulationReport
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _to_utc_key(dt: datetime) -> datetime:
+    """Normaliza un datetime timezone-aware a UTC para cruces horarios exactos."""
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ElectricityError("Todos los instantes horarios deben ser timezone-aware.")
+    return dt.astimezone(UTC)
+
+
+def _compute_hourly_energy(
+    *,
+    tariff: ElectricityTariff,
+    sub_start: date,
+    sub_end: date,
+    hourly_consumption: Sequence[HourlyConsumptionPoint],
+    price_map: dict[datetime, Decimal] | None,
+) -> tuple[Decimal, Decimal]:
+    """Calcula energía y kWh totales de un subperiodo a partir de curva horaria."""
+    energy_total = _DECIMAL_ZERO
+    kwh_total = _DECIMAL_ZERO
+
+    for point in hourly_consumption:
+        utc_dt = _to_utc_key(point.ts_utc)
+        local_day = utc_dt.astimezone(MADRID_TZ).date()
+        if not (sub_start <= local_day <= sub_end):
+            continue
+
+        kwh_total += point.kwh
+        if tariff.mode in ("pvpc", "indexed"):
+            if price_map is None or utc_dt not in price_map:
+                raise ElectricityError(
+                    f"Falta precio horario para {utc_dt.isoformat()} en tarifa {tariff.offer_id}."
+                )
+            unit_price = price_map[utc_dt]
+        else:
+            period = classify_energy_period(utc_dt)
+            if period == "P1":
+                unit_price = tariff.energy_p1_eur_kwh
+            elif period == "P2":
+                unit_price = tariff.energy_p2_eur_kwh
+            else:
+                unit_price = tariff.energy_p3_eur_kwh
+        energy_total += point.kwh * unit_price
+
+    return energy_total, kwh_total
+
+
+def _compute_aggregated_energy(
+    *,
+    tariff: ElectricityTariff,
+    sub_days: int,
+    total_days: int,
+    p1_kwh: Decimal,
+    p2_kwh: Decimal,
+    p3_kwh: Decimal,
+    warnings: list[str],
+) -> tuple[Decimal, Decimal]:
+    """Calcula energía de un subperiodo prorrateando consumos agregados P1/P2/P3."""
+    ratio = Decimal(sub_days) / Decimal(total_days)
+    sub_p1 = p1_kwh * ratio
+    sub_p2 = p2_kwh * ratio
+    sub_p3 = p3_kwh * ratio
+    sub_kwh = sub_p1 + sub_p2 + sub_p3
+
+    if tariff.mode in ("pvpc", "indexed") and (
+        tariff.energy_p1_eur_kwh == _DECIMAL_ZERO
+        and tariff.energy_p2_eur_kwh == _DECIMAL_ZERO
+        and tariff.energy_p3_eur_kwh == _DECIMAL_ZERO
+        and sub_kwh > _DECIMAL_ZERO
+    ):
+        raise ElectricityError(
+            f"La tarifa {tariff.offer_id} ({tariff.mode}) requiere curva horaria de precios "
+            "o precios medios por periodo."
+        )
+
+    if tariff.mode == "pvpc":
+        msg = "PVPC simulado con precios medios por periodo al no disponer de curva horaria."
+        if msg not in warnings:
+            warnings.append(msg)
+    elif tariff.mode == "indexed":
+        msg = (
+            f"Tarifa indexada '{tariff.offer_id}' simulada con precios medios de referencia "
+            "por periodo al no disponer de curva horaria."
+        )
+        if msg not in warnings:
+            warnings.append(msg)
+
+    energy_eur = (
+        sub_p1 * tariff.energy_p1_eur_kwh
+        + sub_p2 * tariff.energy_p2_eur_kwh
+        + sub_p3 * tariff.energy_p3_eur_kwh
+    )
+    return energy_eur, sub_kwh
+
+
+def simulate_bill(
+    *,
+    tariff: ElectricityTariff,
+    start_date: date,
+    end_date: date,
+    contracted_power_p1_kw: Decimal,
+    contracted_power_p2_kw: Decimal,
+    territory: Territory = "PENINSULA_BALEARES",
+    consumption_p1_kwh: Decimal | None = None,
+    consumption_p2_kwh: Decimal | None = None,
+    consumption_p3_kwh: Decimal | None = None,
+    hourly_consumption: Sequence[HourlyConsumptionPoint] | None = None,
+    hourly_prices: Sequence[HourlyPricePoint] | None = None,
+    meter_rental_eur: Decimal | None = None,
+    include_bono_social_financing: bool = True,
+    bono_social_active: bool = False,
+    bono_social_discount_rate: Decimal = Decimal("0.00"),
+    bono_social_severe: bool = False,
+    omie_prev_month_eur_mwh: Decimal | None = None,
+    include_pvpc_margin: bool = True,
+) -> BillSimulationResult:
+    """Simula una factura 2.0TD siguiendo el orden legal exacto y reglas fiscales por fecha."""
+    if start_date > end_date:
+        raise ElectricityError(
+            f"Periodo inválido: {start_date.isoformat()} > {end_date.isoformat()}."
+        )
+
+    total_days = (end_date - start_date).days + 1
+    warnings: list[str] = []
+    if territory != "PENINSULA_BALEARES":
+        warnings.append(
+            f"Simulación en territorio {territory} aplicando régimen fiscal especial IGIC/IPSI."
+        )
+
+    price_map: dict[datetime, Decimal] | None = None
+    if hourly_prices is not None:
+        price_map = {_to_utc_key(p.ts_utc): p.price_eur_kwh for p in hourly_prices}
+
+    use_hourly = hourly_consumption is not None
+    if not use_hourly and (
+        consumption_p1_kwh is None or consumption_p2_kwh is None or consumption_p3_kwh is None
+    ):
+        raise ElectricityError(
+            "Debe proporcionarse curva horaria o los consumos agregados P1, P2 y P3."
+        )
+
+    subperiods = split_fiscal_subperiods(start_date, end_date, territory)
+    breakdowns: list[SubperiodBreakdown] = []
+
+    total_kwh_acc = _DECIMAL_ZERO
+    power_acc = _DECIMAL_ZERO
+    energy_acc = _DECIMAL_ZERO
+    bs_fin_acc = _DECIMAL_ZERO
+    bs_disc_acc = _DECIMAL_ZERO
+    iee_acc = _DECIMAL_ZERO
+    rental_acc = _DECIMAL_ZERO
+    vat_acc = _DECIMAL_ZERO
+    total_acc = _DECIMAL_ZERO
+
+    max_power = max(contracted_power_p1_kw, contracted_power_p2_kw)
+
+    for sub in subperiods:
+        year_frac = Decimal(sub.days) / Decimal(sub.days_in_year)
+
+        # 1. Término de potencia (+ margen comercialización PVPC en P1 si aplica)
+        raw_power = (
+            contracted_power_p1_kw * tariff.power_p1_eur_kw_year * year_frac
+            + contracted_power_p2_kw * tariff.power_p2_eur_kw_year * year_frac
+        )
+        if tariff.mode == "pvpc" and include_pvpc_margin:
+            raw_power += contracted_power_p1_kw * sub.rules.pvpc_margin_eur_kw_year * year_frac
+        sub_power = round_eur(raw_power)
+
+        # 2. Término de energía (+ cuota de gestión mensual en tarifas indexadas)
+        if hourly_consumption is not None:
+            raw_energy, sub_kwh = _compute_hourly_energy(
+                tariff=tariff,
+                sub_start=sub.start_date,
+                sub_end=sub.end_date,
+                hourly_consumption=hourly_consumption,
+                price_map=price_map,
+            )
+        else:
+            assert consumption_p1_kwh is not None
+            assert consumption_p2_kwh is not None
+            assert consumption_p3_kwh is not None
+            raw_energy, sub_kwh = _compute_aggregated_energy(
+                tariff=tariff,
+                sub_days=sub.days,
+                total_days=total_days,
+                p1_kwh=consumption_p1_kwh,
+                p2_kwh=consumption_p2_kwh,
+                p3_kwh=consumption_p3_kwh,
+                warnings=warnings,
+            )
+        if tariff.mode == "indexed" and tariff.indexed_fee_eur_month > _DECIMAL_ZERO:
+            raw_energy += tariff.indexed_fee_eur_month * Decimal("12") * year_frac
+        sub_energy = round_eur(raw_energy)
+
+        # 3. Financiación y descuento de bono social
+        sub_bs_fin = (
+            round_eur(Decimal(sub.days) * sub.rules.bono_social_eur_day)
+            if include_bono_social_financing
+            else _DECIMAL_ZERO
+        )
+        if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
+            sub_bs_disc = round_eur((sub_power + sub_energy) * bono_social_discount_rate)
+        else:
+            sub_bs_disc = _DECIMAL_ZERO
+
+        # 4. Impuesto Especial sobre la Electricidad (IEE)
+        iee_base = max(_DECIMAL_ZERO, sub_power + sub_energy + sub_bs_fin - sub_bs_disc)
+        sub_mwh = sub_kwh / Decimal("1000")
+        if iee_base > _DECIMAL_ZERO:
+            sub_iee = round_eur(
+                max(iee_base * sub.rules.iee_rate, sub_mwh * sub.rules.iee_min_eur_mwh)
+            )
+        else:
+            sub_iee = _DECIMAL_ZERO
+
+        # 5. Alquiler del equipo de medida
+        if meter_rental_eur is not None:
+            raw_rental = meter_rental_eur * Decimal(sub.days) / Decimal(total_days)
+        else:
+            raw_rental = Decimal(sub.days) * sub.rules.meter_rental_eur_day
+        sub_rental = round_eur(raw_rental)
+
+        # 6. IVA / IGIC / IPSI sobre base eléctrica+IEE y alquiler
+        vat_rate = resolve_vat_rate(
+            sub.rules,
+            sub.start_date,
+            max_power,
+            omie_prev_month_eur_mwh=omie_prev_month_eur_mwh,
+            bono_social_severe=bono_social_severe,
+        )
+        rental_tax_rate = (
+            sub.rules.meter_rental_tax_rate
+            if sub.rules.meter_rental_tax_rate is not None
+            else vat_rate
+        )
+        sub_vat = round_eur((iee_base + sub_iee) * vat_rate + sub_rental * rental_tax_rate)
+        sub_total = iee_base + sub_iee + sub_rental + sub_vat
+
+        breakdowns.append(
+            SubperiodBreakdown(
+                start_date=sub.start_date,
+                end_date=sub.end_date,
+                days=sub.days,
+                days_in_year=sub.days_in_year,
+                power_eur=sub_power,
+                energy_eur=sub_energy,
+                bono_social_financing_eur=sub_bs_fin,
+                bono_social_discount_eur=sub_bs_disc,
+                iee_rate=sub.rules.iee_rate,
+                iee_eur=sub_iee,
+                meter_rental_eur=sub_rental,
+                vat_rate=vat_rate,
+                meter_rental_tax_rate=rental_tax_rate,
+                vat_eur=sub_vat,
+                subtotal_eur=sub_total,
+            )
+        )
+
+        total_kwh_acc += sub_kwh
+        power_acc += sub_power
+        energy_acc += sub_energy
+        bs_fin_acc += sub_bs_fin
+        bs_disc_acc += sub_bs_disc
+        iee_acc += sub_iee
+        rental_acc += sub_rental
+        vat_acc += sub_vat
+        total_acc += sub_total
+
+    annualized = round_eur(total_acc * _DAYS_365 / Decimal(total_days))
+
+    return BillSimulationResult(
+        tariff_id=tariff.offer_id,
+        marketer=tariff.marketer,
+        tariff_name=tariff.tariff_name,
+        mode=tariff.mode,
+        start_date=start_date,
+        end_date=end_date,
+        billing_days=total_days,
+        territory=territory,
+        total_kwh=total_kwh_acc,
+        power_eur=power_acc,
+        energy_eur=energy_acc,
+        bono_social_financing_eur=bs_fin_acc,
+        bono_social_discount_eur=bs_disc_acc,
+        iee_eur=iee_acc,
+        meter_rental_eur=rental_acc,
+        vat_eur=vat_acc,
+        total_eur=total_acc,
+        annualized_eur=annualized,
+        subperiods=breakdowns,
+        warnings=warnings,
+    )
+
+
+def simulate_qr_invoice(
+    invoice: CnmcQrInvoice,
+    tariff: ElectricityTariff,
+    *,
+    hourly_consumption: Sequence[HourlyConsumptionPoint] | None = None,
+    hourly_prices: Sequence[HourlyPricePoint] | None = None,
+    include_bono_social_financing: bool = True,
+    include_pvpc_margin: bool = True,
+    omie_prev_month_eur_mwh: Decimal | None = None,
+) -> BillSimulationResult:
+    """Simula un QR CNMC sin utilizar su importe total para validar el cuadre."""
+    result = simulate_bill(
+        tariff=tariff,
+        start_date=invoice.start_date,
+        end_date=invoice.end_date,
+        contracted_power_p1_kw=invoice.contracted_power_p1_kw,
+        contracted_power_p2_kw=invoice.contracted_power_p2_kw,
+        territory=invoice.territory,
+        consumption_p1_kwh=invoice.consumption_p1_kwh,
+        consumption_p2_kwh=invoice.consumption_p2_kwh,
+        consumption_p3_kwh=invoice.consumption_p3_kwh,
+        hourly_consumption=hourly_consumption,
+        hourly_prices=hourly_prices,
+        meter_rental_eur=invoice.meter_rental_eur,
+        include_bono_social_financing=include_bono_social_financing,
+        bono_social_active=invoice.bono_social_active,
+        bono_social_discount_rate=invoice.bono_social_discount_rate,
+        bono_social_severe=invoice.bono_social_severe,
+        omie_prev_month_eur_mwh=omie_prev_month_eur_mwh,
+        include_pvpc_margin=include_pvpc_margin,
+    )
+    merged_warnings = list(dict.fromkeys([*invoice.warnings, *result.warnings]))
+    return result.model_copy(update={"warnings": merged_warnings})
+
+
+def _ceil_to_01_kw(value: Decimal, min_kw: Decimal, max_kw: Decimal) -> Decimal:
+    """Redondea hacia arriba al múltiplo de 0,1 kW más cercano dentro del rango permitido."""
+    rounded = (value * _TENTH).to_integral_value(rounding=ROUND_CEILING) / _TENTH
+    return max(min_kw, min(max_kw, rounded))
+
+
+def recommend_optimal_power(
+    *,
+    current_p1_kw: Decimal,
+    current_p2_kw: Decimal,
+    power_p1_eur_kw_year: Decimal,
+    power_p2_eur_kw_year: Decimal,
+    territory: Territory = "PENINSULA_BALEARES",
+    reference_date: date | None = None,
+    maximeter_peaks: Sequence[MaximeterPeakPoint] | None = None,
+    hourly_consumption: Sequence[HourlyConsumptionPoint] | None = None,
+    safety_margin_kw: Decimal = Decimal("0.2"),
+    min_power_kw: Decimal = Decimal("1.0"),
+    max_power_kw: Decimal = Decimal("15.0"),
+) -> PowerRecommendation:
+    """Calcula la potencia óptima 2.0TD; solo firme si hay picos de maxímetro."""
+    ref_date = reference_date or date.today()
+    warnings: list[str] = []
+
+    if maximeter_peaks:
+        p1_peaks = [p.peak_kw for p in maximeter_peaks if classify_power_period(p.ts_utc) == "P1"]
+        p2_peaks = [p.peak_kw for p in maximeter_peaks if classify_power_period(p.ts_utc) == "P2"]
+        obs_p1 = max(p1_peaks, default=_DECIMAL_ZERO)
+        obs_p2 = max(p2_peaks, default=_DECIMAL_ZERO)
+        rec_p1 = _ceil_to_01_kw(obs_p1 + safety_margin_kw, min_power_kw, max_power_kw)
+        rec_p2 = _ceil_to_01_kw(obs_p2 + safety_margin_kw, min_power_kw, max_power_kw)
+        confidence: PowerConfidence = "exact"
+    elif hourly_consumption:
+        p1_hours = [h.kwh for h in hourly_consumption if classify_power_period(h.ts_utc) == "P1"]
+        p2_hours = [h.kwh for h in hourly_consumption if classify_power_period(h.ts_utc) == "P2"]
+        obs_p1 = max(p1_hours, default=_DECIMAL_ZERO)
+        obs_p2 = max(p2_hours, default=_DECIMAL_ZERO)
+        rec_p1 = _ceil_to_01_kw(obs_p1 + safety_margin_kw, min_power_kw, max_power_kw)
+        rec_p2 = _ceil_to_01_kw(obs_p2 + safety_margin_kw, min_power_kw, max_power_kw)
+        confidence = "orientativo"
+        warnings.append(
+            "Recomendación de potencia ORIENTATIVA (solo consumo horario en kWh, sin CSV de "
+            "maxímetro): los picos cuartohorarios ocultos pueden provocar el disparo del ICP."
+        )
+    else:
+        obs_p1 = current_p1_kw
+        obs_p2 = current_p2_kw
+        rec_p1 = current_p1_kw
+        rec_p2 = current_p2_kw
+        confidence = "orientativo"
+        warnings.append(
+            "Recomendación de potencia ORIENTATIVA (sin datos de maxímetro ni curva horaria): "
+            "se mantiene la potencia actual para evitar disparos del ICP."
+        )
+
+    rules = get_fiscal_ruleset(ref_date, territory)
+    vat_rate = resolve_vat_rate(rules, ref_date, max(current_p1_kw, current_p2_kw))
+    gross_savings = (current_p1_kw - rec_p1) * power_p1_eur_kw_year + (
+        current_p2_kw - rec_p2
+    ) * power_p2_eur_kw_year
+    taxed_savings = round_eur(
+        gross_savings * (Decimal("1") + rules.iee_rate) * (Decimal("1") + vat_rate)
+    )
+
+    return PowerRecommendation(
+        current_p1_kw=current_p1_kw,
+        current_p2_kw=current_p2_kw,
+        recommended_p1_kw=rec_p1,
+        recommended_p2_kw=rec_p2,
+        observed_max_p1_kw=obs_p1,
+        observed_max_p2_kw=obs_p2,
+        confidence=confidence,
+        estimated_annual_savings_eur=taxed_savings,
+        warnings=warnings,
+    )
+
+
+def compare_tariffs(
+    *,
+    baseline_total_eur: Decimal,
+    tariffs: Sequence[ElectricityTariff],
+    start_date: date,
+    end_date: date,
+    contracted_power_p1_kw: Decimal,
+    contracted_power_p2_kw: Decimal,
+    territory: Territory = "PENINSULA_BALEARES",
+    consumption_p1_kwh: Decimal | None = None,
+    consumption_p2_kwh: Decimal | None = None,
+    consumption_p3_kwh: Decimal | None = None,
+    hourly_consumption: Sequence[HourlyConsumptionPoint] | None = None,
+    hourly_prices: Sequence[HourlyPricePoint] | None = None,
+    maximeter_peaks: Sequence[MaximeterPeakPoint] | None = None,
+    meter_rental_eur: Decimal | None = None,
+    bono_social_active: bool = False,
+    bono_social_discount_rate: Decimal = Decimal("0.00"),
+    bono_social_severe: bool = False,
+) -> SimulationReport:
+    """Simula todas las tarifas aplicables y genera el ranking de ahorro anual."""
+    billing_days = (end_date - start_date).days + 1
+    baseline_annualized = round_eur(baseline_total_eur * _DAYS_365 / Decimal(billing_days))
+
+    simulated: list[BillSimulationResult] = []
+    warnings: list[str] = []
+
+    for tariff in tariffs:
+        try:
+            res = simulate_bill(
+                tariff=tariff,
+                start_date=start_date,
+                end_date=end_date,
+                contracted_power_p1_kw=contracted_power_p1_kw,
+                contracted_power_p2_kw=contracted_power_p2_kw,
+                territory=territory,
+                consumption_p1_kwh=consumption_p1_kwh,
+                consumption_p2_kwh=consumption_p2_kwh,
+                consumption_p3_kwh=consumption_p3_kwh,
+                hourly_consumption=hourly_consumption,
+                hourly_prices=hourly_prices,
+                meter_rental_eur=meter_rental_eur,
+                bono_social_active=bono_social_active,
+                bono_social_discount_rate=bono_social_discount_rate,
+                bono_social_severe=bono_social_severe,
+            )
+            simulated.append(res)
+            for msg in res.warnings:
+                if msg not in warnings:
+                    warnings.append(msg)
+        except ElectricityError as exc:
+            warnings.append(f"Tarifa '{tariff.offer_id}' omitida en comparativa: {exc}")
+
+    simulated.sort(key=lambda item: (item.total_eur, item.tariff_id))
+
+    comparisons = [
+        TariffComparisonItem(
+            rank=idx,
+            offer_id=res.tariff_id,
+            marketer=res.marketer,
+            tariff_name=res.tariff_name,
+            mode=res.mode,
+            simulated_total_eur=res.total_eur,
+            annualized_eur=res.annualized_eur,
+            savings_period_eur=round_eur(baseline_total_eur - res.total_eur),
+            savings_annual_eur=round_eur(baseline_annualized - res.annualized_eur),
+        )
+        for idx, res in enumerate(simulated, start=1)
+    ]
+
+    ref_tariff = tariffs[0] if tariffs else None
+    power_rec = recommend_optimal_power(
+        current_p1_kw=contracted_power_p1_kw,
+        current_p2_kw=contracted_power_p2_kw,
+        power_p1_eur_kw_year=ref_tariff.power_p1_eur_kw_year if ref_tariff else Decimal("27.0"),
+        power_p2_eur_kw_year=ref_tariff.power_p2_eur_kw_year if ref_tariff else Decimal("1.5"),
+        territory=territory,
+        reference_date=end_date,
+        maximeter_peaks=maximeter_peaks,
+        hourly_consumption=hourly_consumption,
+    )
+    for msg in power_rec.warnings:
+        if msg not in warnings:
+            warnings.append(msg)
+
+    return SimulationReport(
+        baseline_total_eur=round_eur(baseline_total_eur),
+        baseline_annualized_eur=baseline_annualized,
+        best_offer=comparisons[0] if comparisons else None,
+        comparisons=comparisons,
+        power_recommendation=power_rec,
+        warnings=warnings,
+    )

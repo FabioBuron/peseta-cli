@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "peseta"
+version = "0.2.0"
+description = "Auditor y optimizador local-first de gastos fijos, suministros y rutas en España"
+requires-python = ">=3.11"
+dependencies = [
+    "peseta-core",
+    "textual>=1.0",
+    "typer>=0.15",
+    "fastmcp>=2.0",
+    "httpx>=0.28",
+    "segno>=1.6",
+]
+
+[project.optional-dependencies]
+# En Bloque 2A se habilita extracción PDF, NER local y cliente LLM BYOK/Ollama.
+# Langfuse queda para Bloque 2B (Evals); el entorno base sigue libre de ML/PDF/servidor.
+ai = [
+    "pypdfium2>=4.30",
+    "presidio-analyzer>=2.2.355",
+    "spacy>=3.8",
+]
+
+[project.scripts]
+peseta = "peseta_cli.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/peseta_cli"]

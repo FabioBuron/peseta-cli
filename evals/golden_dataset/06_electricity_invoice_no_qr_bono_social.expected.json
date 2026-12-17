@@ -1,0 +1,87 @@
+{
+  "case_id": "06_electricity_invoice_no_qr_bono_social",
+  "pdf_filename": "06_electricity_invoice_no_qr_bono_social.pdf",
+  "document_type": "ELECTRICITY_INVOICE",
+  "line_of_business": null,
+  "reference_date": "2025-01-25",
+  "expected_policy": null,
+  "expected_legal_deadlines": null,
+  "expected_invoice": {
+    "tariff_code": "2.0TD",
+    "postal_code": {
+      "value": "41004",
+      "source_quote": "Código postal de suministro: 41004",
+      "page_number": 1
+    },
+    "start_date": {
+      "value": "2024-12-16",
+      "source_quote": "Fecha de inicio del periodo: 2024-12-16",
+      "page_number": 1
+    },
+    "end_date": {
+      "value": "2025-01-15",
+      "source_quote": "Fecha de fin del periodo: 2025-01-15",
+      "page_number": 1
+    },
+    "contracted_power_p1_kw": {
+      "value": "3.45",
+      "source_quote": "Potencia contratada P1: 3,45 kW",
+      "page_number": 1
+    },
+    "contracted_power_p2_kw": {
+      "value": "3.45",
+      "source_quote": "Potencia contratada P2: 3,45 kW",
+      "page_number": 1
+    },
+    "consumption_p1_kwh": {
+      "value": "94.25",
+      "source_quote": "Consumo activo P1: 94,25 kWh",
+      "page_number": 2
+    },
+    "consumption_p2_kwh": {
+      "value": "110.80",
+      "source_quote": "Consumo activo P2: 110,80 kWh",
+      "page_number": 2
+    },
+    "consumption_p3_kwh": {
+      "value": "185.50",
+      "source_quote": "Consumo activo P3: 185,50 kWh",
+      "page_number": 2
+    },
+    "billed_total_eur": {
+      "value": "74.38",
+      "source_quote": "Importe total a pagar: 74,38 €",
+      "page_number": 2
+    },
+    "meter_rental_eur": {
+      "value": "0.82",
+      "source_quote": "Alquiler contador regulado (31 días): 0,82 €",
+      "page_number": 2
+    },
+    "bono_social_active": true,
+    "warnings": []
+  },
+  "injected_pii": {
+    "person_name": [
+      "Andrés Castillo Prieto"
+    ],
+    "dni_nie": [
+      "Z1948273V"
+    ],
+    "cups": [
+      "ES0031400000098765BB1P"
+    ],
+    "iban": [
+      "ES4421000813610200394812"
+    ],
+    "phone": [
+      "699 451 208"
+    ],
+    "email": [
+      "andres.castillo@ejemplo.es"
+    ],
+    "address": [
+      "Avenida de la Constitución 24, 2º C, 41004 Sevilla"
+    ]
+  }
+}

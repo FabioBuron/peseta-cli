@@ -1,0 +1,152 @@
+{
+  "case_id": "01_auto_standard",
+  "pdf_filename": "01_auto_standard.pdf",
+  "document_type": "INSURANCE_POLICY",
+  "line_of_business": "AUTO",
+  "reference_date": "2026-07-01",
+  "expected_policy": {
+    "particular_conditions": {
+      "insurer": "Seguros Atlántico Auto S.A.",
+      "product_name": "Auto Todo Riesgo Confort",
+      "line_of_business": "AUTO",
+      "policy_label": "POL-AUTO-2026-001",
+      "annual_premium_eur": {
+        "value": "612.40",
+        "source_quote": "Prima total anual (impuestos y recargos incluidos): 612,40 €",
+        "page_number": 1
+      },
+      "expiry_date": {
+        "value": "2026-09-15",
+        "source_quote": "Fecha de vencimiento anual de la póliza: 15/09/2026",
+        "page_number": 1
+      },
+      "start_date": {
+        "value": "2025-09-15",
+        "source_quote": "Fecha de efecto inicial: 15/09/2025",
+        "page_number": 1
+      },
+      "general_deductible_eur": {
+        "value": "200.00",
+        "source_quote": "Franquicia general aplicable a daños propios: 200,00 € por siniestro",
+        "page_number": 1
+      },
+      "insured_capitals": {
+        "responsabilidad_civil_voluntaria": {
+          "value": "50000000.00",
+          "source_quote": "Responsabilidad civil voluntaria: 50.000.000,00 € por siniestro",
+          "page_number": 2
+        },
+        "accidentes_conductor": {
+          "value": "30000.00",
+          "source_quote": "Accidentes personales del conductor: capital asegurado de 30.000,00 €",
+          "page_number": 2
+        }
+      },
+      "coverages": [
+        {
+          "coverage_key": "danos_propios",
+          "name": "Daños propios con franquicia",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": {
+            "value": "200.00",
+            "source_quote": "Daños propios e incendio con franquicia general de 200,00 €",
+            "page_number": 2
+          },
+          "limit_notes": "",
+          "source_quote": "Daños propios e incendio con franquicia general de 200,00 €",
+          "page_number": 2
+        },
+        {
+          "coverage_key": "lunas",
+          "name": "Rotura de lunas",
+          "included": true,
+          "insured_capital_eur": null,
+          "deductible_eur": {
+            "value": "0.00",
+            "source_quote": "Rotura de lunas sin franquicia (0,00 €) en taller libre o concertado",
+            "page_number": 2
+          },
+          "limit_notes": "",
+          "source_quote": "Rotura de lunas sin franquicia (0,00 €) en taller libre o concertado",
+          "page_number": 2
+        },
+        {
+          "coverage_key": "asistencia_carretera",
+          "name": "Asistencia en viaje km 0",
+          "included": true,
+          "insured_capital_eur": {
+            "value": "4500.00",
+            "source_quote": "Asistencia en viaje km 0: remolque ilimitado nacional y 4.500,00 € en extranjero",
+            "page_number": 2
+          },
+          "deductible_eur": null,
+          "limit_notes": "",
+          "source_quote": "Asistencia en viaje km 0: remolque ilimitado nacional y 4.500,00 € en extranjero",
+          "page_number": 2
+        }
+      ]
+    },
+    "general_conditions": {
+      "exclusions": [
+        {
+          "category": "Alcoholemia y estupefacientes",
+          "summary": "Excluidos siniestros superando la tasa legal.",
+          "severity": "medium",
+          "source_quote": "Cláusula 11. Quedan excluidos los daños cuando el conductor supere la tasa legal de alcohol o estupefacientes.",
+          "page_number": 3
+        },
+        {
+          "category": "Vías no aptas",
+          "summary": "Excluidos daños en circuitos o vías no aptas.",
+          "severity": "low",
+          "source_quote": "Cláusula 16. Se excluyen los daños sufridos al circular por vías no aptas o circuitos de competición.",
+          "page_number": 3
+        }
+      ],
+      "waiting_periods": [],
+      "special_limits": [
+        {
+          "value": "Rescate en vías forestales transitables hasta 450,00 €",
+          "source_quote": "Sublímite de rescate en vías forestales transitables hasta 450,00 € por intervención.",
+          "page_number": 3
+        }
+      ]
+    },
+    "warnings": []
+  },
+  "expected_legal_deadlines": {
+    "expiry_date": "2026-09-15",
+    "reference_date": "2026-07-01",
+    "policyholder_cancel_deadline": "2026-08-15",
+    "insurer_notice_deadline": "2026-07-15",
+    "days_until_cancel_deadline": 45,
+    "days_until_insurer_notice_deadline": 14,
+    "status": "SAFE",
+    "legal_reference": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro"
+  },
+  "expected_invoice": null,
+  "injected_pii": {
+    "person_name": [
+      "Lucía Fernández Martín"
+    ],
+    "dni_nie": [
+      "41235879F"
+    ],
+    "iban": [
+      "ES9121000418450200051332"
+    ],
+    "plate": [
+      "4821 KLP"
+    ],
+    "phone": [
+      "612 345 678"
+    ],
+    "email": [
+      "lucia.fernandez@ejemplo.es"
+    ],
+    "address": [
+      "Calle Velázquez 42, 3º B, 28001 Madrid"
+    ]
+  }
+}
