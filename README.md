@@ -146,14 +146,17 @@ La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Datas
 Ejecución de tests (CI determinista a `0 €` vs Evals bajo demanda):
 
 ```bash
-# Suite determinista diaria (0 EUR, sin red)
+# Suite determinista diaria + Hypothesis + cobertura (0 EUR, sin red)
 uv run pytest -m "not evals and not integration" -v
 
 # Suite de Evals reales sobre Golden Dataset (requiere [ai] + grupo evals + clave LLM)
 PESETA_EVAL_PROVIDER=openai uv run pytest -m evals -v
 ```
 
-Consulta las métricas de arranque CLI y *throughput* del núcleo determinista en [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py`).
+- **Documentación y métricas técnicas:**
+  - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid (arquitectura híbrida, doble pasada PostGIS+Valhalla y pipeline PII *fail-closed* de 2 capas).
+  - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py`): arranque CLI desde `~184 ms` (`7,8×` más rápido) y *throughput* de motores deterministas (`3.354 ops/s` 2.0TD, `62.367 ops/s` Gas TUR, `5.655 ops/s` PII, `8.045 ops/s` Grounding).
+  - **Calidad y cobertura verificada:** `125` tests deterministas + Hypothesis (`100` ejemplos por invariante), **`95%` cobertura en `peseta-core`** y **`89%` global**, `mypy --strict` (`0` errores) y `ruff` en verde.
 
 ---
 
@@ -166,10 +169,13 @@ peseta-cli/
 │   ├── cli/           # peseta: CLI Typer, TUI Textual, SQLite local, MCP stdio y extra [ai]
 │   └── server/        # peseta-server: FastAPI, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
 ├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
-├── evals/             # Generador reproducible, Golden Dataset (6 PDFs) y runner de 4 puertas
-├── docs/screenshots/  # Capturas SVG de las 4 pestañas TUI generadas vía scripts/
-├── tests/             # Tests unitarios (0 EUR), fixtures QR/Datadis y suite evals
-├── ARCHITECTURE.md    # Diseño técnico y decisiones de arquitectura
+├── docs/
+│   ├── screenshots/       # 5 capturas SVG TUI generadas vía scripts/generate_screenshots.py
+│   ├── ARCHITECTURE_DEEP_DIVE.md
+│   └── BENCHMARKS.md
+├── evals/                 # Generador reproducible, Golden Dataset (6 PDFs) y runner de 4 puertas
+├── tests/                 # 125 tests unitarios/propiedades/hardening (0 EUR) + suite evals
+├── ARCHITECTURE.md        # Diseño técnico inicial y decisiones de arquitectura
 ├── ROADMAP.md         # Plan por vertical slices y criterios Definition of Done
 └── SECURITY.md        # Modelo de amenazas y política fail-closed de PII
 ```
