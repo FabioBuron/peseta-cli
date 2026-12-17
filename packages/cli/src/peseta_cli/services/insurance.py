@@ -1,16 +1,15 @@
 """Orquestación de auditoría de pólizas de seguros para CLI, TUI y MCP."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from peseta_cli.ai.extractors import extract_policy_from_pdf
-from peseta_cli.ai.privacy import LocalNerRedactor
-from peseta_cli.ai.providers import StructuredLlmClient, resolve_llm_client
-from peseta_cli.storage import LocalDatabase
 from peseta_core.data import load_demo_profile
 from peseta_core.insurance import (
     InsuranceAuditResult,
@@ -22,6 +21,11 @@ from peseta_core.insurance import (
     verify_policy_grounding,
 )
 from peseta_core.privacy import assert_no_pii
+
+if TYPE_CHECKING:
+    from peseta_cli.ai.privacy import LocalNerRedactor
+    from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.storage.db import LocalDatabase
 
 
 class InsuranceAuditBundle(BaseModel):
@@ -98,6 +102,10 @@ def run_insurance_audit(
         raise InsuranceError("Debes indicar al menos 1 presupuesto mediante --quote <pdf>.")
     if len(quotes_list) > 3:
         raise InsuranceError("Se admiten como máximo 3 presupuestos (--quote) por auditoría.")
+
+    from peseta_cli.ai.extractors import extract_policy_from_pdf
+    from peseta_cli.ai.providers import resolve_llm_client
+    from peseta_cli.storage.db import LocalDatabase
 
     normalized_line: PolicyLineOfBusiness = normalize_line_of_business(line_of_business)
     active_llm: StructuredLlmClient = llm_client or resolve_llm_client(

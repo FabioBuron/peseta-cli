@@ -1,30 +1,25 @@
 """Punto de entrada CLI de peseta."""
 
+from __future__ import annotations
+
 import sys
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import typer
-from rich.console import Console
-from rich.table import Table
 
 from peseta_cli import __version__
-from peseta_cli.ai.errors import AiPipelineError
-from peseta_cli.mcp.configurator import McpTarget, configure_mcp_client
-from peseta_cli.mcp.server import run_mcp_stdio_server
-from peseta_cli.services.electricity import ElectricitySimulationBundle, run_electricity_simulation
-from peseta_cli.services.fuel import FuelOptimizationBundle, run_fuel_optimization
-from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
-from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
-from peseta_cli.tui import PesetaApp
-from peseta_core.electricity import ElectricityError
-from peseta_core.fuel import FuelError, normalize_fuel_type
-from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError
-from peseta_core.insurance import InsuranceError
-from peseta_core.privacy import PiiLeakError
-from peseta_core.reporting import render_markdown_report
+
+if TYPE_CHECKING:
+    from datetime import date
+
+    from peseta_cli.services.electricity import ElectricitySimulationBundle
+    from peseta_cli.services.fuel import FuelOptimizationBundle
+    from peseta_cli.services.gas import GasSimulationBundle
+    from peseta_cli.services.insurance import InsuranceAuditBundle
+
+McpTargetArg = Literal["claude", "cursor", "vscode", "opencode"]
 
 app = typer.Typer(
     name="peseta",
@@ -80,6 +75,8 @@ def main(
         typer.echo(f"peseta {__version__}")
         raise typer.Exit()
     if demo and ctx.invoked_subcommand is None:
+        from peseta_cli.tui.app import PesetaApp
+
         PesetaApp(demo=True).run()
         raise typer.Exit()
     if ctx.invoked_subcommand is None:
@@ -89,6 +86,9 @@ def main(
 
 def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
     """Renderiza el resumen legible de electricidad en terminal sin --json."""
+    from rich.console import Console
+    from rich.table import Table
+
     console = Console()
     out = bundle.output
     report = out.report
@@ -140,6 +140,9 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
 
 def _print_fuel_summary(bundle: FuelOptimizationBundle) -> None:
     """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
+    from rich.console import Console
+    from rich.table import Table
+
     console = Console()
     res = bundle.result
 
@@ -276,6 +279,11 @@ def simulate_electricity_command(
         )
         raise typer.Exit(code=2)
 
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.electricity import run_electricity_simulation
+    from peseta_core.electricity import ElectricityError
+    from peseta_core.privacy import PiiLeakError
+
     try:
         bundle = run_electricity_simulation(
             demo=demo,
@@ -291,6 +299,8 @@ def simulate_electricity_command(
             ai_model=model,
         )
         if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
+
             _write_markdown_report(
                 report_md,
                 render_markdown_report(electricity=bundle.output),
@@ -375,6 +385,10 @@ def optimize_fuel_command(
         )
         raise typer.Exit(code=2)
 
+    from peseta_cli.services.fuel import run_fuel_optimization
+    from peseta_core.fuel import FuelError, normalize_fuel_type
+    from peseta_core.privacy import PiiLeakError
+
     try:
         normalized_fuel = normalize_fuel_type(fuel)
         bundle = run_fuel_optimization(
@@ -392,6 +406,8 @@ def optimize_fuel_command(
             offline=offline,
         )
         if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
+
             _write_markdown_report(
                 report_md,
                 render_markdown_report(fuel=bundle.result),
@@ -411,6 +427,9 @@ def optimize_fuel_command(
 
 def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
     """Renderiza el resumen legible de auditoría de pólizas y preaviso legal."""
+    from rich.console import Console
+    from rich.table import Table
+
     console = Console()
     res = bundle.result
     curr = res.current_policy.particular_conditions
@@ -474,6 +493,10 @@ def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
 def _parse_optional_iso_date(raw: str | None) -> date | None:
     if raw is None:
         return None
+    from datetime import date
+
+    from peseta_core.gas import GasError
+
     try:
         return date.fromisoformat(raw.strip())
     except ValueError as exc:
@@ -482,6 +505,9 @@ def _parse_optional_iso_date(raw: str | None) -> date | None:
 
 def _print_gas_summary(bundle: GasSimulationBundle) -> None:
     """Renderiza el resumen legible de Gas Natural en terminal sin --json."""
+    from rich.console import Console
+    from rich.table import Table
+
     console = Console()
     out = bundle.output
 
@@ -548,7 +574,7 @@ def simulate_gas_command(
     pcs: Annotated[
         Decimal,
         typer.Option("--pcs", help="Factor de conversión PCS en kWh/m3 (defecto 11,70)."),
-    ] = DEFAULT_PCS_KWH_PER_M3,
+    ] = Decimal("11.70"),
     days: Annotated[
         int,
         typer.Option("--days", help="Duración del periodo en días si no indicas fechas."),
@@ -594,6 +620,10 @@ def simulate_gas_command(
         )
         raise typer.Exit(code=2)
 
+    from peseta_cli.services.gas import run_gas_simulation
+    from peseta_core.gas import GasError
+    from peseta_core.privacy import PiiLeakError
+
     try:
         bundle = run_gas_simulation(
             demo=demo,
@@ -608,6 +638,8 @@ def simulate_gas_command(
             postal_code=cp,
         )
         if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
+
             _write_markdown_report(
                 report_md,
                 render_markdown_report(gas=bundle.output),
@@ -681,6 +713,11 @@ def audit_insurance_command(
         )
         raise typer.Exit(code=2)
 
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.insurance import run_insurance_audit
+    from peseta_core.insurance import InsuranceError
+    from peseta_core.privacy import PiiLeakError
+
     try:
         bundle = run_insurance_audit(
             demo=demo,
@@ -691,6 +728,8 @@ def audit_insurance_command(
             model=model,
         )
         if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
+
             _write_markdown_report(
                 report_md,
                 render_markdown_report(insurance=bundle.result),
@@ -733,6 +772,17 @@ def report_command(
         )
         raise typer.Exit(code=2)
 
+    from peseta_cli.services.electricity import run_electricity_simulation
+    from peseta_cli.services.fuel import run_fuel_optimization
+    from peseta_cli.services.gas import run_gas_simulation
+    from peseta_cli.services.insurance import run_insurance_audit
+    from peseta_core.electricity import ElectricityError
+    from peseta_core.fuel import FuelError
+    from peseta_core.gas import GasError
+    from peseta_core.insurance import InsuranceError
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.reporting import render_markdown_report
+
     try:
         elec_bundle = run_electricity_simulation(demo=True)
         gas_bundle = run_gas_simulation(demo=True)
@@ -765,13 +815,15 @@ def report_command(
 @mcp_app.command("serve")
 def serve_mcp_command() -> None:
     """Arranca el servidor MCP de peseta sobre transporte stdio."""
+    from peseta_cli.mcp.server import run_mcp_stdio_server
+
     run_mcp_stdio_server()
 
 
 @mcp_app.command("config")
 def config_mcp_command(
     target: Annotated[
-        McpTarget,
+        McpTargetArg,
         typer.Option("--target", help="Cliente destino: claude, cursor, vscode u opencode."),
     ] = "cursor",
     dry_run: Annotated[
@@ -784,6 +836,8 @@ def config_mcp_command(
     ] = None,
 ) -> None:
     """Instala el servidor MCP de peseta haciendo merge JSON seguro y copia .bak."""
+    from peseta_cli.mcp.configurator import configure_mcp_client
+
     try:
         res = configure_mcp_client(target, dry_run=dry_run, config_path=config_path)
     except (ValueError, OSError) as exc:

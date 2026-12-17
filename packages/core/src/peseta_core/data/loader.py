@@ -3,6 +3,7 @@
 import json
 import tomllib
 from datetime import date
+from functools import lru_cache
 from importlib.resources import files
 
 from pydantic import BaseModel
@@ -55,32 +56,35 @@ class DemoProfile(BaseModel):
     gas_demo: DemoGasScenario | None = None
 
 
+@lru_cache(maxsize=1)
 def load_curated_catalog() -> CuratedCatalog:
-    """Carga el catálogo curado TOML incluido dentro del paquete peseta-core."""
+    """Carga (cacheado) el catálogo curado TOML incluido dentro del paquete peseta-core."""
     raw = files("peseta_core.data").joinpath("cnmc_curated.toml").read_text(encoding="utf-8")
     parsed = tomllib.loads(raw)
     return CuratedCatalog.model_validate(parsed)
 
 
 def load_curated_tariffs() -> list[ElectricityTariff]:
-    """Devuelve únicamente la lista de tarifas del catálogo curado."""
-    return load_curated_catalog().tariffs
+    """Devuelve una copia superficial de las tarifas del catálogo curado."""
+    return list(load_curated_catalog().tariffs)
 
 
+@lru_cache(maxsize=1)
 def load_curated_gas_catalog() -> CuratedGasCatalog:
-    """Carga el catálogo curado TOML de Gas Natural incluido en peseta-core."""
+    """Carga (cacheado) el catálogo curado TOML de Gas Natural incluido en peseta-core."""
     raw = files("peseta_core.data").joinpath("gas_tariffs_curated.toml").read_text(encoding="utf-8")
     parsed = tomllib.loads(raw)
     return CuratedGasCatalog.model_validate(parsed)
 
 
 def load_curated_gas_tariffs() -> list[GasTariff]:
-    """Devuelve únicamente las tarifas de gas del catálogo curado."""
-    return load_curated_gas_catalog().tariffs
+    """Devuelve una copia superficial de las tarifas de gas del catálogo curado."""
+    return list(load_curated_gas_catalog().tariffs)
 
 
+@lru_cache(maxsize=1)
 def load_demo_profile() -> DemoProfile:
-    """Carga el perfil ficticio completo demo.json incluido en peseta-core."""
+    """Carga (cacheado) el perfil ficticio completo demo.json incluido en peseta-core."""
     raw = files("peseta_core.data").joinpath("demo.json").read_text(encoding="utf-8")
     parsed = json.loads(raw)
     return DemoProfile.model_validate(parsed)

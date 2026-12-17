@@ -4,6 +4,7 @@ import calendar
 import re
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel
@@ -221,8 +222,9 @@ def _build_ruleset_table() -> tuple[FiscalRuleSet, ...]:
 FISCAL_RULESETS: tuple[FiscalRuleSet, ...] = _build_ruleset_table()
 
 
+@lru_cache(maxsize=256)
 def get_fiscal_ruleset(target_date: date, territory: Territory) -> FiscalRuleSet:
-    """Obtiene la regla fiscal vigente para una fecha y territorio dados."""
+    """Obtiene (cacheado) la regla fiscal vigente para una fecha y territorio dados."""
     for rule in FISCAL_RULESETS:
         if rule.territory != territory:
             continue
@@ -274,17 +276,12 @@ def _next_omie_regime_end(cursor: date, rules: FiscalRuleSet) -> date | None:
     return date(2024, 12, 31)
 
 
-def split_fiscal_subperiods(
+@lru_cache(maxsize=512)
+def _split_fiscal_subperiods_cached(
     start_date: date,
     end_date: date,
     territory: Territory,
-) -> list[FiscalSubperiod]:
-    """Divide [start_date, end_date] inclusivo en subperiodos fiscales homogéneos."""
-    if start_date > end_date:
-        raise ValueError(
-            f"Rango de fechas inválido: {start_date.isoformat()} > {end_date.isoformat()}."
-        )
-
+) -> tuple[FiscalSubperiod, ...]:
     subperiods: list[FiscalSubperiod] = []
     cursor = start_date
 
@@ -311,4 +308,17 @@ def split_fiscal_subperiods(
         )
         cursor = sub_end + timedelta(days=1)
 
-    return subperiods
+    return tuple(subperiods)
+
+
+def split_fiscal_subperiods(
+    start_date: date,
+    end_date: date,
+    territory: Territory,
+) -> list[FiscalSubperiod]:
+    """Divide [start_date, end_date] inclusivo en subperiodos fiscales homogéneos."""
+    if start_date > end_date:
+        raise ValueError(
+            f"Rango de fechas inválido: {start_date.isoformat()} > {end_date.isoformat()}."
+        )
+    return list(_split_fiscal_subperiods_cached(start_date, end_date, territory))

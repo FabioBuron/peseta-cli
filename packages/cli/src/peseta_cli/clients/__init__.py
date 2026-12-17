@@ -1,21 +1,43 @@
 """Clientes HTTP del VPS y adaptadores de fallback directo."""
 
-from peseta_cli.clients.miteco import (
-    MITECO_STATIONS_URL,
-    MITECO_STATIONS_URLS,
-    MitecoClient,
-    MitecoFetchResult,
-    MitecoStation,
-    parse_miteco_stations,
-)
-from peseta_cli.clients.ree import (
-    REE_PVPC_ENDPOINT,
-    PvpcFetchResult,
-    ReePvpcClient,
-    chunk_date_range_monthly,
-    resolve_ree_geo,
-)
-from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from peseta_cli.clients.miteco import (
+        MITECO_STATIONS_URL,
+        MITECO_STATIONS_URLS,
+        MitecoClient,
+        MitecoFetchResult,
+        MitecoStation,
+        parse_miteco_stations,
+    )
+    from peseta_cli.clients.ree import (
+        REE_PVPC_ENDPOINT,
+        PvpcFetchResult,
+        ReePvpcClient,
+        chunk_date_range_monthly,
+        resolve_ree_geo,
+    )
+    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+
+_EXPORTS: dict[str, str] = {
+    "MITECO_STATIONS_URL": "peseta_cli.clients.miteco",
+    "MITECO_STATIONS_URLS": "peseta_cli.clients.miteco",
+    "MitecoClient": "peseta_cli.clients.miteco",
+    "MitecoFetchResult": "peseta_cli.clients.miteco",
+    "MitecoStation": "peseta_cli.clients.miteco",
+    "parse_miteco_stations": "peseta_cli.clients.miteco",
+    "REE_PVPC_ENDPOINT": "peseta_cli.clients.ree",
+    "PvpcFetchResult": "peseta_cli.clients.ree",
+    "ReePvpcClient": "peseta_cli.clients.ree",
+    "chunk_date_range_monthly": "peseta_cli.clients.ree",
+    "resolve_ree_geo": "peseta_cli.clients.ree",
+    "VpsClient": "peseta_cli.clients.vps",
+    "VpsUnavailableError": "peseta_cli.clients.vps",
+}
 
 __all__ = [
     "MITECO_STATIONS_URL",
@@ -32,3 +54,15 @@ __all__ = [
     "parse_miteco_stations",
     "resolve_ree_geo",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = importlib.import_module(module_name)
+    return getattr(module, name)
+
+
+def __dir__() -> list[str]:
+    return sorted([*globals().keys(), *__all__])
