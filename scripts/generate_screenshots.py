@@ -1,4 +1,4 @@
-"""Script reproducible para generar capturas SVG de la TUI (--demo, 120x36)."""
+"""Script reproducible para generar las 5 capturas SVG de la TUI (--demo, 120x36)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,17 @@ _TAB_CAPTURES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _save_and_verify_svg(app: PesetaApp, filename: str, output_dir: Path) -> Path:
+    dest = Path(app.save_screenshot(filename=filename, path=str(output_dir)))
+    svg_text = dest.read_text(encoding="utf-8")
+    if "<svg" not in svg_text:
+        raise RuntimeError(f"La captura {dest} no contiene un SVG válido.")
+    assert_no_pii(svg_text, context=f"TUI screenshot {filename}")
+    return dest
+
+
 async def capture_all_tabs(output_dir: Path = SCREENSHOTS_DIR) -> list[Path]:
-    """Arranca PesetaApp(demo=True) en 120x36 y exporta un SVG limpio por cada pestaña."""
+    """Arranca PesetaApp(demo=True) en 120x36 y exporta los 5 SVG sin PII."""
     output_dir.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
 
@@ -29,19 +38,21 @@ async def capture_all_tabs(output_dir: Path = SCREENSHOTS_DIR) -> list[Path]:
         for key, filename in _TAB_CAPTURES:
             await pilot.press(key)
             await pilot.pause()
-            dest = Path(app.save_screenshot(filename=filename, path=str(output_dir)))
-            svg_text = dest.read_text(encoding="utf-8")
-            if "<svg" not in svg_text:
-                raise RuntimeError(f"La captura {dest} no contiene un SVG válido.")
-            assert_no_pii(svg_text, context=f"TUI screenshot {filename}")
-            saved_paths.append(dest)
+            saved_paths.append(_save_and_verify_svg(app, filename, output_dir))
+
+        await pilot.press("question_mark")
+        await pilot.pause()
+        saved_paths.append(_save_and_verify_svg(app, "help_modal.svg", output_dir))
+        await pilot.press("escape")
+        await pilot.pause()
+
         await pilot.press("q")
 
     return saved_paths
 
 
 def main() -> None:
-    """Genera las 4 capturas SVG de la TUI en docs/screenshots/."""
+    """Genera las 5 capturas SVG de la TUI en docs/screenshots/."""
     paths = asyncio.run(capture_all_tabs())
     for path in paths:
         print(f"Captura generada: {path} ({path.stat().st_size} bytes)")
