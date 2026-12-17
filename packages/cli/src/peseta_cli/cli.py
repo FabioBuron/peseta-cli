@@ -278,6 +278,14 @@ def simulate_electricity_command(
             err=True,
         )
         raise typer.Exit(code=2)
+    if (power_p1 is not None and power_p1 <= Decimal("0")) or (
+        power_p2 is not None and power_p2 <= Decimal("0")
+    ):
+        typer.echo(
+            "Error: --power-p1 y --power-p2 deben ser mayores que 0 kW.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.services.electricity import run_electricity_simulation
@@ -381,6 +389,24 @@ def optimize_fuel_command(
     if not demo and not maps_url and not (from_location and to_location):
         typer.echo(
             "Error: debes indicar --demo, --url o la pareja --from y --to.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if liters <= Decimal("0") or consumption <= Decimal("0"):
+        typer.echo(
+            "Error: --liters y --consumption deben ser mayores que 0.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if range_km is not None and range_km <= Decimal("0"):
+        typer.echo(
+            "Error: --range-km debe ser mayor que 0.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if time_value < Decimal("0"):
+        typer.echo(
+            "Error: --time-value no puede ser negativo.",
             err=True,
         )
         raise typer.Exit(code=2)
@@ -616,6 +642,24 @@ def simulate_gas_command(
     if not demo and kwh is None and m3 is None:
         typer.echo(
             "Error: debes indicar --demo, --kwh o --m3.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if (kwh is not None and kwh < Decimal("0")) or (m3 is not None and m3 < Decimal("0")):
+        typer.echo(
+            "Error: --kwh y --m3 no pueden ser negativos.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if pcs <= Decimal("0") or days <= 0:
+        typer.echo(
+            "Error: --pcs debe ser mayor que 0 y --days mayor o igual que 1.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if current_eur is not None and current_eur < Decimal("0"):
+        typer.echo(
+            "Error: --current-eur no puede ser negativo.",
             err=True,
         )
         raise typer.Exit(code=2)

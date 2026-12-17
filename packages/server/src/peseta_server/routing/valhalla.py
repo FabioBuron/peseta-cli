@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel
 
 from peseta_core.fuel.models import FuelError, GeoPoint
+from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 
 def decode_polyline6(encoded: str) -> list[tuple[float, float]]:
@@ -125,9 +126,13 @@ class HttpValhallaClient:
         base_url: str = "http://valhalla:8002",
         *,
         http_client: httpx.AsyncClient | None = None,
+        max_retries: int = 2,
+        retry_delay: float = 0.2,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._http_client = http_client
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
 
     async def health(self) -> bool:
         """Comprueba si Valhalla responde en /status."""
@@ -168,9 +173,16 @@ class HttpValhallaClient:
             "units": "kilometers",
         }
         owns_client = self._http_client is None
-        client = self._http_client or httpx.AsyncClient(timeout=15.0)
+        client = self._http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
         try:
-            resp = await client.post(f"{self.base_url}/sources_to_targets", json=payload)
+            resp = await request_with_retry(
+                client,
+                "POST",
+                f"{self.base_url}/sources_to_targets",
+                json=payload,
+                max_retries=self.max_retries,
+                retry_delay=self.retry_delay,
+            )
             resp.raise_for_status()
             data = resp.json()
             matrix = data.get("sources_to_targets")
@@ -226,9 +238,16 @@ class HttpValhallaClient:
 
     async def _post_route(self, payload: dict[str, Any]) -> ValhallaRouteSummary:
         owns_client = self._http_client is None
-        client = self._http_client or httpx.AsyncClient(timeout=15.0)
+        client = self._http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
         try:
-            resp = await client.post(f"{self.base_url}/route", json=payload)
+            resp = await request_with_retry(
+                client,
+                "POST",
+                f"{self.base_url}/route",
+                json=payload,
+                max_retries=self.max_retries,
+                retry_delay=self.retry_delay,
+            )
             resp.raise_for_status()
             data = resp.json()
             if not isinstance(data, dict):

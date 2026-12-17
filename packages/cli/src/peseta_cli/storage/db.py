@@ -63,6 +63,8 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
+    SCHEMA_VERSION = 1
+
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
         self._init_schema()
@@ -73,6 +75,7 @@ class LocalDatabase:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
         try:
             with conn:
                 yield conn
@@ -80,8 +83,12 @@ class LocalDatabase:
             conn.close()
 
     def _init_schema(self) -> None:
-        """Crea las tablas privadas y de caché pública si todavía no existen."""
+        """Crea las tablas privadas y de caché pública de forma idempotente con user_version."""
         with self._connection() as conn:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            current_version = int(row[0]) if row is not None else 0
+            if current_version >= self.SCHEMA_VERSION:
+                return
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS user_supplies (
@@ -160,6 +167,13 @@ class LocalDatabase:
                 );
                 """
             )
+            conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+    def get_schema_version(self) -> int:
+        """Devuelve la versión actual del esquema SQLite (PRAGMA user_version)."""
+        with self._connection() as conn:
+            row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
 
     def list_tables(self) -> set[str]:
         """Devuelve los nombres de tablas presentes en la base SQLite."""

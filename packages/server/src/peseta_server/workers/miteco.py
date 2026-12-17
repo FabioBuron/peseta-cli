@@ -10,6 +10,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from peseta_server.db.repository import MitecoStationRecord, ServerRepository
+from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 MITECO_STATIONS_URLS: tuple[str, ...] = (
     "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/"
@@ -146,6 +147,8 @@ async def ingest_miteco(
     url: str | None = None,
     urls: Sequence[str] | None = None,
     now_utc: datetime | None = None,
+    max_retries: int = 2,
+    retry_delay: float = 0.2,
 ) -> MitecoIngestResult:
     """Descarga el feed oficial MITECO (con failover entre mirrors) y actualiza fuel_stations."""
     fetched_at = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -158,14 +161,22 @@ async def ingest_miteco(
         target_urls = MITECO_STATIONS_URLS
 
     owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=30.0)
+    client = http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
     payload: Any = None
     last_exc: Exception | None = None
     failover_warnings: list[str] = []
     try:
         for idx, candidate_url in enumerate(target_urls):
+            mirror_retries = max_retries if idx == len(target_urls) - 1 else 0
             try:
-                resp = await client.get(candidate_url, headers={"Accept": "application/json"})
+                resp = await request_with_retry(
+                    client,
+                    "GET",
+                    candidate_url,
+                    headers={"Accept": "application/json"},
+                    max_retries=mirror_retries,
+                    retry_delay=retry_delay,
+                )
                 resp.raise_for_status()
                 candidate_payload = resp.json()
                 if not isinstance(candidate_payload, dict):

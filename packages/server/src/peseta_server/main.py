@@ -1,19 +1,39 @@
 """Aplicación FastAPI principal para el backend de peseta."""
 
+import logging
 import os
-from collections.abc import AsyncIterator
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import asyncpg
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 
+from peseta_core.privacy import redact_pii
 from peseta_server import __version__
 from peseta_server.api.routes import build_v1_router
 from peseta_server.db.memory import InMemoryServerRepository
 from peseta_server.db.repository import PostgresServerRepository, ServerRepository
 from peseta_server.routing.geocoder import GeocoderService
 from peseta_server.routing.valhalla import HttpValhallaClient, ValhallaClient
+
+logger = logging.getLogger("peseta_server.api")
+_REQUEST_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def sanitize_log_text(message: str) -> str:
+    """Redacta cualquier PII española potencial antes de emitir trazas al logger."""
+    return redact_pii(message).redacted_text
+
+
+def _resolve_request_id(raw_header: str | None) -> str:
+    cleaned = (raw_header or "").strip()
+    if cleaned and _REQUEST_ID_SAFE_RE.fullmatch(cleaned) is not None:
+        return cleaned
+    return uuid.uuid4().hex
 
 
 def create_app(
@@ -54,7 +74,35 @@ def create_app(
             if pool is not None:
                 await pool.close()
 
-    application = FastAPI(title="peseta-server", version=__version__, lifespan=lifespan)
+    application = FastAPI(
+        title="peseta-server",
+        description=(
+            "API FastAPI de solo lectura, históricos regulatorios (PVPC/CNMC LKG/MITECO) "
+            "y optimización geoespacial PostGIS + Valhalla."
+        ),
+        version=__version__,
+        lifespan=lifespan,
+    )
+
+    @application.middleware("http")
+    async def request_id_and_pii_safe_logging(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        req_id = _resolve_request_id(request.headers.get("x-request-id"))
+        request.state.request_id = req_id
+        started = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        response.headers["X-Request-ID"] = req_id
+        logger.info(
+            sanitize_log_text(
+                f"request_id={req_id} method={request.method} path={request.url.path} "
+                f"status={response.status_code} duration_ms={elapsed_ms:.1f}"
+            )
+        )
+        return response
+
     application.include_router(build_v1_router())
     return application
 
