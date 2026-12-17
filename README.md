@@ -75,7 +75,7 @@ Atajos dentro de la TUI (`Textual`):
 
 ### Capturas de la TUI (`--demo`, `120×36`)
 
-Generadas de forma reproducible con [`scripts/capture_tui_screenshots.py`](scripts/capture_tui_screenshots.py):
+Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/generate_screenshots.py):
 
 | Pestaña | Vista |
 | :--- | :--- |
@@ -83,6 +83,7 @@ Generadas de forma reproducible con [`scripts/capture_tui_screenshots.py`](scrip
 | **2 · Carburantes en ruta** | ![TUI Carburantes en ruta](docs/screenshots/fuel.svg) |
 | **3 · Seguros (art. 22 LCS)** | ![TUI Seguros](docs/screenshots/insurance.svg) |
 | **4 · Gas Natural (TUR/RL)** | ![TUI Gas Natural](docs/screenshots/gas.svg) |
+| **? · Modal de Ayuda y Entorno** | ![TUI Modal de Ayuda](docs/screenshots/help_modal.svg) |
 
 ---
 

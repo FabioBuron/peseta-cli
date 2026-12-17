@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -150,3 +152,118 @@ def test_tui_demo_fuel_tab_renders_route_candidates_and_qr() -> None:
             await pilot.press("q")
 
     asyncio.run(_exercise())
+
+
+def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
+    """Subproceso MCP stdio emite solo JSON-RPC válido, McpToolResponse completo y cero PII."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "from peseta_cli.cli import app; app()", "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+    def send(payload: dict[str, object]) -> None:
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps(payload) + "\n")
+        proc.stdin.flush()
+
+    def recv(expected_id: int) -> dict[str, object]:
+        assert proc.stdout is not None and proc.stderr is not None
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                stderr_out = proc.stderr.read()
+                raise AssertionError(f"EOF esperando respuesta id={expected_id}: {stderr_out}")
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            msg = json.loads(stripped)
+            assert isinstance(msg, dict)
+            assert msg.get("jsonrpc") == "2.0", f"Frame inválido en stdout: {msg}"
+            assert "error" not in msg, f"Error JSON-RPC en stdout: {msg}"
+            if msg.get("id") == expected_id:
+                return msg
+
+    try:
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.2.0"},
+                },
+            }
+        )
+        init_msg = recv(1)
+        init_result = init_msg["result"]
+        assert isinstance(init_result, dict)
+        assert init_result["serverInfo"]["name"] == "peseta"
+
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        list_msg = recv(2)
+        list_result = list_msg["result"]
+        assert isinstance(list_result, dict)
+        tool_names = {tool["name"] for tool in list_result["tools"]}
+        assert tool_names == {
+            "simulate_electricity_20td",
+            "optimize_fuel_route",
+            "audit_insurance_policies",
+            "simulate_gas_tur",
+        }
+
+        expected_envelope_keys = {
+            "data",
+            "data_freshness",
+            "source",
+            "degraded_mode",
+            "taxes_included",
+            "assumptions",
+            "warnings",
+        }
+        calls = (
+            (3, "simulate_electricity_20td"),
+            (4, "simulate_gas_tur"),
+            (5, "optimize_fuel_route"),
+            (6, "audit_insurance_policies"),
+        )
+        for req_id, tool_name in calls:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": {"demo": True}},
+                }
+            )
+            call_msg = recv(req_id)
+            res = call_msg["result"]
+            assert isinstance(res, dict)
+            assert not res.get("isError", False), f"Fallo en tool {tool_name}: {res}"
+            if isinstance(res.get("structuredContent"), dict):
+                envelope = res["structuredContent"]
+            else:
+                envelope = json.loads(res["content"][0]["text"])
+            assert expected_envelope_keys.issubset(envelope.keys())
+            assert_no_pii(
+                json.dumps(envelope, ensure_ascii=False),
+                context=f"MCP stdio {tool_name}",
+            )
+
+        proc.stdin.close()
+        trailing = proc.stdout.read()
+        assert not trailing.strip(), f"Salida no JSON-RPC en stdout: {trailing!r}"
+        rc = proc.wait(timeout=15)
+        assert rc == 0, f"Salida inesperada ({rc}): {proc.stderr.read()}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
