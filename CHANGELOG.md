@@ -20,10 +20,17 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
   - Reglas fiscales versionadas por fecha y territorio (`IEH`, transición `IVA 5% → 10% → 21%`, `IGIC`/`IPSI`, alquiler de contador), conversión `m3 → kWh` (`PCS`) y catálogo curado TUR BOE + mercado libre.
 - **Hardening UX y exportación Markdown (`peseta report` y `--report-md`):**
   - Barra global de ahorro combinado en la TUI, modal de ayuda (`?`) con estado del entorno y ajuste *responsive* validado en `100x30` y `120x36`.
-  - Generador determinista `render_markdown_report` con garantía cero-PII.
-- **Documentación de porfolio y despliegue:** `README.md`, `infra/README.md`, `infra/.env.example`, `SECURITY.md`, `LICENSE` (MIT) y actualización de `ROADMAP.md`.
+  - Generador determinista `render_markdown_report` con desglose explícito de tarifa + potencia eléctrica y garantía cero-PII.
+  - 5 capturas SVG reproducibles (`scripts/generate_screenshots.py`) enlazadas en `README.md`, incluyendo `help_modal.svg`.
+- **Rendimiento, Property-Based Testing y Hardening (`v0.2.0`):**
+  - *Lazy imports* PEP 562 + `TYPE_CHECKING` en `peseta_cli` (importación CLI `1.162 ms → 42,5 ms`, `--version` en `~184 ms`) y caché `@lru_cache` + regex precompiladas en `peseta-core`, con resultados en `docs/BENCHMARKS.md`.
+  - Suite de propiedades `Hypothesis` (`tests/unit/test_properties_core.py`), resiliencia HTTP con reintentos acotados (`http_retry.py`), middleware `X-Request-ID`, logs sin PII y OpenAPI enriquecido en `peseta-server`.
+  - SQLite endurecida (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `PRAGMA user_version = 1`) y validación CLI sin *tracebacks* crudos (`0`/`1`/`2`), elevando la suite a **125 tests** (**95%** cobertura en `peseta-core`, **89%** global).
+- **Documentación de porfolio y despliegue:** `README.md`, `docs/ARCHITECTURE_DEEP_DIVE.md`, `docs/BENCHMARKS.md`, `infra/README.md`, `infra/.env.example`, `SECURITY.md`, `LICENSE` (MIT) y `ROADMAP.md`.
 
 ### Corregido
+- Arranque de Valhalla con montaje `/custom_files:ro` generando `/tmp/valhalla.json` efímero para `valhalla_service` y evitando escrituras sobre el volumen de solo lectura.
+- *Failover* automático entre *mirrors* oficiales del MITECO (`energia.serviciosmin.gob.es` → `sedeaplicaciones.minetur.gob.es`) ante HTTP `503` y validación real en vivo contra `apidatos.ree.es` + MCP `stdio`.
 - Auditoría de dependencias base de `peseta` en `.github/workflows/ci.yml` usando `uv export` + filtro no-extra para evitar falsos positivos con `(extra: ai)`.
 
 ## [0.1.0] — MVP determinista (Fases 0, 1A y 1B)
