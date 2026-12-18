@@ -40,6 +40,41 @@ CREATE TABLE IF NOT EXISTS cnmc_offers (
     PRIMARY KEY (snapshot_id, offer_id)
 );
 
+ALTER TABLE cnmc_snapshots ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'curated_fallback';
+ALTER TABLE cnmc_offers ADD COLUMN IF NOT EXISTS permanence_months INTEGER NOT NULL DEFAULT 0;
+
+-- 2b. Catálogo de tarifas de Gas Natural con patrón Last-Known-Good (LKG)
+CREATE TABLE IF NOT EXISTS gas_tariff_snapshots (
+    snapshot_id     BIGSERIAL PRIMARY KEY,
+    fetched_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    status          TEXT NOT NULL CHECK (status IN ('valid', 'rejected')),
+    source          TEXT NOT NULL DEFAULT 'curated_fallback',
+    offer_count     INTEGER NOT NULL DEFAULT 0,
+    is_lkg          BOOLEAN NOT NULL DEFAULT FALSE,
+    error_detail    TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gas_single_lkg
+    ON gas_tariff_snapshots (is_lkg)
+    WHERE is_lkg = TRUE;
+
+CREATE TABLE IF NOT EXISTS gas_tariff_offers (
+    snapshot_id       BIGINT NOT NULL REFERENCES gas_tariff_snapshots(snapshot_id) ON DELETE CASCADE,
+    offer_id          TEXT NOT NULL,
+    marketer          TEXT NOT NULL,
+    tariff_name       TEXT NOT NULL,
+    tariff_type       TEXT NOT NULL CHECK (tariff_type IN ('TUR', 'FREE_MARKET')),
+    pricing_mode      TEXT NOT NULL DEFAULT 'fija',
+    toll              TEXT NOT NULL CHECK (toll IN ('RL1', 'RL2', 'RL3')),
+    fixed_eur_month   NUMERIC(10, 6),
+    fixed_eur_day     NUMERIC(10, 6),
+    variable_eur_kwh  NUMERIC(10, 6) NOT NULL,
+    permanence_months INTEGER NOT NULL DEFAULT 0,
+    conditions_json   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    valid_from        DATE,
+    PRIMARY KEY (snapshot_id, offer_id)
+);
+
 -- 3. Gasolineras MITECO + histórico diario de precios
 CREATE TABLE IF NOT EXISTS fuel_stations (
     station_id      TEXT PRIMARY KEY,

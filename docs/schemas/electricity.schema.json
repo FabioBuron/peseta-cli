@@ -348,6 +348,11 @@
           "title": "Offer Id",
           "type": "string"
         },
+        "permanence_months": {
+          "default": 0,
+          "title": "Permanence Months",
+          "type": "integer"
+        },
         "rank": {
           "title": "Rank",
           "type": "integer"
@@ -419,6 +424,30 @@
     "billing_days": {
       "title": "Billing Days",
       "type": "integer"
+    },
+    "catalog_source": {
+      "default": "curated_fallback",
+      "enum": [
+        "cnmc_live",
+        "vps_lkg",
+        "curated_fallback",
+        "demo"
+      ],
+      "title": "Catalog Source",
+      "type": "string"
+    },
+    "catalog_updated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Catalog Updated At"
     },
     "cups_masked": {
       "anyOf": [

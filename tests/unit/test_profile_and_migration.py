@@ -117,13 +117,13 @@ def _create_legacy_v1_db(db_path: Path) -> None:
 
 
 def test_sqlite_migration_v1_to_v2_is_idempotent_and_preserves_data(tmp_path: Path) -> None:
-    """Migra una BD v1 existente a user_version = 2 sin perder datos previos."""
+    """Migra una BD v1 existente hasta SCHEMA_VERSION sin perder datos previos."""
     db_file = tmp_path / "legacy_v1.db"
     _create_legacy_v1_db(db_file)
 
     db = LocalDatabase(db_file)
-    assert db.get_schema_version() == 2
-    assert "user_profile" in db.list_tables()
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
+    assert {"user_profile", "cache_catalogs"}.issubset(db.list_tables())
 
     with db._connection() as conn:
         row = conn.execute(
@@ -133,7 +133,7 @@ def test_sqlite_migration_v1_to_v2_is_idempotent_and_preserves_data(tmp_path: Pa
         assert str(row["cups_masked"]) == "ES00...1234"
         assert str(row["postal_code"]) == "28013"
 
-    # Guarda perfil y vuelve a inicializar para probar idempotencia v2->v2.
+    # Guarda perfil y vuelve a inicializar para probar idempotencia.
     saved = db.upsert_user_profile({"territorio": "canarias", "carburante": "GOA+"})
     assert saved.persisted is True
     assert saved.sources["territorio"] == "perfil"
@@ -141,7 +141,7 @@ def test_sqlite_migration_v1_to_v2_is_idempotent_and_preserves_data(tmp_path: Pa
     assert saved.sources["litros_repostaje"] == "fabrica"
 
     db_reopened = LocalDatabase(db_file)
-    assert db_reopened.get_schema_version() == 2
+    assert db_reopened.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     reloaded = db_reopened.get_user_profile()
     assert reloaded.profile.territorio == "canarias"
     assert reloaded.profile.carburante == "GOA+"

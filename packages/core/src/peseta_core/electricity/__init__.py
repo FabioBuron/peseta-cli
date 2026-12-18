@@ -31,6 +31,7 @@ from peseta_core.electricity.errors import (
 from peseta_core.electricity.qr import CnmcQrInvoice, parse_cnmc_qr
 from peseta_core.electricity.simulator import (
     BillSimulationResult,
+    CatalogSource,
     ElectricitySimulationOutput,
     ElectricityTariff,
     HourlyConsumptionPoint,
@@ -51,6 +52,7 @@ from peseta_core.electricity.simulator import (
 __all__ = [
     "MADRID_TZ",
     "BillSimulationResult",
+    "CatalogSource",
     "CnmcQrInvoice",
     "DatadisHourlyDataset",
     "DatadisMaximeterDataset",

@@ -24,6 +24,7 @@ from peseta_core.fiscal.rules import (
 
 TariffPricingMode = Literal["fixed_24h", "three_periods", "indexed", "pvpc"]
 PowerConfidence = Literal["exact", "orientativo"]
+CatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 
 _DECIMAL_ZERO = Decimal("0")
 _DAYS_365 = Decimal("365")
@@ -43,6 +44,9 @@ class ElectricityTariff(BaseModel):
     energy_p2_eur_kwh: Decimal = _DECIMAL_ZERO
     energy_p3_eur_kwh: Decimal = _DECIMAL_ZERO
     indexed_fee_eur_month: Decimal = _DECIMAL_ZERO
+    permanence_months: int = Field(default=0, ge=0)
+    valid_from: date | None = None
+    conditions: str = ""
     notes: str = ""
 
 
@@ -138,6 +142,7 @@ class TariffComparisonItem(BaseModel):
     annualized_eur: Decimal
     savings_period_eur: Decimal
     savings_annual_eur: Decimal
+    permanence_months: int = 0
 
 
 class SimulationReport(BaseModel):
@@ -165,6 +170,8 @@ class ElectricitySimulationOutput(BaseModel):
         "manual",
     ]
     source: str
+    catalog_source: CatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = None
     degraded_mode: bool = False
     data_freshness: datetime | None = None
     cups_masked: str | None = None
@@ -649,6 +656,7 @@ def compare_tariffs(
 
     simulated.sort(key=lambda item: (item.total_eur, item.tariff_id))
 
+    perm_by_id = {t.offer_id: t.permanence_months for t in tariffs}
     comparisons = [
         TariffComparisonItem(
             rank=idx,
@@ -660,6 +668,7 @@ def compare_tariffs(
             annualized_eur=res.annualized_eur,
             savings_period_eur=round_eur(baseline_total_eur - res.total_eur),
             savings_annual_eur=round_eur(baseline_annualized - res.annualized_eur),
+            permanence_months=perm_by_id.get(res.tariff_id, 0),
         )
         for idx, res in enumerate(simulated, start=1)
     ]

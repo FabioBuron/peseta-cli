@@ -85,6 +85,11 @@
           "title": "Offer Id",
           "type": "string"
         },
+        "permanence_months": {
+          "default": 0,
+          "title": "Permanence Months",
+          "type": "integer"
+        },
         "rank": {
           "title": "Rank",
           "type": "integer"

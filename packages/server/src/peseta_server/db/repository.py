@@ -10,7 +10,9 @@ from typing import Any, Literal, Protocol
 import asyncpg
 from pydantic import BaseModel, Field
 
+from peseta_core.fiscal.gas_rules import GasToll
 from peseta_core.fuel.models import FuelType
+from peseta_core.gas.models import GasPricingMode, GasTariffType
 
 
 def load_schema_sql() -> str:
@@ -27,6 +29,13 @@ class DbHealthSnapshot(BaseModel):
     cnmc_lkg_at: datetime | None = None
     cnmc_last_status: Literal["valid", "rejected"] | None = None
     cnmc_last_error: str | None = None
+    electricity_tariffs_count: int = 0
+    electricity_source: str | None = None
+    gas_lkg_at: datetime | None = None
+    gas_last_status: Literal["valid", "rejected"] | None = None
+    gas_last_error: str | None = None
+    gas_tariffs_count: int = 0
+    gas_source: str | None = None
 
 
 class PvpcRow(BaseModel):
@@ -51,6 +60,7 @@ class CnmcOfferRecord(BaseModel):
     power_p1_day: Decimal
     power_p2_day: Decimal
     indexed_fee_eur_month: Decimal = Decimal("0")
+    permanence_months: int = 0
     conditions_json: dict[str, Any] = Field(default_factory=dict)
     valid_from: date | None = None
 
@@ -60,8 +70,38 @@ class CnmcLkgSnapshot(BaseModel):
 
     snapshot_id: int
     fetched_at: datetime
+    source: str = "curated_fallback"
     offer_count: int
     offers: list[CnmcOfferRecord]
+    last_attempt_status: Literal["valid", "rejected"] = "valid"
+    last_attempt_error: str | None = None
+
+
+class GasOfferRecord(BaseModel):
+    """Oferta de gas validada lista para persistencia en gas_tariff_offers."""
+
+    offer_id: str
+    marketer: str
+    tariff_name: str
+    tariff_type: GasTariffType
+    pricing_mode: GasPricingMode = "fija"
+    toll: GasToll
+    fixed_eur_month: Decimal | None = None
+    fixed_eur_day: Decimal | None = None
+    variable_eur_kwh: Decimal
+    permanence_months: int = 0
+    conditions_json: dict[str, Any] = Field(default_factory=dict)
+    valid_from: date | None = None
+
+
+class GasLkgSnapshot(BaseModel):
+    """Snapshot Last-Known-Good activo del catálogo de tarifas de Gas Natural."""
+
+    snapshot_id: int
+    fetched_at: datetime
+    source: str = "curated_fallback"
+    offer_count: int
+    offers: list[GasOfferRecord]
     last_attempt_status: Literal["valid", "rejected"] = "valid"
     last_attempt_error: str | None = None
 
@@ -130,6 +170,7 @@ class ServerRepository(Protocol):
         offers: Sequence[CnmcOfferRecord],
         *,
         fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
     ) -> int: ...
 
     async def record_cnmc_rejected_snapshot(
@@ -141,6 +182,24 @@ class ServerRepository(Protocol):
     ) -> int: ...
 
     async def get_active_cnmc_lkg(self) -> CnmcLkgSnapshot | None: ...
+
+    async def record_gas_valid_snapshot(
+        self,
+        offers: Sequence[GasOfferRecord],
+        *,
+        fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
+    ) -> int: ...
+
+    async def record_gas_rejected_snapshot(
+        self,
+        error_detail: str,
+        *,
+        offer_count: int = 0,
+        fetched_at: datetime | None = None,
+    ) -> int: ...
+
+    async def get_active_gas_lkg(self, *, toll: GasToll | None = None) -> GasLkgSnapshot | None: ...
 
     async def upsert_miteco_stations(
         self,
@@ -180,23 +239,45 @@ class PostgresServerRepository:
             await conn.execute(ddl)
 
     async def get_health(self) -> DbHealthSnapshot:
-        """Consulta frescura de tablas públicas y estado del último snapshot CNMC."""
+        """Consulta frescura de tablas públicas y estado de snapshots LKG."""
         async with self.pool.acquire() as conn:
             pvpc_ts = await conn.fetchval("SELECT MAX(ts_utc) FROM pvpc_hourly")
             miteco_ts = await conn.fetchval("SELECT MAX(updated_at) FROM fuel_stations")
-            lkg_ts = await conn.fetchval(
-                "SELECT fetched_at FROM cnmc_snapshots WHERE is_lkg = TRUE LIMIT 1"
+            lkg_row = await conn.fetchrow(
+                "SELECT fetched_at, offer_count, source FROM cnmc_snapshots "
+                "WHERE is_lkg = TRUE LIMIT 1"
             )
             last_row = await conn.fetchrow(
                 "SELECT status, error_detail FROM cnmc_snapshots ORDER BY snapshot_id DESC LIMIT 1"
             )
+            gas_lkg_row = await conn.fetchrow(
+                "SELECT fetched_at, offer_count, source FROM gas_tariff_snapshots "
+                "WHERE is_lkg = TRUE LIMIT 1"
+            )
+            gas_last_row = await conn.fetchrow(
+                "SELECT status, error_detail FROM gas_tariff_snapshots "
+                "ORDER BY snapshot_id DESC LIMIT 1"
+            )
+            lkg_map = dict(lkg_row) if lkg_row else {}
+            gas_lkg_map = dict(gas_lkg_row) if gas_lkg_row else {}
         return DbHealthSnapshot(
             db_ok=True,
             last_pvpc_at=pvpc_ts,
             last_miteco_at=miteco_ts,
-            cnmc_lkg_at=lkg_ts,
+            cnmc_lkg_at=lkg_map.get("fetched_at"),
             cnmc_last_status=last_row["status"] if last_row else None,
             cnmc_last_error=last_row["error_detail"] if last_row else None,
+            electricity_tariffs_count=int(lkg_map.get("offer_count") or 0),
+            electricity_source=(
+                str(lkg_map["source"]) if lkg_map.get("source") is not None else None
+            ),
+            gas_lkg_at=gas_lkg_map.get("fetched_at"),
+            gas_last_status=gas_last_row["status"] if gas_last_row else None,
+            gas_last_error=gas_last_row["error_detail"] if gas_last_row else None,
+            gas_tariffs_count=int(gas_lkg_map.get("offer_count") or 0),
+            gas_source=(
+                str(gas_lkg_map["source"]) if gas_lkg_map.get("source") is not None else None
+            ),
         )
 
     async def upsert_pvpc_rows(self, rows: Sequence[PvpcRow]) -> int:
@@ -251,6 +332,7 @@ class PostgresServerRepository:
         offers: Sequence[CnmcOfferRecord],
         *,
         fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
     ) -> int:
         """Promociona atómicamente un nuevo snapshot CNMC como is_lkg = TRUE."""
         ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
@@ -259,12 +341,13 @@ class PostgresServerRepository:
             snapshot_id = int(
                 await conn.fetchval(
                     """
-                    INSERT INTO cnmc_snapshots (fetched_at, status, offer_count, is_lkg)
-                    VALUES ($1, 'valid', $2, TRUE)
+                    INSERT INTO cnmc_snapshots (fetched_at, status, offer_count, is_lkg, source)
+                    VALUES ($1, 'valid', $2, TRUE, $3)
                     RETURNING snapshot_id
                     """,
                     ts,
                     len(offers),
+                    source,
                 )
             )
             offer_rows = [
@@ -280,6 +363,7 @@ class PostgresServerRepository:
                     o.power_p1_day,
                     o.power_p2_day,
                     o.indexed_fee_eur_month,
+                    o.permanence_months,
                     json.dumps(o.conditions_json),
                     o.valid_from,
                 )
@@ -290,9 +374,9 @@ class PostgresServerRepository:
                 INSERT INTO cnmc_offers (
                     snapshot_id, offer_id, marketer, tariff_name, mode,
                     energy_p1, energy_p2, energy_p3, power_p1_day, power_p2_day,
-                    indexed_fee_eur_month, conditions_json, valid_from
+                    indexed_fee_eur_month, permanence_months, conditions_json, valid_from
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14)
                 """,
                 offer_rows,
             )
@@ -329,7 +413,7 @@ class PostgresServerRepository:
         async with self.pool.acquire() as conn:
             lkg = await conn.fetchrow(
                 """
-                SELECT snapshot_id, fetched_at, offer_count
+                SELECT snapshot_id, fetched_at, source, offer_count
                 FROM cnmc_snapshots
                 WHERE is_lkg = TRUE
                 LIMIT 1
@@ -349,7 +433,7 @@ class PostgresServerRepository:
                 """
                 SELECT offer_id, marketer, tariff_name, mode,
                        energy_p1, energy_p2, energy_p3, power_p1_day, power_p2_day,
-                       indexed_fee_eur_month, conditions_json, valid_from
+                       indexed_fee_eur_month, permanence_months, conditions_json, valid_from
                 FROM cnmc_offers
                 WHERE snapshot_id = $1
                 ORDER BY offer_id ASC
@@ -357,18 +441,188 @@ class PostgresServerRepository:
                 lkg["snapshot_id"],
             )
 
+        offers: list[CnmcOfferRecord] = []
+        for raw_row in rows:
+            row = dict(raw_row)
+            offers.append(
+                CnmcOfferRecord(
+                    offer_id=str(row["offer_id"]),
+                    marketer=str(row["marketer"]),
+                    tariff_name=str(row["tariff_name"]),
+                    mode=row["mode"],
+                    energy_p1=Decimal(str(row["energy_p1"])),
+                    energy_p2=Decimal(str(row["energy_p2"])),
+                    energy_p3=Decimal(str(row["energy_p3"])),
+                    power_p1_day=Decimal(str(row["power_p1_day"])),
+                    power_p2_day=Decimal(str(row["power_p2_day"])),
+                    indexed_fee_eur_month=Decimal(str(row["indexed_fee_eur_month"])),
+                    permanence_months=int(row.get("permanence_months") or 0),
+                    conditions_json=(
+                        json.loads(row["conditions_json"])
+                        if isinstance(row["conditions_json"], str)
+                        else dict(row["conditions_json"])
+                    ),
+                    valid_from=row["valid_from"],
+                )
+            )
+        lkg_dict = dict(lkg)
+        return CnmcLkgSnapshot(
+            snapshot_id=int(lkg_dict["snapshot_id"]),
+            fetched_at=lkg_dict["fetched_at"],
+            source=str(lkg_dict.get("source") or "curated_fallback"),
+            offer_count=int(lkg_dict["offer_count"]),
+            offers=offers,
+            last_attempt_status=last_attempt["status"] if last_attempt else "valid",
+            last_attempt_error=last_attempt["error_detail"] if last_attempt else None,
+        )
+
+    async def record_gas_valid_snapshot(
+        self,
+        offers: Sequence[GasOfferRecord],
+        *,
+        fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
+    ) -> int:
+        """Promociona atómicamente un nuevo snapshot LKG de tarifas de Gas Natural."""
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("UPDATE gas_tariff_snapshots SET is_lkg = FALSE WHERE is_lkg = TRUE")
+            snapshot_id = int(
+                await conn.fetchval(
+                    """
+                    INSERT INTO gas_tariff_snapshots (
+                        fetched_at, status, source, offer_count, is_lkg
+                    )
+                    VALUES ($1, 'valid', $2, $3, TRUE)
+                    RETURNING snapshot_id
+                    """,
+                    ts,
+                    source,
+                    len(offers),
+                )
+            )
+            offer_rows = [
+                (
+                    snapshot_id,
+                    o.offer_id,
+                    o.marketer,
+                    o.tariff_name,
+                    o.tariff_type,
+                    o.pricing_mode,
+                    o.toll,
+                    o.fixed_eur_month,
+                    o.fixed_eur_day,
+                    o.variable_eur_kwh,
+                    o.permanence_months,
+                    json.dumps(o.conditions_json),
+                    o.valid_from,
+                )
+                for o in offers
+            ]
+            await conn.executemany(
+                """
+                INSERT INTO gas_tariff_offers (
+                    snapshot_id, offer_id, marketer, tariff_name, tariff_type,
+                    pricing_mode, toll, fixed_eur_month, fixed_eur_day,
+                    variable_eur_kwh, permanence_months, conditions_json, valid_from
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+                """,
+                offer_rows,
+            )
+        return snapshot_id
+
+    async def record_gas_rejected_snapshot(
+        self,
+        error_detail: str,
+        *,
+        offer_count: int = 0,
+        fetched_at: datetime | None = None,
+    ) -> int:
+        """Registra un intento fallido de ingesta de gas preservando el snapshot LKG vigente."""
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        async with self.pool.acquire() as conn:
+            snapshot_id = int(
+                await conn.fetchval(
+                    """
+                    INSERT INTO gas_tariff_snapshots (
+                        fetched_at, status, offer_count, is_lkg, error_detail
+                    )
+                    VALUES ($1, 'rejected', $2, FALSE, $3)
+                    RETURNING snapshot_id
+                    """,
+                    ts,
+                    offer_count,
+                    error_detail,
+                )
+            )
+        return snapshot_id
+
+    async def get_active_gas_lkg(self, *, toll: GasToll | None = None) -> GasLkgSnapshot | None:
+        """Devuelve el snapshot LKG activo de tarifas de gas filtrado opcionalmente por peaje."""
+        async with self.pool.acquire() as conn:
+            lkg = await conn.fetchrow(
+                """
+                SELECT snapshot_id, fetched_at, source, offer_count
+                FROM gas_tariff_snapshots
+                WHERE is_lkg = TRUE
+                LIMIT 1
+                """
+            )
+            if lkg is None:
+                return None
+            last_attempt = await conn.fetchrow(
+                """
+                SELECT status, error_detail
+                FROM gas_tariff_snapshots
+                ORDER BY snapshot_id DESC
+                LIMIT 1
+                """
+            )
+            if toll is not None:
+                rows = await conn.fetch(
+                    """
+                    SELECT offer_id, marketer, tariff_name, tariff_type, pricing_mode,
+                           toll, fixed_eur_month, fixed_eur_day, variable_eur_kwh,
+                           permanence_months, conditions_json, valid_from
+                    FROM gas_tariff_offers
+                    WHERE snapshot_id = $1 AND toll = $2
+                    ORDER BY offer_id ASC
+                    """,
+                    lkg["snapshot_id"],
+                    toll,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT offer_id, marketer, tariff_name, tariff_type, pricing_mode,
+                           toll, fixed_eur_month, fixed_eur_day, variable_eur_kwh,
+                           permanence_months, conditions_json, valid_from
+                    FROM gas_tariff_offers
+                    WHERE snapshot_id = $1
+                    ORDER BY offer_id ASC
+                    """,
+                    lkg["snapshot_id"],
+                )
+
         offers = [
-            CnmcOfferRecord(
+            GasOfferRecord(
                 offer_id=str(row["offer_id"]),
                 marketer=str(row["marketer"]),
                 tariff_name=str(row["tariff_name"]),
-                mode=row["mode"],
-                energy_p1=Decimal(str(row["energy_p1"])),
-                energy_p2=Decimal(str(row["energy_p2"])),
-                energy_p3=Decimal(str(row["energy_p3"])),
-                power_p1_day=Decimal(str(row["power_p1_day"])),
-                power_p2_day=Decimal(str(row["power_p2_day"])),
-                indexed_fee_eur_month=Decimal(str(row["indexed_fee_eur_month"])),
+                tariff_type=row["tariff_type"],
+                pricing_mode=row["pricing_mode"],
+                toll=row["toll"],
+                fixed_eur_month=(
+                    Decimal(str(row["fixed_eur_month"]))
+                    if row["fixed_eur_month"] is not None
+                    else None
+                ),
+                fixed_eur_day=(
+                    Decimal(str(row["fixed_eur_day"])) if row["fixed_eur_day"] is not None else None
+                ),
+                variable_eur_kwh=Decimal(str(row["variable_eur_kwh"])),
+                permanence_months=int(row["permanence_months"] or 0),
                 conditions_json=(
                     json.loads(row["conditions_json"])
                     if isinstance(row["conditions_json"], str)
@@ -378,10 +632,11 @@ class PostgresServerRepository:
             )
             for row in rows
         ]
-        return CnmcLkgSnapshot(
+        return GasLkgSnapshot(
             snapshot_id=int(lkg["snapshot_id"]),
             fetched_at=lkg["fetched_at"],
-            offer_count=int(lkg["offer_count"]),
+            source=str(lkg["source"] or "curated_fallback"),
+            offer_count=len(offers) if toll is not None else int(lkg["offer_count"]),
             offers=offers,
             last_attempt_status=last_attempt["status"] if last_attempt else "valid",
             last_attempt_error=last_attempt["error_detail"] if last_attempt else None,

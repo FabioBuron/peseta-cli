@@ -13,6 +13,7 @@ from peseta_core.data import load_curated_catalog, load_demo_profile
 from peseta_core.electricity import (
     MADRID_TZ,
     BillSimulationResult,
+    CatalogSource,
     CnmcQrInvoice,
     DatadisHourlyDataset,
     DatadisMaximeterDataset,
@@ -157,6 +158,13 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
     output = ElectricitySimulationOutput(
         input_mode="demo",
         source=f"demo.json + {curated.source}:{curated.version}",
+        catalog_source="demo",
+        catalog_updated_at=datetime(
+            curated.updated_at.year,
+            curated.updated_at.month,
+            curated.updated_at.day,
+            tzinfo=UTC,
+        ),
         degraded_mode=False,
         data_freshness=datetime(
             curated.updated_at.year,
@@ -243,6 +251,9 @@ def run_electricity_simulation(
     territorio: str | None = None,
     bono_social: str | None = None,
     offline: bool = False,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -252,8 +263,36 @@ def run_electricity_simulation(
     ner_redactor: LocalNerRedactor | None = None,
 ) -> ElectricitySimulationBundle:
     """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR, CSV Datadis o consumo manual."""
+    if top_n < 1:
+        raise ElectricityError("--top debe ser mayor o igual que 1.")
     if demo:
-        return _run_demo_simulation()
+        bundle = _run_demo_simulation()
+        if (
+            not sin_permanencia
+            and not solo_regulada
+            and top_n >= len(bundle.output.report.comparisons)
+        ):
+            return bundle
+        rep = bundle.output.report
+        filtered = [
+            item
+            for item in rep.comparisons
+            if (not sin_permanencia or item.permanence_months == 0)
+            and (not solo_regulada or item.mode == "pvpc")
+        ]
+        re_ranked = [
+            item.model_copy(update={"rank": idx}) for idx, item in enumerate(filtered, start=1)
+        ]
+        sliced = re_ranked[:top_n]
+        new_best = sliced[0] if sliced else None
+        new_rep = rep.model_copy(update={"best_offer": new_best, "comparisons": sliced})
+        new_best_sim = (
+            bundle.simulations_by_offer.get(new_best.offer_id) if new_best is not None else None
+        )
+        new_out = bundle.output.model_copy(
+            update={"report": new_rep, "best_simulation": new_best_sim}
+        )
+        return bundle.model_copy(update={"output": new_out})
 
     has_manual_kwh = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
     if (
@@ -574,15 +613,37 @@ def run_electricity_simulation(
     curated = load_curated_catalog()
     market_tariffs: list[ElectricityTariff] = curated.tariffs
     cnmc_source_label = f"{curated.source}:{curated.version}"
+    catalog_source: CatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = datetime(
+        curated.updated_at.year,
+        curated.updated_at.month,
+        curated.updated_at.day,
+        tzinfo=UTC,
+    )
 
     if active_vps is not None and not offline:
         try:
-            snap_id, vps_tariffs, cnmc_fresh, cnmc_warnings = active_vps.get_cnmc_tariffs()
+            snap_id, vps_cat_src, vps_tariffs, cnmc_fresh, cnmc_warnings = (
+                active_vps.get_electricity_tariffs()
+            )
             if vps_tariffs:
                 tariff_json = TypeAdapter(list[ElectricityTariff]).dump_json(vps_tariffs).decode()
                 database.save_cnmc_lkg_snapshot(snap_id, tariff_json, fetched_at=cnmc_fresh)
+                database.save_catalog_cache(
+                    "electricity",
+                    snapshot_id=snap_id,
+                    catalog_source=vps_cat_src,
+                    payload_json=tariff_json,
+                    fetched_at=cnmc_fresh,
+                )
                 market_tariffs = vps_tariffs
-                cnmc_source_label = f"vps:cnmc_lkg:{snap_id}"
+                cnmc_source_label = (
+                    f"vps:cnmc_lkg:{snap_id}"
+                    if vps_cat_src == "vps_lkg"
+                    else f"vps:{vps_cat_src}:{snap_id}"
+                )
+                catalog_source = vps_cat_src
+                catalog_updated_at = cnmc_fresh or catalog_updated_at
             warnings.extend(cnmc_warnings)
         except VpsUnavailableError as exc:
             degraded_mode = True
@@ -590,17 +651,39 @@ def run_electricity_simulation(
                 f"VPS no disponible para tarifas CNMC ({exc}); "
                 "usando caché local o catálogo curado."
             )
+            cached_cat = database.get_stale_catalog_cache("electricity")
+            if cached_cat is not None:
+                snap_id, _, cached_at, raw_lkg_json = cached_cat
+                market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+                cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
+                catalog_source = "vps_lkg"
+                catalog_updated_at = cached_at
+            else:
+                cached_lkg = database.get_active_cnmc_lkg()
+                if cached_lkg is not None:
+                    snap_id, cached_at, raw_lkg_json = cached_lkg
+                    market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(
+                        raw_lkg_json
+                    )
+                    cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+                    catalog_source = "vps_lkg"
+                    catalog_updated_at = cached_at
+    elif offline:
+        cached_cat = database.get_stale_catalog_cache("electricity")
+        if cached_cat is not None:
+            snap_id, _, cached_at, raw_lkg_json = cached_cat
+            market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+            cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
+            catalog_source = "vps_lkg"
+            catalog_updated_at = cached_at
+        else:
             cached_lkg = database.get_active_cnmc_lkg()
             if cached_lkg is not None:
-                snap_id, _, raw_lkg_json = cached_lkg
+                snap_id, cached_at, raw_lkg_json = cached_lkg
                 market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
                 cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
-    elif offline:
-        cached_lkg = database.get_active_cnmc_lkg()
-        if cached_lkg is not None:
-            snap_id, _, raw_lkg_json = cached_lkg
-            market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+                catalog_source = "vps_lkg"
+                catalog_updated_at = cached_at
 
     tariffs_to_compare: list[ElectricityTariff] = []
     hourly_prices: list[HourlyPricePoint] | None = None
@@ -685,6 +768,18 @@ def run_electricity_simulation(
             f"referencia base '{ref_tariff.offer_id}'."
         )
 
+    tariffs_to_compare = [
+        t
+        for t in tariffs_to_compare
+        if (not sin_permanencia or t.permanence_months == 0)
+        and (not solo_regulada or t.mode == "pvpc")
+    ]
+    if not tariffs_to_compare:
+        raise ElectricityError(
+            "Ninguna tarifa eléctrica disponible cumple los filtros "
+            "(--sin-permanencia / --solo-regulada)."
+        )
+
     report = compare_tariffs(
         baseline_total_eur=baseline_total,
         tariffs=tariffs_to_compare,
@@ -704,6 +799,8 @@ def run_electricity_simulation(
         bono_social_discount_rate=invoice_bs_discount,
         bono_social_severe=invoice_bs_severe,
     )
+    if len(report.comparisons) > top_n:
+        report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
 
     simulations_by_offer: dict[str, BillSimulationResult] = {}
     for tariff in tariffs_to_compare:
@@ -750,6 +847,8 @@ def run_electricity_simulation(
     output = ElectricitySimulationOutput(
         input_mode=input_mode,
         source=f"{cnmc_source_label} + ree:{pvpc_fetch.source}",
+        catalog_source=catalog_source,
+        catalog_updated_at=catalog_updated_at,
         degraded_mode=degraded_mode,
         data_freshness=data_freshness,
         cups_masked=cups_masked,
