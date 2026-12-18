@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from peseta_core.insurance.models import (
+    GasInvoicePdfExtracted,
     GroundingCheckItem,
     GroundingReport,
     InsurancePolicyExtracted,
@@ -279,3 +280,51 @@ def verify_invoice_pdf_grounding(
 ) -> GroundingReport:
     """Verifica todas las citas literales de una factura PDF contra sus páginas."""
     return verify_grounding(pages, extract_invoice_pdf_grounding_quotes(invoice))
+
+
+def extract_gas_invoice_pdf_grounding_quotes(
+    invoice: GasInvoicePdfExtracted,
+) -> list[tuple[str, str, int]]:
+    """Extrae las citas declaradas en una factura de gas PDF sin QR."""
+    quotes: list[tuple[str, str, int]] = [
+        ("start_date", invoice.start_date.source_quote, invoice.start_date.page_number),
+        ("end_date", invoice.end_date.source_quote, invoice.end_date.page_number),
+        (
+            "consumption_kwh",
+            invoice.consumption_kwh.source_quote,
+            invoice.consumption_kwh.page_number,
+        ),
+    ]
+    if invoice.postal_code is not None:
+        quotes.append(
+            (
+                "postal_code",
+                invoice.postal_code.source_quote,
+                invoice.postal_code.page_number,
+            )
+        )
+    if invoice.billed_total_eur is not None:
+        quotes.append(
+            (
+                "billed_total_eur",
+                invoice.billed_total_eur.source_quote,
+                invoice.billed_total_eur.page_number,
+            )
+        )
+    if invoice.meter_rental_eur is not None:
+        quotes.append(
+            (
+                "meter_rental_eur",
+                invoice.meter_rental_eur.source_quote,
+                invoice.meter_rental_eur.page_number,
+            )
+        )
+    return quotes
+
+
+def verify_gas_invoice_pdf_grounding(
+    invoice: GasInvoicePdfExtracted,
+    pages: Mapping[int, str],
+) -> GroundingReport:
+    """Verifica todas las citas literales de una factura de gas PDF contra sus páginas."""
+    return verify_grounding(pages, extract_gas_invoice_pdf_grounding_quotes(invoice))

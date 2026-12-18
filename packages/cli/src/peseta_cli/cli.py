@@ -121,14 +121,19 @@ class _GasDualGroup(_PesetaHelpGroup):
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
     def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
-        if args and args[0] == "simulate":
+        if args and args[0] in self.commands:
             saved = self.params
             self.params = [p for p in saved if p.name != "entrada"]
             try:
                 return super().parse_args(ctx, args)
             finally:
                 self.params = saved
-        return super().parse_args(ctx, args)
+        saved_interspersed = ctx.allow_interspersed_args
+        ctx.allow_interspersed_args = True
+        try:
+            return TyperCommand.parse_args(cast("TyperCommand", self), ctx, args)
+        finally:
+            ctx.allow_interspersed_args = saved_interspersed
 
 
 app = typer.Typer(
@@ -1414,6 +1419,60 @@ def _print_gas_summary(bundle: GasSimulationBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
+def _resolve_gas_entrada(
+    entrada: str | None,
+    *,
+    json_output: bool = False,
+) -> tuple[str | None, Path | None]:
+    """Autodetecta URL QR CNMC de gas, archivo .txt de QR o factura .pdf sin QR."""
+    if entrada is None:
+        return None, None
+
+    cleaned = entrada.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned, None
+
+    candidate = Path(cleaned)
+    suffix = candidate.suffix.lower()
+    if suffix == ".pdf":
+        if not candidate.is_file():
+            _fail(
+                f"No se encontró el PDF '{entrada}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta al archivo PDF o usa '--demo'.",
+                json_output=json_output,
+            )
+        return None, candidate
+
+    if suffix == ".txt":
+        if not candidate.is_file():
+            _fail(
+                f"No se encontró el archivo QR '{entrada}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta al archivo .txt o pasa la URL directa.",
+                json_output=json_output,
+            )
+        return cleaned, None
+
+    if candidate.is_file():
+        head_bytes = candidate.read_bytes()[:64]
+        if head_bytes.startswith(b"%PDF"):
+            return None, candidate
+        head_text = head_bytes.decode("utf-8", errors="ignore").lstrip()
+        if head_text.startswith(("http://", "https://")):
+            return cleaned, None
+
+    _fail(
+        f"Entrada posicional '{entrada}' no reconocida en gas.",
+        code=2,
+        error_code="UNSUPPORTED_INPUT_FORMAT",
+        hint="Pasa una URL QR CNMC de gas, archivo .txt/.pdf, o usa '--kwh'/'--m3'/'--demo'.",
+        json_output=json_output,
+    )
+
+
 def _execute_gas(
     *,
     entrada: str | None = None,
@@ -1427,6 +1486,8 @@ def _execute_gas(
     current_eur: Decimal | None = None,
     cp: str | None = None,
     territorio: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     demo: bool = False,
     json_output: bool = False,
     report_md: Path | None = None,
@@ -1450,28 +1511,11 @@ def _execute_gas(
             json_output=json_output,
         )
 
-    if entrada is not None:
-        cleaned = entrada.strip()
-        if cleaned.startswith(("http://", "https://")):
-            _fail(
-                "El QR oficial de gas natural aún no está desplegado de forma estándar en España.",
-                code=2,
-                error_code="RESERVED_INPUT_FORMAT",
-                hint="El argumento posicional está reservado para el QR de gas; usa --kwh, "
-                "--m3 o --demo.",
-                json_output=json_output,
-            )
-        _fail(
-            f"Entrada posicional '{entrada}' no soportada en gas.",
-            code=2,
-            error_code="UNSUPPORTED_INPUT_FORMAT",
-            hint="Usa '--kwh <valor>', '--m3 <valor>' o '--demo'.",
-            json_output=json_output,
-        )
+    qr_input, pdf_path = _resolve_gas_entrada(entrada, json_output=json_output)
 
-    if not demo and kwh is None and m3 is None:
+    if not demo and qr_input is None and pdf_path is None and kwh is None and m3 is None:
         _fail(
-            "Debes indicar --demo, --kwh o --m3.",
+            "Debes indicar una URL QR CNMC, archivo .txt/.pdf, --kwh, --m3 o --demo.",
             code=2,
             error_code="MISSING_INPUT",
             hint="Ejemplo: 'peseta gas --demo --json' o 'peseta gas --kwh 450 --dias 60 --json'.",
@@ -1502,6 +1546,7 @@ def _execute_gas(
             json_output=json_output,
         )
 
+    from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.services.gas import run_gas_simulation
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -1510,6 +1555,8 @@ def _execute_gas(
     try:
         bundle = run_gas_simulation(
             demo=demo,
+            qr_input=qr_input,
+            pdf_invoice_path=pdf_path,
             kwh=kwh,
             m3=m3,
             pcs=pcs,
@@ -1520,17 +1567,26 @@ def _execute_gas(
             current_eur=current_eur,
             postal_code=cp,
             territorio=territorio,
+            ai_provider=provider,
+            ai_model=model,
         )
         if report_md is not None:
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(gas=bundle.output))
-    except (GasError, PiiLeakError, ProfileValidationError, ValueError, OSError) as exc:
+    except (
+        GasError,
+        AiPipelineError,
+        PiiLeakError,
+        ProfileValidationError,
+        ValueError,
+        OSError,
+    ) as exc:
         _fail(
             f"Error en simulación de gas: {exc}",
             code=1,
             error_code="GAS_SIMULATION_FAILED",
-            hint="Verifica peaje (RL1/RL2/RL3), fechas YYYY-MM-DD o ejecuta 'peseta ayuda gas'.",
+            hint="Verifica QR CNMC, peaje (RL1/RL2/RL3), fechas ISO o 'peseta ayuda gas'.",
             json_output=json_output,
             cause=exc,
         )
@@ -1555,7 +1611,9 @@ def gas_main_command(
     ctx: typer.Context,
     entrada: Annotated[
         str | None,
-        typer.Argument(help="Punto de entrada reservado para futuro QR oficial de Gas Natural."),
+        typer.Argument(
+            help=r"URL QR CNMC de gas, archivo .txt o factura PDF sin QR (requiere peseta\[ai]).",
+        ),
     ] = None,
     kwh: Annotated[
         Decimal | None,
@@ -1604,6 +1662,18 @@ def gas_main_command(
             help="Territorio fiscal: peninsula, baleares, canarias, ceuta o melilla.",
         ),
     ] = None,
+    proveedor: Annotated[
+        str | None,
+        typer.Option(
+            "--proveedor",
+            "--provider",
+            help="Proveedor LLM para factura PDF sin QR (openai, anthropic, gemini, ollama).",
+        ),
+    ] = None,
+    modelo: Annotated[
+        str | None,
+        typer.Option("--modelo", "--model", help="Modelo LLM concreto para factura PDF sin QR."),
+    ] = None,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo RL.2 100% offline."),
@@ -1630,7 +1700,7 @@ def gas_main_command(
         typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
     ] = False,
 ) -> None:
-    """Simula Gas Natural (RL.1/RL.2/RL.3, TUR BOE, IEH y mercado libre)."""
+    """Simula Gas Natural (QR CNMC, PDF, kWh/m3, RL.1/RL.2/RL.3, TUR BOE e IEH)."""
     if ctx.invoked_subcommand is not None:
         return
     _execute_gas(
@@ -1645,6 +1715,8 @@ def gas_main_command(
         current_eur=importe_actual,
         cp=cp,
         territorio=territorio,
+        provider=proveedor,
+        model=modelo,
         demo=demo,
         json_output=json_output,
         report_md=informe_md,
