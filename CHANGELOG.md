@@ -2,7 +2,7 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
-## [0.2.0] — 2026-12-17
+## [0.2.0] — 2026-12-18
 
 ### Añadido
 - **Vertical Seguros (`peseta insurance audit`, TUI y MCP `audit_insurance_policies`):**
@@ -25,10 +25,20 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
 - **Rendimiento, Property-Based Testing y Hardening (`v0.2.0`):**
   - *Lazy imports* PEP 562 + `TYPE_CHECKING` en `peseta_cli` (importación CLI `1.162 ms → 42,5 ms`, `--version` en `~184 ms`) y caché `@lru_cache` + regex precompiladas en `peseta-core`, con resultados en `docs/BENCHMARKS.md`.
   - Suite de propiedades `Hypothesis` (`tests/unit/test_properties_core.py`), resiliencia HTTP con reintentos acotados (`http_retry.py`), middleware `X-Request-ID`, logs sin PII y OpenAPI enriquecido en `peseta-server`.
-  - SQLite endurecida (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `PRAGMA user_version = 1`) y validación CLI sin *tracebacks* crudos (`0`/`1`/`2`), elevando la suite a **125 tests** (**95%** cobertura en `peseta-core`, **89%** global).
-- **Documentación de porfolio y despliegue:** `README.md`, `docs/ARCHITECTURE_DEEP_DIVE.md`, `docs/BENCHMARKS.md`, `infra/README.md`, `infra/.env.example`, `SECURITY.md`, `LICENSE` (MIT) y `ROADMAP.md`.
+  - SQLite endurecida (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `PRAGMA user_version = 1`), suite `Textual Pilot` E2E en `80x24`/`120x36`/`180x50` y 6 JSON Schemas versionados (`docs/schemas/`) sin *drift*.
+  - Perfiles `Hypothesis` (`ci` 100 / `nightly` 250 ejemplos) alcanzando **`170` tests unitarios**, **`9` tests E2E de integración live**, **`96,65%` cobertura en `peseta-core`** y **`93,44%` global**.
+- **Auditoría de Seguridad Red-Team (`docs/SECURITY_AUDIT.md`) y CI/CD:**
+  - *Workflows* `.github/workflows/ci.yml` (matriz Python `3.12`/`3.13`, `uv build`, humo `uvx`, `--cov-fail-under=90`), `security.yml` (`bandit -ll` + `pip-audit`) y `release.yml` (`SHA256SUMS.txt` + *draft* GitHub Release), además de `CONTRIBUTING.md` y plantillas de *issues*.
+  - Resultado verificado: **`0 High / 0 Medium` en `bandit -ll`** (`12.873` líneas Python) y **`0 CVEs` en `pip-audit`**.
+- **Optimización Live PostGIS + Valhalla y Despliegue Real (`peseta-server`):**
+  - Tiles de España (`spain-latest.osm.pbf`) servidos en Valhalla `:ro` (`~628 MiB` RAM) junto a PostgreSQL+PostGIS (`11.412` EESS MITECO) y trabajadores ESIOS/CNMC LKG.
+  - Pool `asyncpg` con `plan_cache_mode=force_custom_plan`, CTE PostGIS en 2 etapas (`ST_Simplify(..., 0.0002)` + `Index Scan using idx_fuel_stations_geog` en `60,85 ms`), Pasada 2 concurrente (`asyncio.gather`), cliente HTTP compartido, caché TTL, `ETag`/`304 Not Modified` y `GZipMiddleware` (`scripts/bench_server.py`).
+- **Documentación de porfolio y lanzamiento:** `README.md`, `docs/RELEASE_NOTES_v0.2.0.md`, `docs/ARCHITECTURE_DEEP_DIVE.md`, `docs/BENCHMARKS.md`, `docs/SECURITY_AUDIT.md`, `infra/README.md`, `infra/.env.example`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE` (MIT) y `ROADMAP.md`.
 
 ### Corregido
+- Regresión real de PostgreSQL (`plan_cache_mode=auto` pasando a *generic plan* en ejecución `#6` con `3.043,7 ms` → `60,85 ms` con `force_custom_plan`) y paralelización de desvíos Valhalla (`POST /v1/fuel/optimize-route` `p50` de `3.755,7 ms → 524,42 ms`).
+- Quirks reales de geocodificación en `photon.komoot.io`: `User-Agent` explícito (HTTP `403`), retirada de `lang=es` (HTTP `400`) y `bbox` español + *ranking* de ciudades evitando homónimos latinoamericanos (`"Valencia"`).
+- Seguridad y TUI: validación estricta `.cnmc.gob.es` en `qr.py`, `PESETA_BIND_HOST=127.0.0.1` por defecto (Bandit `B104`), normalización adversarial de PII frente a caracteres invisibles/OCR evitando falsos positivos con *timestamps* ISO UTC, límites `50 MiB`/`200 págs` en PDF y estado vacío en `PesetaApp(demo=False)`.
 - Arranque de Valhalla con montaje `/custom_files:ro` generando `/tmp/valhalla.json` efímero para `valhalla_service` y evitando escrituras sobre el volumen de solo lectura.
 - *Failover* automático entre *mirrors* oficiales del MITECO (`energia.serviciosmin.gob.es` → `sedeaplicaciones.minetur.gob.es`) ante HTTP `503` y validación real en vivo contra `apidatos.ree.es` + MCP `stdio`.
 - Auditoría de dependencias base de `peseta` en `.github/workflows/ci.yml` usando `uv export` + filtro no-extra para evitar falsos positivos con `(extra: ai)`.
