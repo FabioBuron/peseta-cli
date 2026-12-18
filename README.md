@@ -1,7 +1,9 @@
 # `peseta` — Auditor y Optimizador Local-First de Gastos Fijos, Suministros y Rutas en España
 
 [![CI](.github/workflows/ci.yml)](.github/workflows/ci.yml)
+[![Security Audit](.github/workflows/security.yml)](.github/workflows/security.yml)
 [![Evals](.github/workflows/evals.yml)](.github/workflows/evals.yml)
+[![Release](.github/workflows/release.yml)](.github/workflows/release.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -146,17 +148,23 @@ La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Datas
 Ejecución de tests (CI determinista a `0 €` vs Evals bajo demanda):
 
 ```bash
-# Suite determinista diaria + Hypothesis + cobertura (0 EUR, sin red)
-uv run pytest -m "not evals and not integration" -v
+# Suite determinista diaria + Hypothesis + TUI Pilot + esquemas + cobertura (0 EUR, sin red)
+uv run pytest -m "not evals and not integration" --cov=peseta_core --cov=peseta_cli --cov=peseta_server -v
+
+# Suite E2E contra Docker Compose live (PostGIS + Valhalla + FastAPI)
+uv run pytest -m integration -v
 
 # Suite de Evals reales sobre Golden Dataset (requiere [ai] + grupo evals + clave LLM)
-PESETA_EVAL_PROVIDER=openai uv run pytest -m evals -v
+uv run --extra ai --group evals --with https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl pytest -m evals -v
 ```
 
-- **Documentación y métricas técnicas:**
+- **Documentación y métricas técnicas verificadas (`v0.2.0`):**
+  - [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md): resumen ejecutivo del lanzamiento `v0.2.0` e instalación aislada con `uvx`.
   - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid (arquitectura híbrida, doble pasada PostGIS+Valhalla y pipeline PII *fail-closed* de 2 capas).
-  - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py`): arranque CLI desde `~184 ms` (`7,8×` más rápido) y *throughput* de motores deterministas (`3.354 ops/s` 2.0TD, `62.367 ops/s` Gas TUR, `5.655 ops/s` PII, `8.045 ops/s` Grounding).
-  - **Calidad y cobertura verificada:** `125` tests deterministas + Hypothesis (`100` ejemplos por invariante), **`95%` cobertura en `peseta-core`** y **`89%` global**, `mypy --strict` (`0` errores) y `ruff` en verde.
+  - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py` y `scripts/bench_server.py`): arranque CLI en `~170 ms`, throughput determinista (`3.477 ops/s` 2.0TD, `68.416 ops/s` Gas TUR, `4.462 ops/s` PII, `7.475 ops/s` Grounding) y carga live en `peseta-server` + Valhalla (`521,97 RPS` `/v1/health`, `524,42 ms` p50 `Palencia → Madrid`, `628 MiB` RAM Valhalla).
+  - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, **`0 High / 0 Medium` en `bandit -ll`** y **`0 CVEs` en `pip-audit`**.
+  - [docs/schemas/](docs/schemas/): 6 contratos JSON Schema versionados sin *drift* (`electricity`, `gas`, `fuel`, `insurance`, `report`, `mcp`).
+  - **Calidad y cobertura verificada:** **`170` tests unitarios/propiedades/TUI Pilot** + **`9` tests E2E de integración**, **`96,65%` cobertura en `peseta-core`** (`93,44%` global), `mypy --strict` (`0` errores) y `ruff` en verde.
 
 ---
 
@@ -165,17 +173,21 @@ PESETA_EVAL_PROVIDER=openai uv run pytest -m evals -v
 ```text
 peseta-cli/
 ├── packages/
-│   ├── core/          # peseta-core: motores deterministas, fiscalidad, PII base, reporting
+│   ├── core/          # peseta-core: motores deterministas, fiscalidad, PII base, reporting (py.typed)
 │   ├── cli/           # peseta: CLI Typer, TUI Textual, SQLite local, MCP stdio y extra [ai]
 │   └── server/        # peseta-server: FastAPI, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
 ├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
 ├── docs/
+│   ├── schemas/           # 6 JSON Schemas oficiales generados desde scripts/export_schemas.py
 │   ├── screenshots/       # 5 capturas SVG TUI generadas vía scripts/generate_screenshots.py
 │   ├── ARCHITECTURE_DEEP_DIVE.md
-│   └── BENCHMARKS.md
+│   ├── BENCHMARKS.md
+│   ├── RELEASE_NOTES_v0.2.0.md
+│   └── SECURITY_AUDIT.md
 ├── evals/                 # Generador reproducible, Golden Dataset (6 PDFs) y runner de 4 puertas
-├── tests/                 # 125 tests unitarios/propiedades/hardening (0 EUR) + suite evals
+├── tests/                 # 170 unitarios/propiedades/Pilot + 9 integración live + 6 evals
+├── CONTRIBUTING.md        # Guía de contribución, gates locales y política de privacidad
 ├── ARCHITECTURE.md        # Diseño técnico inicial y decisiones de arquitectura
-├── ROADMAP.md         # Plan por vertical slices y criterios Definition of Done
-└── SECURITY.md        # Modelo de amenazas y política fail-closed de PII
+├── ROADMAP.md             # Plan por vertical slices y criterios Definition of Done
+└── SECURITY.md            # Modelo de amenazas y política fail-closed de PII
 ```
