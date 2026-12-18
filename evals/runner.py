@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Mapping
@@ -13,6 +12,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from evals.schema import GoldenCaseSpec, GoldenDocumentType
+from peseta_cli.ai.extractors import (
+    build_invoice_extraction_prompts,
+    build_policy_extraction_prompts,
+    normalize_extracted_policy_keys,
+)
 from peseta_cli.ai.observability import EvalTracer, EvalTraceRecord, build_eval_tracer
 from peseta_cli.ai.pdf import extract_pdf_pages
 from peseta_cli.ai.privacy import LocalNerRedactor, redact_pages_two_layer
@@ -131,45 +135,14 @@ def _estimate_cost_usd(
     return round(cost, 6)
 
 
-def _format_pages_prompt(pages: Mapping[int, str], header: str) -> str:
-    blocks = [header]
-    for page_num in sorted(pages):
-        blocks.append(f"--- PÁGINA {page_num} ---\n{pages[page_num]}")
-    return "\n\n".join(blocks)
-
-
 def _build_prompts(case: GoldenCaseSpec, redacted_pages: Mapping[int, str]) -> tuple[str, str]:
     if case.document_type == "INSURANCE_POLICY":
         assert case.line_of_business is not None
-        schema_json = json.dumps(InsurancePolicyExtracted.model_json_schema(), ensure_ascii=False)
-        system_prompt = (
-            "Eres un auditor experto de pólizas de seguros en España. "
-            "Debes extraer Condiciones Particulares y Condiciones Generales para el ramo "
-            f"{case.line_of_business}. "
-            "REGLA ESTRICTA DE GROUNDING: todo importe, fecha, capital, franquicia, cobertura y "
-            "exclusión debe incluir 'source_quote' COPIADO LITERALMENTE de la página "
-            "'page_number' indicada. No inventes datos ni reconstruyas cifras omitidas. "
-            f"Respeta exactamente este JSON Schema:\n{schema_json}"
-        )
-        user_prompt = _format_pages_prompt(
+        return build_policy_extraction_prompts(
             redacted_pages,
-            "Extrae los datos estructurados de la siguiente póliza "
-            f"(ramo={case.line_of_business}):",
+            line_of_business=case.line_of_business,
         )
-        return system_prompt, user_prompt
-
-    schema_json = json.dumps(InvoicePdfExtracted.model_json_schema(), ensure_ascii=False)
-    system_prompt = (
-        "Eres un auditor de facturas eléctricas 2.0TD en España. "
-        "Extrae fechas de facturación, potencias P1/P2 (kW), consumos P1/P2/P3 (kWh), importe "
-        "total y alquiler de contador si consta. Cada campo exige 'source_quote' literal y "
-        f"'page_number'. JSON Schema obligatorio:\n{schema_json}"
-    )
-    user_prompt = _format_pages_prompt(
-        redacted_pages,
-        "Extrae la estructura 2.0TD de la siguiente factura eléctrica PDF:",
-    )
-    return system_prompt, user_prompt
+    return build_invoice_extraction_prompts(redacted_pages)
 
 
 def _find_pii_leaks(text: str, injected_pii: Mapping[str, list[str]], stage: str) -> list[str]:
@@ -417,10 +390,13 @@ def evaluate_golden_case(
     t0 = time.perf_counter()
     if case.document_type == "INSURANCE_POLICY":
         assert case.expected_policy is not None
-        extracted: InsurancePolicyExtracted | InvoicePdfExtracted = llm_client.extract_structured(
+        raw_policy = llm_client.extract_structured(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             response_model=InsurancePolicyExtracted,
+        )
+        extracted: InsurancePolicyExtracted | InvoicePdfExtracted = normalize_extracted_policy_keys(
+            raw_policy
         )
     else:
         assert case.expected_invoice is not None

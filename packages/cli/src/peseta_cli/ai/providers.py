@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urlparse
 
@@ -22,6 +23,8 @@ class LlmCallUsage(BaseModel):
 
 
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_EU_DECIMAL_RE = re.compile(r"^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,6}$")
 _DEFAULT_MODELS: dict[LlmProviderName, str] = {
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-haiku-latest",
@@ -54,9 +57,56 @@ class StructuredLlmClient(Protocol):
         ...
 
 
+def _normalize_eu_decimal_strings(node: Any) -> Any:
+    """Normaliza decimales con coma española en campos 'value' sin tocar 'source_quote'."""
+    if isinstance(node, list):
+        return [_normalize_eu_decimal_strings(item) for item in node]
+    if isinstance(node, dict):
+        updated: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "value" and isinstance(v, str):
+                stripped = v.strip()
+                if _EU_DECIMAL_RE.fullmatch(stripped) is not None:
+                    updated[k] = stripped.replace(".", "").replace(",", ".")
+                    continue
+            updated[k] = _normalize_eu_decimal_strings(v)
+        return updated
+    return node
+
+
+def _unwrap_overgrounded_strings(data: Any, exc: ValidationError) -> None:
+    """Desempaqueta objetos {'value': str} únicamente donde el esquema espera str plano."""
+
+    def _can_index(container: Any, key: Any) -> bool:
+        return (isinstance(container, dict) and key in container) or (
+            isinstance(container, list) and isinstance(key, int) and 0 <= key < len(container)
+        )
+
+    for err in exc.errors():
+        if err.get("type") != "string_type":
+            continue
+        loc = err.get("loc", ())
+        if not loc:
+            continue
+        cursor = data
+        for part in loc[:-1]:
+            if _can_index(cursor, part):
+                cursor = cursor[part]
+            else:
+                cursor = None
+                break
+        if cursor is None:
+            continue
+        leaf = loc[-1]
+        if _can_index(cursor, leaf):
+            val = cursor[leaf]
+            if isinstance(val, dict) and isinstance(val.get("value"), str):
+                cursor[leaf] = val["value"]
+
+
 def _strip_json_fences(raw_text: str) -> str:
-    """Elimina envoltorios Markdown opcionales alrededor de una respuesta JSON."""
-    cleaned = raw_text.strip()
+    """Elimina bloques <think> opcionales y envoltorios Markdown alrededor del JSON."""
+    cleaned = _THINK_BLOCK_RE.sub("", raw_text).strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if lines and lines[0].startswith("```"):
@@ -65,6 +115,37 @@ def _strip_json_fences(raw_text: str) -> str:
             lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
     return cleaned
+
+
+def _resolve_openai_base_url(explicit_base_url: str | None = None) -> str:
+    """Resuelve la URL base para OpenAI o gateways OpenAI-compatibles."""
+    raw = (
+        explicit_base_url
+        if explicit_base_url is not None
+        else (os.environ.get("OPENAI_BASE_URL") or os.environ.get("PESETA_AI_BASE_URL") or "")
+    )
+    return raw.strip().rstrip("/")
+
+
+def _resolve_openai_chat_url(base_url: str) -> str:
+    """Construye el endpoint /chat/completions sin duplicar el sufijo."""
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        return "https://api.openai.com/v1/chat/completions"
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    return f"{cleaned}/chat/completions"
+
+
+def _resolve_timeout_seconds() -> float:
+    raw = os.environ.get("PESETA_AI_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return 60.0
+    try:
+        val = float(raw)
+    except ValueError:
+        return 60.0
+    return val if val > 0 else 60.0
 
 
 def normalize_provider_name(raw: str) -> LlmProviderName:
@@ -109,8 +190,11 @@ class HttpStructuredLlmClient:
             ).rstrip("/")
             self._base_url = resolved_url
             self._is_local = _is_local_ollama_url(resolved_url)
+        elif provider == "openai":
+            self._base_url = _resolve_openai_base_url(base_url)
+            self._is_local = False
         else:
-            self._base_url = (base_url or "").rstrip("/")
+            self._base_url = (base_url or "").strip().rstrip("/")
             self._is_local = False
 
     @property
@@ -184,7 +268,7 @@ class HttpStructuredLlmClient:
         if self._provider == "openai":
             if not self._api_key:
                 raise LlmProviderError("Falta OPENAI_API_KEY para usar el proveedor 'openai'.")
-            url = self._base_url or "https://api.openai.com/v1/chat/completions"
+            url = _resolve_openai_chat_url(self._base_url)
             data = self._post_json(
                 url,
                 headers={"Authorization": f"Bearer {self._api_key}"},
@@ -199,7 +283,10 @@ class HttpStructuredLlmClient:
                 },
             )
             self._record_usage(data)
-            return str(data["choices"][0]["message"]["content"])
+            content = data["choices"][0]["message"].get("content")
+            if content is None or not str(content).strip():
+                raise LlmProviderError("OpenAI devolvió contenido vacío.")
+            return str(content)
 
         if self._provider == "anthropic":
             if not self._api_key:
@@ -291,6 +378,17 @@ class HttpStructuredLlmClient:
         try:
             return response_model.model_validate_json(cleaned)
         except ValidationError as exc:
+            try:
+                parsed_json = json.loads(cleaned)
+                normalized_json = _normalize_eu_decimal_strings(parsed_json)
+                _unwrap_overgrounded_strings(normalized_json, exc)
+                try:
+                    return response_model.model_validate(normalized_json)
+                except ValidationError as exc2:
+                    _unwrap_overgrounded_strings(normalized_json, exc2)
+                    return response_model.model_validate(normalized_json)
+            except (json.JSONDecodeError, ValidationError):
+                pass
             raise LlmProviderError(
                 f"La respuesta de {self._provider} no cumple el esquema "
                 f"{response_model.__name__}: {exc}"
@@ -300,8 +398,10 @@ class HttpStructuredLlmClient:
 def resolve_llm_client(
     provider: str | None = None,
     model: str | None = None,
+    base_url: str | None = None,
 ) -> HttpStructuredLlmClient:
     """Resuelve automáticamente el proveedor LLM BYOK u Ollama según argumentos y entorno."""
+    timeout = _resolve_timeout_seconds()
     if provider is not None:
         normalized = normalize_provider_name(provider)
         key_map: dict[LlmProviderName, str | None] = {
@@ -314,6 +414,8 @@ def resolve_llm_client(
             provider=normalized,
             model=model,
             api_key=key_map[normalized],
+            base_url=base_url,
+            timeout_seconds=timeout,
         )
 
     for cand, env_var in (
@@ -327,10 +429,17 @@ def resolve_llm_client(
                 provider=cand,  # type: ignore[arg-type]
                 model=model,
                 api_key=api_key,
+                base_url=base_url,
+                timeout_seconds=timeout,
             )
 
     if os.environ.get("OLLAMA_HOST"):
-        return HttpStructuredLlmClient(provider="ollama", model=model)
+        return HttpStructuredLlmClient(
+            provider="ollama",
+            model=model,
+            base_url=base_url,
+            timeout_seconds=timeout,
+        )
 
     raise LlmProviderError(
         "No hay proveedor LLM configurado para extraer PDFs reales. "

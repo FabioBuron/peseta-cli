@@ -2,6 +2,7 @@
 
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any, Literal, Protocol
 
@@ -18,8 +19,67 @@ _EXISTING_PLACEHOLDER_RE = re.compile(
 _SPANISH_SPACY_CANDIDATES = ("es_core_news_md", "es_core_news_lg", "es_core_news_sm")
 _STREET_HINT_RE = re.compile(
     r"(?<!\w)(?:C/|Calle|Avda\.?|Avenida|Paseo|Pº|Plaza|Pza\.?|Urb\.?|Urbanizaci[oó]n|"
-    r"Camino|Ronda|Traves[ií]a|Carretera)\s+[A-ZÁÉÍÓÚÑ0-9][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,ºª/-]{3,70}",
+    r"Camino|Ronda|Traves[ií]a|Carretera)[ \t]+[A-ZÁÉÍÓÚÑ0-9]"
+    r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 \t.,ºª/-]{3,70}",
 )
+_DOMAIN_NON_PII_TERMS = frozenset(
+    {
+        "auto",
+        "capital",
+        "carretera",
+        "cobertura",
+        "consumo",
+        "contenido",
+        "continente",
+        "copago",
+        "cuadro",
+        "danos",
+        "direccion",
+        "domicilio",
+        "energia",
+        "espana",
+        "factura",
+        "fecha",
+        "franquicia",
+        "garantia",
+        "general",
+        "hogar",
+        "hospitalizacion",
+        "importe",
+        "lunas",
+        "matricula",
+        "medico",
+        "numero",
+        "p1",
+        "p2",
+        "p3",
+        "peaje",
+        "poliza",
+        "potencia",
+        "prima",
+        "producto",
+        "pvpc",
+        "rotura",
+        "salud",
+        "solicitante",
+        "sublimite",
+        "subtramo",
+        "tarifa",
+        "telefono",
+        "titular",
+        "tomador",
+        "total",
+        "tur",
+    }
+)
+
+
+def _is_non_pii_domain_span(snippet: str) -> bool:
+    """Filtra falsos positivos de spaCy cuando todo el fragmento son términos del dominio."""
+    decomposed = unicodedata.normalize("NFKD", snippet.strip().lower())
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", ascii_text) if tok]
+    return bool(tokens) and all(tok in _DOMAIN_NON_PII_TERMS for tok in tokens)
 
 
 class NerEntitySpan(BaseModel):
@@ -122,6 +182,9 @@ class PresidioSpacyNerRedactor:
         )
         spans: list[NerEntitySpan] = []
         for item in results:
+            snippet = text[int(item.start) : int(item.end)]
+            if _is_non_pii_domain_span(snippet):
+                continue
             entity_type: NerEntityType = "PERSONA" if item.entity_type == "PERSON" else "DIRECCION"
             spans.append(
                 NerEntitySpan(
