@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Draft GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace (locked)
+        run: uv sync --all-packages --locked
+
+      - name: Verify lint, types and unit tests
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy packages/core/src packages/cli/src packages/server/src
+          uv run pytest -m "not evals and not integration"
+
+      - name: Build sdist and wheels + SHA256SUMS
+        run: |
+          rm -rf dist
+          uv build --package peseta-core
+          uv build --package peseta
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Smoke test built wheel in isolated uvx
+        run: |
+          peseta_whl=(dist/peseta-*.whl)
+          core_whl=(dist/peseta_core-*.whl)
+          uvx --no-cache --from "${peseta_whl[0]}" --with "${core_whl[0]}" peseta --version
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes_file="docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md"
+          if [ -f "$notes_file" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --title "peseta $GITHUB_REF_NAME" --notes-file "$notes_file"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --title "peseta $GITHUB_REF_NAME" --generate-notes
+          fi
