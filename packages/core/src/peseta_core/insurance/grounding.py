@@ -12,11 +12,23 @@ from peseta_core.insurance.models import (
 
 _HYPHEN_BREAK_RE = re.compile(r"-\s*(?:\r\n|\r|\n)\s*")
 _WHITESPACE_RE = re.compile(r"\s+")
+_LIGATURE_CHARS = "\ufb00\ufb01\ufb02\ufb03\ufb04\u00ad\xa0"
+_LIGATURE_TRANS = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\u00ad": "",
+        "\xa0": " ",
+    }
+)
 
 
 def normalize_grounding_text(text: str) -> str:
-    """Normaliza guiones de salto de línea y colapsa espacios múltiples sin lógica difusa."""
-    joined = text.replace("\xa0", " ") if "\xa0" in text else text
+    """Normaliza ligaduras PDF, guiones de salto y espacios múltiples sin lógica difusa."""
+    joined = text.translate(_LIGATURE_TRANS) if any(ch in text for ch in _LIGATURE_CHARS) else text
     if "-" in joined:
         joined = _HYPHEN_BREAK_RE.sub("", joined)
     return _WHITESPACE_RE.sub(" ", joined).strip()

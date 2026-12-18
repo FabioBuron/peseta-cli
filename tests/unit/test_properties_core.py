@@ -1,5 +1,6 @@
 """Tests basados en propiedades (Hypothesis) de invariantes del núcleo determinista."""
 
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -9,8 +10,10 @@ from hypothesis import strategies as st
 
 from peseta_core.electricity import ElectricityTariff, simulate_bill
 from peseta_core.fiscal.rules import Territory
+from peseta_core.fuel import GeoPoint, StationCandidate, optimize_fuel_stops
 from peseta_core.gas import GasTariff, infer_gas_toll, simulate_gas_bill
 from peseta_core.insurance import calculate_legal_deadlines, verify_grounding
+from peseta_core.models import McpToolResponse
 from peseta_core.privacy import (
     DNI_LETTERS,
     PiiLeakError,
@@ -20,6 +23,10 @@ from peseta_core.privacy import (
 )
 
 pytestmark = pytest.mark.unit
+
+settings.register_profile("ci", max_examples=100, deadline=None, derandomize=True)
+settings.register_profile("nightly", max_examples=250, deadline=None, derandomize=True)
+settings.load_profile(os.getenv("HYPOTHESIS_PROFILE", "ci"))
 
 _TERRITORIES: tuple[Territory, ...] = ("PENINSULA_BALEARES", "CANARIAS", "CEUTA", "MELILLA")
 
@@ -58,7 +65,6 @@ def valid_spanish_cups(draw: st.DrawFn) -> str:
     return f"ES{digits16}{ctrl}"
 
 
-@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
     p1_kw=st.decimals(min_value="1.0", max_value="15.0", places=2),
     p2_kw=st.decimals(min_value="1.0", max_value="15.0", places=2),
@@ -156,7 +162,6 @@ def test_prop_electricity_20td_non_negative_quantized_and_monotone(
     assert sim_zero.total_eur >= Decimal("0.00")
 
 
-@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
     kwh=st.decimals(min_value="0.00", max_value="20000.00", places=2),
     start_d=st.dates(min_value=date(2023, 1, 1), max_value=date(2026, 10, 1)),
@@ -234,7 +239,6 @@ def test_gas_toll_frontiers_exhaustive() -> None:
     assert toll_over == "RL3" and warn_over is not None
 
 
-@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
     expiry_date=st.dates(min_value=date(2000, 1, 1), max_value=date(2040, 12, 31)),
     reference_date=st.dates(min_value=date(1999, 1, 1), max_value=date(2041, 12, 31)),
@@ -257,7 +261,6 @@ def test_prop_art22_legal_deadlines_strict_order(
         assert deadlines.status == "SAFE"
 
 
-@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
     dni=valid_spanish_dni_nie(),
     iban=valid_spanish_iban(),
@@ -302,7 +305,6 @@ def test_prop_pii_redaction_idempotent_and_fail_closed(
     assert cups not in err_msg
 
 
-@settings(max_examples=100, deadline=None, derandomize=True)
 @given(
     word_a=st.text(alphabet="abcdefghijklmnopqrstuvwxyzáéíóú", min_size=3, max_size=12),
     word_b=st.text(alphabet="abcdefghijklmnopqrstuvwxyzáéíóú", min_size=3, max_size=12),
@@ -330,3 +332,208 @@ def test_prop_grounding_whitespace_hyphen_invariance_and_strict_rejection(
 
     bad_page = verify_grounding({page_num: page_text}, [("test.field", quote, page_num + 1)])
     assert not bad_page.all_verified and bad_page.failed_count == 1
+
+
+@given(
+    territory=st.sampled_from(_TERRITORIES),
+    power_kw=st.decimals(min_value="3.45", max_value="14.50", places=2),
+    start_d=st.sampled_from(
+        [
+            date(2024, 2, 26),
+            date(2024, 6, 27),
+            date(2024, 12, 28),
+            date(2025, 1, 15),
+        ]
+    ),
+    bono_discount=st.sampled_from(
+        [Decimal("0.00"), Decimal("0.25"), Decimal("0.40"), Decimal("0.65")]
+    ),
+    kwh=st.decimals(min_value="50.00", max_value="400.00", places=2),
+)
+def test_prop_fiscal_regimes_bono_social_and_rate_transitions(
+    territory: Territory,
+    power_kw: Decimal,
+    start_d: date,
+    bono_discount: Decimal,
+    kwh: Decimal,
+) -> None:
+    """Península, Canarias (IGIC 0% <=10kW vs >10kW), Ceuta/Melilla, Bono Social y saltos IVA."""
+    tariff = ElectricityTariff(
+        offer_id="prop-fiscal",
+        marketer="PropFiscal",
+        tariff_name="2.0TD Fiscal",
+        mode="three_periods",
+        power_p1_eur_kw_year=Decimal("26.50"),
+        power_p2_eur_kw_year=Decimal("1.20"),
+        energy_p1_eur_kwh=Decimal("0.180"),
+        energy_p2_eur_kwh=Decimal("0.120"),
+        energy_p3_eur_kwh=Decimal("0.080"),
+    )
+    end_d = start_d + timedelta(days=10)
+    no_bono = simulate_bill(
+        tariff=tariff,
+        start_date=start_d,
+        end_date=end_d,
+        contracted_power_p1_kw=power_kw,
+        contracted_power_p2_kw=power_kw,
+        territory=territory,
+        consumption_p1_kwh=kwh,
+        consumption_p2_kwh=kwh,
+        consumption_p3_kwh=kwh,
+        bono_social_active=False,
+        bono_social_discount_rate=Decimal("0.00"),
+    )
+    with_bono = simulate_bill(
+        tariff=tariff,
+        start_date=start_d,
+        end_date=end_d,
+        contracted_power_p1_kw=power_kw,
+        contracted_power_p2_kw=power_kw,
+        territory=territory,
+        consumption_p1_kwh=kwh,
+        consumption_p2_kwh=kwh,
+        consumption_p3_kwh=kwh,
+        bono_social_active=bono_discount > Decimal("0.00"),
+        bono_social_discount_rate=bono_discount,
+    )
+    assert with_bono.total_eur <= no_bono.total_eur
+    assert no_bono.vat_eur >= Decimal("0.00")
+    assert _is_cent_quantized(with_bono.total_eur)
+    if territory == "CANARIAS" and power_kw <= Decimal("10.00"):
+        assert no_bono.vat_eur < no_bono.energy_eur
+
+
+@given(
+    liters=st.decimals(min_value="10.00", max_value="70.00", places=1),
+    consumption=st.decimals(min_value="4.0", max_value="12.0", places=1),
+    price_low=st.decimals(min_value="1.100", max_value="1.650", places=3),
+    extra_km_small=st.decimals(min_value="0.00", max_value="3.00", places=2),
+    extra_km_delta=st.decimals(min_value="0.50", max_value="12.00", places=2),
+)
+def test_prop_fuel_detour_monotonicity_and_zero_detour_dominance(
+    liters: Decimal,
+    consumption: Decimal,
+    price_low: Decimal,
+    extra_km_small: Decimal,
+    extra_km_delta: Decimal,
+) -> None:
+    """Mayor desvío/consumo/litros no reduce coste; 0 km más barata domina siempre."""
+    origin = GeoPoint(lat=42.0, lon=-4.5, label="Origen")
+    dest = GeoPoint(lat=40.4, lon=-3.7, label="Destino")
+    price_high = price_low + Decimal("0.050")
+    extra_km_large = extra_km_small + extra_km_delta
+
+    cand_zero_cheap = StationCandidate(
+        station_id="ZERO-CHEAP",
+        rotulo="BARATA EN RUTA",
+        municipality="Valladolid",
+        province="VALLADOLID",
+        lat=41.5,
+        lon=-4.3,
+        price_eur_l=price_low,
+        route_progress=Decimal("0.30"),
+        distance_from_origin_km=Decimal("50.0"),
+        extra_km=Decimal("0.00"),
+        extra_min=Decimal("0.0"),
+    )
+    cand_near = cand_zero_cheap.model_copy(
+        update={
+            "station_id": "NEAR",
+            "extra_km": extra_km_small,
+            "extra_min": Decimal("1.0"),
+        }
+    )
+    cand_far = cand_zero_cheap.model_copy(
+        update={
+            "station_id": "FAR",
+            "extra_km": extra_km_large,
+            "extra_min": Decimal("8.0"),
+        }
+    )
+    cand_expensive_detour = cand_zero_cheap.model_copy(
+        update={
+            "station_id": "EXP-DETOUR",
+            "price_eur_l": price_high,
+            "extra_km": extra_km_large,
+            "extra_min": Decimal("5.0"),
+        }
+    )
+
+    res = optimize_fuel_stops(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("240.0"),
+        base_duration_min=Decimal("150.0"),
+        liters_to_refuel=liters,
+        consumption_l_per_100km=consumption,
+        candidates=[cand_far, cand_expensive_detour, cand_zero_cheap, cand_near],
+    )
+    assert res.best_stop is not None
+    assert res.best_stop.station_id == "ZERO-CHEAP"
+    by_id = {s.station_id: s for s in res.stops}
+    assert by_id["FAR"].detour_fuel_cost_eur >= by_id["NEAR"].detour_fuel_cost_eur
+    assert by_id["FAR"].net_cost_eur >= by_id["NEAR"].net_cost_eur
+    assert by_id["ZERO-CHEAP"].net_cost_eur < by_id["EXP-DETOUR"].net_cost_eur
+
+    res_more_cons = optimize_fuel_stops(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("240.0"),
+        base_duration_min=Decimal("150.0"),
+        liters_to_refuel=liters,
+        consumption_l_per_100km=consumption + Decimal("2.0"),
+        candidates=[cand_far],
+    )
+    assert res_more_cons.best_stop is not None
+    assert res_more_cons.best_stop.net_cost_eur >= by_id["FAR"].net_cost_eur
+
+
+@given(
+    euros=st.integers(min_value=1, max_value=9),
+    hundreds=st.integers(min_value=100, max_value=999),
+    cents=st.integers(min_value=10, max_value=98),
+    page_num=st.integers(min_value=1, max_value=12),
+)
+def test_prop_grounding_ligatures_european_amounts_and_strict_fuzz(
+    euros: int,
+    hundreds: int,
+    cents: int,
+    page_num: int,
+) -> None:
+    """Fuzzing de grounding con ligaduras PDF, \\u00ad, formato europeo y falsificaciones +0,01."""
+    amount_str = f"{euros}.{hundreds},{cents:02d} €"
+    tampered_str = f"{euros}.{hundreds},{cents + 1:02d} €"
+    page_text = (
+        f"Cláusula art. 22 Ley 50/1980:\n"
+        f"Co\ufb01abilidad de\u00adfinida con franqui\ufb02cia y prima anual de  {amount_str}\n"
+        "con pre-\n  aviso mínimo de un mes."
+    )
+    quote = f"Cofiabilidad definida con franquiflcia y prima anual de {amount_str} con preaviso"
+    res = verify_grounding({page_num: page_text}, [("clause", quote, page_num)])
+    assert res.all_verified and res.verified_count == 1
+
+    bad_amt = verify_grounding(
+        {page_num: page_text},
+        [("clause", quote.replace(amount_str, tampered_str), page_num)],
+    )
+    assert not bad_amt.all_verified
+    bad_page = verify_grounding({page_num: page_text}, [("clause", quote, page_num + 1)])
+    assert not bad_page.all_verified
+
+
+@given(
+    dni=valid_spanish_dni_nie(),
+    iban=valid_spanish_iban(),
+    cups=valid_spanish_cups(),
+)
+def test_prop_mcp_contract_fail_closed_for_random_pii(dni: str, iban: str, cups: str) -> None:
+    """Contratos MCP bloquean cualquier DNI/IBAN/CUPS aleatorio antes de serializar JSON."""
+    for leak in (dni, iban, cups):
+        env = McpToolResponse[dict[str, str]](
+            data={"raw": leak},
+            source="hypothesis-mcp",
+        )
+        with pytest.raises(PiiLeakError):
+            env.to_safe_json()

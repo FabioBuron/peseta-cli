@@ -116,7 +116,8 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         "DNI_NIE",
         re.compile(
             r"(?:(?<![A-Z0-9])|(?<=DNI)|(?<=NIF)|(?<=NIE))"
-            r"[0-9XYZ](?:[\s.-]?\d){7}[\s.-]?[A-Z](?![A-Z0-9])",
+            r"(?:[0-9XYZ](?:[\s-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}|[XYZ][\s.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
+            r"[\s.-]?[A-Z](?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_dni_nie,
@@ -125,7 +126,8 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         "CIF",
         re.compile(
             r"(?:(?<![A-Z0-9])|(?<=CIF))"
-            r"[ABCDEFGHJNPQRSUVW](?:[\s.-]?\d){7}[\s.-]?[0-9A-J](?![A-Z0-9])",
+            r"[ABCDEFGHJNPQRSUVW](?:(?:[\s-]?\d){7}|[\s.-]?\d{2}\.\d{3}\.\d{2}[\s.-]?|\.\d{3}\.\d{4})"
+            r"[\s.-]?[0-9A-J](?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_cif,
