@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -232,6 +232,11 @@ def run_electricity_simulation(
     pdf_invoice_path: Path | None = None,
     datadis_hourly_path: Path | None = None,
     datadis_maximeter_path: Path | None = None,
+    kwh_p1: Decimal | None = None,
+    kwh_p2: Decimal | None = None,
+    kwh_p3: Decimal | None = None,
+    billing_days: int = 30,
+    current_bill_eur: Decimal | None = None,
     power_p1_kw: Decimal | None = None,
     power_p2_kw: Decimal | None = None,
     postal_code: str | None = None,
@@ -246,14 +251,28 @@ def run_electricity_simulation(
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
 ) -> ElectricitySimulationBundle:
-    """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR o CSV Datadis."""
+    """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR, CSV Datadis o consumo manual."""
     if demo:
         return _run_demo_simulation()
 
-    if qr_input is None and datadis_hourly_path is None and pdf_invoice_path is None:
+    has_manual_kwh = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    if (
+        qr_input is None
+        and datadis_hourly_path is None
+        and pdf_invoice_path is None
+        and not has_manual_kwh
+    ):
         raise ElectricityError(
-            "Debes indicar --demo, --qr, --pdf o --datadis-hourly para simular electricidad."
+            "Debes indicar --demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
+            "(--kwh-p1/--kwh-p2/--kwh-p3)."
         )
+    if billing_days < 1:
+        raise ElectricityError("El número de días del periodo (--dias) debe ser >= 1.")
+    for lbl, val in (("kwh_p1", kwh_p1), ("kwh_p2", kwh_p2), ("kwh_p3", kwh_p3)):
+        if val is not None and val < Decimal("0"):
+            raise ElectricityError(f"El consumo {lbl} no puede ser negativo.")
+    if current_bill_eur is not None and current_bill_eur < Decimal("0"):
+        raise ElectricityError("El importe actual de factura no puede ser negativo.")
 
     from peseta_cli.services.profile import load_profile_readonly
 
@@ -304,7 +323,15 @@ def run_electricity_simulation(
         else None
     )
 
-    input_mode: Literal["demo", "qr", "datadis", "qr+datadis", "pdf_ai", "pdf_ai+datadis"]
+    input_mode: Literal[
+        "demo",
+        "qr",
+        "datadis",
+        "qr+datadis",
+        "pdf_ai",
+        "pdf_ai+datadis",
+        "manual",
+    ]
     if qr_invoice is not None and hourly_ds is not None:
         input_mode = "qr+datadis"
     elif qr_invoice is not None:
@@ -313,8 +340,10 @@ def run_electricity_simulation(
         input_mode = "pdf_ai+datadis"
     elif pdf_invoice is not None:
         input_mode = "pdf_ai"
-    else:
+    elif hourly_ds is not None:
         input_mode = "datadis"
+    else:
+        input_mode = "manual"
 
     assumptions: list[str] = []
     warnings: list[str] = list(pdf_ai_warnings)
@@ -392,17 +421,29 @@ def run_electricity_simulation(
     invoice_p1_kwh = (
         qr_invoice.consumption_p1_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p1_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p1_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p1 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_p2_kwh = (
         qr_invoice.consumption_p2_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p2_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p2_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p2 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_p3_kwh = (
         qr_invoice.consumption_p3_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p3_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p3_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p3 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_meter_rental = (
         qr_invoice.meter_rental_eur
@@ -450,10 +491,16 @@ def run_electricity_simulation(
                 "El periodo del CSV horario Datadis difiere de la factura; se simula sobre "
                 "las fechas del CSV horario."
             )
-    else:
-        assert invoice_start is not None and invoice_end is not None
+    elif invoice_start is not None and invoice_end is not None:
         start_date = invoice_start
         end_date = invoice_end
+    else:
+        end_date = datetime.now(MADRID_TZ).date()
+        start_date = end_date - timedelta(days=billing_days - 1)
+        assumptions.append(
+            f"Simulación manual de {billing_days} días ({start_date.isoformat()} .. "
+            f"{end_date.isoformat()})."
+        )
 
     if maximeter_ds is not None:
         warnings.extend(maximeter_ds.warnings)
@@ -590,6 +637,7 @@ def run_electricity_simulation(
 
     baseline_sim: BillSimulationResult | None = None
     has_invoice_data = qr_invoice is not None or pdf_invoice is not None
+    has_aggregated_kwh = has_invoice_data or input_mode == "manual"
     invoice_label = "QR CNMC" if qr_invoice is not None else f"PDF AI ({pdf_ai_source})"
     if has_invoice_data and hourly_ds is None:
         assert invoice_billed_total is not None
@@ -610,6 +658,9 @@ def run_electricity_simulation(
             f"Importe base tomado de la factura {invoice_label} y consumo simulado "
             "con curva Datadis."
         )
+    elif current_bill_eur is not None:
+        baseline_total = round_eur(current_bill_eur)
+        assumptions.append("Importe base indicado manualmente mediante --importe-actual.")
     else:
         ref_tariff = tariffs_to_compare[0]
         baseline_sim = simulate_bill(
@@ -621,9 +672,12 @@ def run_electricity_simulation(
             territory=territory,
             hourly_consumption=hourly_ds.points if hourly_ds else None,
             hourly_prices=hourly_prices,
-            consumption_p1_kwh=invoice_p1_kwh if has_invoice_data else None,
-            consumption_p2_kwh=invoice_p2_kwh if has_invoice_data else None,
-            consumption_p3_kwh=invoice_p3_kwh if has_invoice_data else None,
+            consumption_p1_kwh=invoice_p1_kwh if has_aggregated_kwh else None,
+            consumption_p2_kwh=invoice_p2_kwh if has_aggregated_kwh else None,
+            consumption_p3_kwh=invoice_p3_kwh if has_aggregated_kwh else None,
+            bono_social_active=invoice_bs_active,
+            bono_social_discount_rate=invoice_bs_discount,
+            bono_social_severe=invoice_bs_severe,
         )
         baseline_total = round_eur(baseline_sim.total_eur)
         assumptions.append(
@@ -639,9 +693,9 @@ def run_electricity_simulation(
         contracted_power_p1_kw=p1_kw,
         contracted_power_p2_kw=p2_kw,
         territory=territory,
-        consumption_p1_kwh=(invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None),
-        consumption_p2_kwh=(invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None),
-        consumption_p3_kwh=(invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None),
+        consumption_p1_kwh=(invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None),
+        consumption_p2_kwh=(invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None),
+        consumption_p3_kwh=(invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None),
         hourly_consumption=hourly_ds.points if hourly_ds else None,
         hourly_prices=hourly_prices,
         maximeter_peaks=maximeter_ds.peaks if maximeter_ds else None,
@@ -662,13 +716,13 @@ def run_electricity_simulation(
                 contracted_power_p2_kw=p2_kw,
                 territory=territory,
                 consumption_p1_kwh=(
-                    invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 consumption_p2_kwh=(
-                    invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 consumption_p3_kwh=(
-                    invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 hourly_consumption=hourly_ds.points if hourly_ds else None,
                 hourly_prices=hourly_prices,

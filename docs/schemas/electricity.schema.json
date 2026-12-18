@@ -462,7 +462,8 @@
         "datadis",
         "qr+datadis",
         "pdf_ai",
-        "pdf_ai+datadis"
+        "pdf_ai+datadis",
+        "manual"
       ],
       "title": "Input Mode",
       "type": "string"

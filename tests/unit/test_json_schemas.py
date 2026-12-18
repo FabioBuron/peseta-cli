@@ -92,7 +92,21 @@ def test_cli_spanish_help_preserves_extra_tag_and_consistent_exit_codes(tmp_path
 
     help_root = runner.invoke(app, ["--help"])
     assert help_root.exit_code == 0
-    assert "report" in help_root.output
+    expected_cmds = (
+        "luz",
+        "gas",
+        "ruta",
+        "seguros",
+        "perfil",
+        "informe",
+        "mcp",
+        "describe",
+        "ayuda",
+    )
+    for cmd_name in expected_cmds:
+        assert cmd_name in help_root.output
+    for hidden_legacy in ("electricity", "fuel", "insurance", "report"):
+        assert f" {hidden_legacy} " not in help_root.output
 
     help_elec = runner.invoke(app, ["electricity", "simulate", "--help"])
     assert help_elec.exit_code == 0

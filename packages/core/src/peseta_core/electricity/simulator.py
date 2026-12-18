@@ -155,7 +155,15 @@ class ElectricitySimulationOutput(BaseModel):
     """Contrato completo validado para la salida JSON del comando CLI."""
 
     schema_version: str = "1.0"
-    input_mode: Literal["demo", "qr", "datadis", "qr+datadis", "pdf_ai", "pdf_ai+datadis"]
+    input_mode: Literal[
+        "demo",
+        "qr",
+        "datadis",
+        "qr+datadis",
+        "pdf_ai",
+        "pdf_ai+datadis",
+        "manual",
+    ]
     source: str
     degraded_mode: bool = False
     data_freshness: datetime | None = None
