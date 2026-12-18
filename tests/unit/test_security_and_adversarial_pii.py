@@ -268,6 +268,8 @@ def test_sqlite_and_api_sqli_and_zero_secret_leakage(tmp_path: Path) -> None:
             "simulate_gas_tur",
             "optimize_fuel_route",
             "audit_insurance_policies",
+            "optimize_telco_bundle",
+            "compare_insurance_renewals",
         ):
             res = await srv.call_tool(tool_name, {"demo": True})
             assert not res.is_error
@@ -277,3 +279,85 @@ def test_sqlite_and_api_sqli_and_zero_secret_leakage(tmp_path: Path) -> None:
             assert "gemini_api_key" not in payload.lower()
 
     asyncio.run(_check_mcp())
+
+
+def test_adversarial_v03_gas_qr_telco_and_cancellation_letter(tmp_path: Path) -> None:
+    """Audita enmascarado CUPS gas QR, host spoofing, telco sin PII y traversal en baja."""
+    from typer.testing import CliRunner
+
+    from peseta_cli.cli import app
+    from peseta_core.gas import GasQrParseError, parse_cnmc_gas_qr
+    from peseta_core.privacy import DNI_LETTERS, PiiLeakError
+
+    digits = "0021000000000202"
+    rem = int(digits) % 529
+    raw_cups = f"ES{digits}{DNI_LETTERS[rem // 23]}{DNI_LETTERS[rem % 23]}0F"
+    valid_qr = (
+        f"https://comparador.cnmc.gob.es/comparador/QRG?cups={raw_cups}"
+        "&cp=28013&p=RL2&iniF=01/11/2026&finF=31/12/2026&cf=1850&ca=8500&imp=140.81"
+    )
+    parsed = parse_cnmc_gas_qr(valid_qr)
+    assert raw_cups not in parsed.cups_masked
+    assert parsed.cups_masked.startswith("ES00")
+    assert_no_pii(parsed.cups_masked, context="gas qr masked")
+
+    runner_qr = CliRunner()
+    res_gas_qr = runner_qr.invoke(app, ["gas", valid_qr, "--offline", "--json"])
+    assert res_gas_qr.exit_code == 0, res_gas_qr.stderr
+    assert raw_cups not in res_gas_qr.stdout
+    assert_no_pii(res_gas_qr.stdout, context="gas qr cli stdout")
+
+    for bad_url in (
+        f"http://comparador.cnmc.gob.es/comparador/QRG?cups={raw_cups}&cf=100",
+        f"https://comparador.cnmc.gob.es.evil.com/comparador/QRG?cups={raw_cups}&cf=100",
+        "https://127.0.0.1/comparador/QRG?cf=100",
+    ):
+        with pytest.raises(GasQrParseError):
+            parse_cnmc_gas_qr(bad_url)
+
+    runner = CliRunner()
+    res_telco = runner.invoke(app, ["telco", "--demo", "--json"])
+    assert res_telco.exit_code == 0, res_telco.stderr
+    assert_no_pii(res_telco.stdout, context="adversarial telco")
+
+    # Inyección PII en motivo de carta de baja debe bloquearse (exit code 1)
+    dni_fake = f"12345678{DNI_LETTERS[12345678 % 23]}"
+    res_pii_baja = runner.invoke(
+        app,
+        [
+            "seguros",
+            "baja",
+            "--vencimiento",
+            "2027-06-30",
+            "--motivo",
+            f"Titular {dni_fake}",
+            "--json",
+        ],
+    )
+    assert res_pii_baja.exit_code == 1, res_pii_baja.stderr
+    assert dni_fake not in res_pii_baja.stdout
+    assert dni_fake not in res_pii_baja.stderr
+
+    # Symlink escape relativo bloqueado (exit code 2)
+    link_target = tmp_path / "outside.md"
+    link_target.write_text("old", encoding="utf-8")
+    link_path = Path("._tmp_escape_test.md")
+    try:
+        link_path.symlink_to(link_target)
+        res_sym = runner.invoke(
+            app,
+            [
+                "seguros",
+                "baja",
+                "--vencimiento",
+                "2027-06-30",
+                "--guardar",
+                str(link_path),
+                "--json",
+            ],
+        )
+        assert res_sym.exit_code == 2
+        assert link_target.read_text(encoding="utf-8") == "old"
+    finally:
+        link_path.unlink(missing_ok=True)
+    del PiiLeakError

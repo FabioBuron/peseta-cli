@@ -2551,21 +2551,21 @@ def seguros_baja_command(
             delivery_channel=cast("DeliveryChannel", canal),
             save_to=guardar,
         )
-    except (InsuranceError, ValueError) as exc:
-        _fail(
-            f"Error al generar carta de baja: {exc}",
-            code=2,
-            error_code="INVALID_CANCELLATION_REQUEST",
-            hint="Revisa --ramo, --guardar (.md/.txt sin '..') y evita datos personales reales.",
-            json_output=json_output,
-            cause=exc,
-        )
     except PiiLeakError as exc:
         _fail(
             f"Bloqueo de privacidad PII en carta de baja: {exc}",
             code=1,
             error_code="PII_LEAK_BLOCKED",
             hint="No incluyas DNI, correo ni número de póliza real; usa los corchetes.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except (InsuranceError, ValueError) as exc:
+        _fail(
+            f"Error al generar carta de baja: {exc}",
+            code=2,
+            error_code="INVALID_CANCELLATION_REQUEST",
+            hint="Revisa --ramo, --guardar (.md/.txt sin '..') y evita datos personales reales.",
             json_output=json_output,
             cause=exc,
         )

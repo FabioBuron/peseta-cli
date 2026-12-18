@@ -241,3 +241,125 @@ def test_property_renewal_delta_sign_matches_premium_order(
     expected = (Decimal(curr_cents) - Decimal(prev_cents)) / Decimal("100")
     assert res.premium_delta.delta_eur == expected.quantize(Decimal("0.01"))
     assert res.premium_delta.delta_pct is not None
+
+
+def test_renewal_all_coverage_exclusion_branches_and_pdf_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cubre altas, bajas, reincorporaciones, límites, exclusiones eliminadas y flujo PDF."""
+    from peseta_cli.services.insurance import run_insurance_renewal_comparison
+    from peseta_core.insurance import CoverageItem, ExclusionClause, GroundedField
+
+    prev, curr = _build_demo_renewal_pair()
+    prev_covs = [
+        *prev.particular_conditions.coverages,
+        CoverageItem(
+            coverage_key="asistencia_hogar",
+            name="Bricolaje",
+            included=True,
+            insured_capital_eur=GroundedField(
+                value=Decimal("500.00"), source_quote="500 EUR", page_number=1
+            ),
+            source_quote="Bricolaje 500 EUR",
+            page_number=1,
+        ),
+        CoverageItem(
+            coverage_key="mascotas",
+            name="Mascotas",
+            included=False,
+            source_quote="No incluida",
+            page_number=1,
+        ),
+    ]
+    curr_covs = [
+        CoverageItem(
+            coverage_key="rc_obligatoria",
+            name="Responsabilidad civil obligatoria",
+            included=True,
+            insured_capital_eur=GroundedField(
+                value=Decimal("10000.00"), source_quote="10000 EUR", page_number=1
+            ),
+            source_quote="RC",
+            page_number=1,
+        ),
+        CoverageItem(
+            coverage_key="mascotas",
+            name="Mascotas",
+            included=True,
+            source_quote="Mascotas incluida",
+            page_number=1,
+        ),
+        CoverageItem(
+            coverage_key="ciber",
+            name="Ciberseguro",
+            included=True,
+            source_quote="Ciber incluido",
+            page_number=2,
+        ),
+    ]
+    prev_ext = prev.model_copy(
+        update={
+            "particular_conditions": prev.particular_conditions.model_copy(
+                update={"coverages": prev_covs}
+            ),
+            "general_conditions": prev.general_conditions.model_copy(
+                update={
+                    "exclusions": [
+                        ExclusionClause(
+                            category="vieja",
+                            summary="Cláusula retirada",
+                            severity="low",
+                            source_quote="Retirada",
+                            page_number=3,
+                        )
+                    ]
+                }
+            ),
+        }
+    )
+    curr_ext = curr.model_copy(
+        update={
+            "particular_conditions": curr.particular_conditions.model_copy(
+                update={
+                    "annual_premium_eur": GroundedField(
+                        value=Decimal("480.00"), source_quote="480 EUR", page_number=1
+                    ),
+                    "coverages": curr_covs,
+                }
+            ),
+            "general_conditions": curr.general_conditions.model_copy(update={"exclusions": []}),
+        }
+    )
+    res = compare_insurance_renewals(prev_ext, curr_ext, reference_date=date(2027, 11, 1))
+    kinds = {c.coverage_key: c.change_kind for c in res.coverage_changes}
+    assert kinds["ciber"] == "added"
+    assert kinds["mascotas"] == "added"
+    assert kinds["asistencia_hogar"] == "removed"
+    assert any(e.change_kind == "removed" for e in res.exclusion_changes)
+
+    # Flujo renovar limpio
+    same = compare_insurance_renewals(prev, prev, reference_date=date(2026, 11, 1))
+    assert same.action_recommendation == "renovar"
+
+    # Error por PDFs faltantes y flujo PDF mockeado en service
+    with pytest.raises(InsuranceError):
+        run_insurance_renewal_comparison(demo=False)
+
+    fake_pdf = tmp_path / "p.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4\n")
+
+    class _FakeLlm:
+        provider_name = "mock"
+
+    monkeypatch.setattr(
+        "peseta_cli.ai.extractors.extract_policy_from_pdf",
+        lambda *_a, **_kw: (prev, None, []),
+    )
+    pdf_res = run_insurance_renewal_comparison(
+        previous_pdf=fake_pdf,
+        current_pdf=fake_pdf,
+        reference_date=date(2026, 11, 1),
+        llm_client=_FakeLlm(),  # type: ignore[arg-type]
+    )
+    assert pdf_res.source == "pdf_ai:mock"
+    assert pdf_res.action_recommendation == "renovar"
