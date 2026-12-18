@@ -10,6 +10,8 @@ from decimal import Decimal
 from typing import Any, TypeVar
 
 import pytest
+from pydantic import BaseModel
+
 from evals.runner import (
     DEFAULT_DATASET_DIR,
     discover_golden_cases,
@@ -18,8 +20,6 @@ from evals.runner import (
     format_eval_report,
 )
 from evals.schema import GoldenCaseSpec
-from pydantic import BaseModel
-
 from peseta_cli.ai.observability import (
     REQUIRED_EVAL_SCORES,
     EvalTraceRecord,
