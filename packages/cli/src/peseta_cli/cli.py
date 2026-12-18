@@ -2655,7 +2655,11 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
     from peseta_cli.services.electricity import run_electricity_simulation
     from peseta_cli.services.fuel import run_fuel_optimization
     from peseta_cli.services.gas import run_gas_simulation
-    from peseta_cli.services.insurance import run_insurance_audit
+    from peseta_cli.services.insurance import (
+        run_insurance_audit,
+        run_insurance_renewal_comparison,
+    )
+    from peseta_cli.services.telco import run_telco_optimization
     from peseta_core.electricity import ElectricityError
     from peseta_core.fuel import FuelError
     from peseta_core.gas import GasError
@@ -2667,19 +2671,25 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
         _fuel_savings,
         _gas_savings,
         _insurance_savings,
+        _telco_savings,
         render_markdown_report,
     )
+    from peseta_core.telco import TelcoError
 
     try:
         elec_bundle = run_electricity_simulation(demo=True)
         gas_bundle = run_gas_simulation(demo=True)
         fuel_bundle = run_fuel_optimization(demo=True, include_qr=False)
         ins_bundle = run_insurance_audit(demo=True)
+        ins_renewal = run_insurance_renewal_comparison(demo=True)
+        telco_out = run_telco_optimization(demo=True)
         markdown = render_markdown_report(
             electricity=elec_bundle.output,
             gas=gas_bundle.output,
             fuel=fuel_bundle.result,
             insurance=ins_bundle.result,
+            telco=telco_out,
+            insurance_renewal=ins_renewal,
         )
         if output is not None:
             _write_markdown_report(output, markdown)
@@ -2690,14 +2700,16 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
             elec_sav = _electricity_savings(elec_bundle.output)
             gas_sav = _gas_savings(gas_bundle.output)
             ins_sav = _insurance_savings(ins_bundle.result)
+            telco_sav = _telco_savings(telco_out)
             fuel_sav = _fuel_savings(fuel_bundle.result)
             payload = ReportJsonOutput(
                 demo=True,
                 saved_to=str(output) if output is not None else None,
-                total_annual_savings_eur=elec_sav + gas_sav + ins_sav,
+                total_annual_savings_eur=elec_sav + gas_sav + ins_sav + telco_sav,
                 electricity_savings_eur=elec_sav,
                 gas_savings_eur=gas_sav,
                 insurance_savings_eur=ins_sav,
+                telco_savings_eur=telco_sav,
                 fuel_route_savings_eur=fuel_sav,
                 markdown=markdown,
             )
@@ -2709,6 +2721,7 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
         GasError,
         FuelError,
         InsuranceError,
+        TelcoError,
         PiiLeakError,
         ValueError,
         OSError,

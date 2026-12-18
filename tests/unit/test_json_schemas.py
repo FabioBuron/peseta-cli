@@ -42,6 +42,9 @@ def _load_schema(filename: str) -> dict[str, Any]:
         (["fuel", "optimize", "--demo", "--json"], "fuel.schema.json"),
         (["telco", "--demo", "--json"], "telco.schema.json"),
         (["insurance", "audit", "--demo", "--json"], "insurance.schema.json"),
+        (["seguros", "comparar", "--demo", "--json"], "insurance_renewal.schema.json"),
+        (["seguros", "baja", "--vencimiento", "2027-06-30", "--json"], "cancellation.schema.json"),
+        (["informe", "--demo", "--json"], "report.schema.json"),
     ],
 )
 def test_cli_demo_json_outputs_validate_against_versioned_schemas(
@@ -57,18 +60,17 @@ def test_cli_demo_json_outputs_validate_against_versioned_schemas(
     schema = _load_schema(schema_name)
     jsonschema.validate(instance=payload, schema=schema)
 
-    if schema_name == "electricity.schema.json":
-        jsonschema.validate(instance=payload["report"], schema=_load_schema("report.schema.json"))
-
 
 def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas() -> None:
-    """Las 4 tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
+    """Las 6 tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
     mcp_schema = _load_schema("mcp.schema.json")
     tool_vertical_schemas = (
         ("simulate_electricity_20td", "electricity.schema.json"),
         ("simulate_gas_tur", "gas.schema.json"),
         ("optimize_fuel_route", "fuel.schema.json"),
+        ("optimize_telco_bundle", "telco.schema.json"),
         ("audit_insurance_policies", "insurance.schema.json"),
+        ("compare_insurance_renewals", "insurance_renewal.schema.json"),
     )
 
     async def _exercise() -> None:

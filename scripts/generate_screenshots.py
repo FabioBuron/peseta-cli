@@ -1,4 +1,4 @@
-"""Script reproducible para generar las 5 capturas SVG de la TUI (--demo, 120x36)."""
+"""Script reproducible para generar las 6 capturas SVG de la TUI (--demo, 120x36)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ _TAB_CAPTURES: tuple[tuple[str, str], ...] = (
     ("2", "fuel.svg"),
     ("3", "insurance.svg"),
     ("4", "gas.svg"),
+    ("5", "telco.svg"),
 )
 _RICH_TERMINAL_ID_RE = re.compile(r"terminal-\d+-")
 
