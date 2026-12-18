@@ -19,7 +19,12 @@ from peseta_cli.services.gas import run_gas_simulation
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.fuel import FuelRouteOptimizationResult, FuelRouteRequest, GeoPoint
 from peseta_core.privacy import assert_no_pii
-from peseta_core.profile import ProfileSnapshot
+from peseta_core.profile import (
+    ProfileSnapshot,
+    profile_bono_social_params,
+    profile_fuel_to_core,
+    profile_territory_to_fiscal,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -325,3 +330,11 @@ def test_profile_cascade_precedence_cli_over_profile_over_factory(
     assert captured_requests[1].fuel_type == "G95E5"
     assert captured_requests[1].liters_to_refuel == Decimal("30")
     assert captured_requests[1].consumption_l_per_100km == Decimal("7.2")
+
+    # Helpers de conversión pura de UserProfile
+    assert profile_territory_to_fiscal("baleares") == "PENINSULA_BALEARES"
+    assert profile_territory_to_fiscal("melilla") == "MELILLA"
+    assert profile_bono_social_params("ninguno") == (False, Decimal("0.00"), False)
+    assert profile_bono_social_params("vulnerable_severo") == (True, Decimal("0.40"), True)
+    assert profile_fuel_to_core("G95E5") == "G95E5"
+    assert profile_fuel_to_core("GOA+") == "GOA_PLUS"

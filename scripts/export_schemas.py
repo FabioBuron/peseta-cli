@@ -8,11 +8,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from peseta_core.describe import DescribeDocument
 from peseta_core.electricity.simulator import ElectricitySimulationOutput, SimulationReport
 from peseta_core.fuel.models import FuelRouteOptimizationResult
 from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance.models import InsuranceAuditResult
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.profile import ProfileSnapshot
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SCHEMAS_DIR = ROOT_DIR / "docs" / "schemas"
@@ -24,6 +26,8 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("insurance.schema.json", InsuranceAuditResult),
     ("report.schema.json", SimulationReport),
     ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
+    ("profile.schema.json", ProfileSnapshot),
+    ("describe.schema.json", DescribeDocument),
 )
 
 

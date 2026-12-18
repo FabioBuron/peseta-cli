@@ -9,7 +9,7 @@ from urllib.parse import ParseResult, parse_qs, unquote_plus, urlparse
 
 from pydantic import BaseModel, Field
 
-from peseta_core.fuel.models import MapUrlParseError
+from peseta_core.fuel_errors import MapUrlParseError
 
 APPLE_MAPS_MULTISTOP_WARNING = (
     "Apple Maps tiene soporte limitado e inconsistente de múltiples paradas (+to:) por URL web "

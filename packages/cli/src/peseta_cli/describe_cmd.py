@@ -1,0 +1,205 @@
+"""Generador lazy de respuestas `peseta describe [COMANDO] --json` y vista legible."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from peseta_cli.help_catalog import (
+    COMMAND_SPECS,
+    GLOBAL_EXIT_CODES,
+    VALID_COMMAND_NAMES,
+    resolve_canonical_command,
+)
+from peseta_cli.services.profile import load_profile_readonly
+from peseta_core.describe import (
+    CliErrorEnvelope,
+    CommandExample,
+    CommandIndexEntry,
+    CommandParameterSpec,
+    DescribeCommandResponse,
+    DescribeDocument,
+    DescribeIndexResponse,
+    ExitCodeSpec,
+)
+from peseta_core.electricity.simulator import ElectricitySimulationOutput
+from peseta_core.fuel.models import FuelRouteOptimizationResult
+from peseta_core.gas.models import GasSimulationOutput
+from peseta_core.insurance.models import InsuranceAuditResult
+from peseta_core.models.mcp import McpToolResponse
+from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import ProfileSnapshot
+from peseta_core.reporting import ReportJsonOutput
+
+_OUTPUT_MODEL_BY_COMMAND: dict[str, type[BaseModel]] = {
+    "luz": ElectricitySimulationOutput,
+    "gas": GasSimulationOutput,
+    "ruta": FuelRouteOptimizationResult,
+    "seguros": InsuranceAuditResult,
+    "perfil": ProfileSnapshot,
+    "informe": ReportJsonOutput,
+    "mcp": McpToolResponse[dict[str, Any]],
+    "describe": DescribeDocument,
+}
+
+
+def _json_schema_for(model: type[BaseModel]) -> dict[str, Any]:
+    schema = model.model_json_schema(mode="serialization")
+    schema.setdefault("$schema", "https://json-schema.org/draft/2020-12/schema")
+    return schema
+
+
+def _output_schema_for_command(canonical: str) -> dict[str, Any]:
+    model = _OUTPUT_MODEL_BY_COMMAND.get(canonical)
+    if model is not None:
+        return _json_schema_for(model)
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AyudaTextOutput",
+        "type": "object",
+        "description": "Ayuda progresiva en texto legible (errores con --json en stderr).",
+    }
+
+
+def _error_schema() -> dict[str, Any]:
+    return _json_schema_for(CliErrorEnvelope)
+
+
+def build_describe_index(version: str) -> DescribeIndexResponse:
+    """Construye el índice compacto para `peseta describe --json` (baja densidad de tokens)."""
+    snap = load_profile_readonly()
+    entries = [
+        CommandIndexEntry(
+            name=spec.name,
+            panel=spec.panel,
+            summary=spec.summary,
+            legacy_aliases=list(spec.legacy_aliases),
+            supports_json=spec.name != "ayuda",
+        )
+        for name in VALID_COMMAND_NAMES
+        if (spec := COMMAND_SPECS.get(name)) is not None
+    ]
+    exit_specs = [ExitCodeSpec(code=c, meaning=m) for c, m in GLOBAL_EXIT_CODES]
+    doc = DescribeIndexResponse(
+        version=version,
+        commands=entries,
+        exit_codes=exit_specs,
+        active_profile=snap.profile.model_dump(mode="json"),
+        profile_persisted=snap.persisted,
+        recommended_inspect_command="peseta describe COMANDO --json",
+    )
+    assert_no_pii(doc.model_dump_json(), context="peseta describe index")
+    return doc
+
+
+def build_describe_command(command: str, *, version: str) -> DescribeCommandResponse:
+    """Construye la especificación exhaustiva + esquemas embebidos de un comando concreto."""
+    canonical = resolve_canonical_command(command)
+    if canonical is None or canonical not in COMMAND_SPECS:
+        valid = ", ".join(VALID_COMMAND_NAMES)
+        raise ValueError(f"Comando desconocido {command!r}. Comandos válidos: {valid}.")
+
+    spec = COMMAND_SPECS[canonical]
+    snap = load_profile_readonly()
+    profile_dump = snap.profile.model_dump(mode="json")
+
+    params: list[CommandParameterSpec] = []
+    for p in spec.params:
+        default_source: Literal["perfil", "fabrica", "ninguno"]
+        if p.profile_field is not None:
+            effective_default = profile_dump[p.profile_field]
+            src_val = snap.sources.get(p.profile_field, "fabrica")
+            default_source = "perfil" if src_val == "perfil" else "fabrica"
+        elif p.factory_default is not None:
+            effective_default = p.factory_default
+            default_source = "fabrica"
+        else:
+            effective_default = None
+            default_source = "ninguno"
+
+        kind: Literal["argument", "option"] = "argument" if p.kind == "argument" else "option"
+        params.append(
+            CommandParameterSpec(
+                name=p.name,
+                kind=kind,
+                flags=list(p.flags),
+                type=p.type,
+                required=p.required,
+                allowed_values=list(p.allowed_values) if p.allowed_values is not None else None,
+                default=effective_default,
+                default_source=default_source,
+                description=p.description,
+            )
+        )
+
+    doc = DescribeCommandResponse(
+        version=version,
+        command=spec.name,
+        panel=spec.panel,
+        legacy_aliases=list(spec.legacy_aliases),
+        summary=spec.summary,
+        description=spec.description,
+        autodetected_formats=list(spec.autodetected_formats),
+        profile_integration=spec.profile_integration,
+        privacy_and_fallback=list(spec.privacy_and_fallback),
+        parameters=params,
+        examples=[CommandExample(description=d, command=c) for d, c in spec.examples],
+        exit_codes=[ExitCodeSpec(code=c, meaning=m) for c, m in spec.exit_codes],
+        output_schema=_output_schema_for_command(canonical),
+        error_schema=_error_schema(),
+    )
+    assert_no_pii(doc.model_dump_json(), context=f"peseta describe {canonical}")
+    return doc
+
+
+def render_describe_human(doc: DescribeIndexResponse | DescribeCommandResponse) -> None:
+    """Renderiza una vista legible con Rich para humanos cuando no se pasa `--json`."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    if isinstance(doc, DescribeIndexResponse):
+        console.print(f"[bold cyan]peseta {doc.version} — Índice de comandos[/bold cyan]")
+        table = Table(title="Comandos disponibles (usa 'peseta describe COMANDO --json')")
+        table.add_column("Comando")
+        table.add_column("Panel")
+        table.add_column("Resumen")
+        table.add_column("Alias legacy")
+        for entry in doc.commands:
+            table.add_row(
+                entry.name,
+                entry.panel,
+                entry.summary,
+                ", ".join(entry.legacy_aliases) or "—",
+            )
+        console.print(table)
+        console.print(
+            f"[dim]Perfil SQLite persistido: {doc.profile_persisted} · "
+            f"Detalle: {doc.recommended_inspect_command}[/dim]"
+        )
+        return
+
+    console.print(f"[bold cyan]peseta {doc.command}[/bold cyan] — {doc.summary}")
+    console.print(doc.description)
+    table = Table(title=f"Parámetros de '{doc.command}'")
+    table.add_column("Flags / Arg")
+    table.add_column("Tipo")
+    table.add_column("Defecto (origen)")
+    table.add_column("Descripción")
+    for param in doc.parameters:
+        def_str = (
+            f"{param.default!r} ({param.default_source})"
+            if param.default is not None
+            else param.default_source
+        )
+        table.add_row(
+            ", ".join(param.flags),
+            param.type,
+            def_str,
+            param.description,
+        )
+    console.print(table)
+    console.print("[bold]Ejemplos:[/bold]")
+    for ex in doc.examples:
+        console.print(f"  • {ex.description}: [cyan]{ex.command}[/cyan]")

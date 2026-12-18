@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "UserProfile": {
+      "description": "Perfil de usuario local persistido en SQLite para defaults coherentes.",
+      "properties": {
+        "bono_social": {
+          "default": "ninguno",
+          "enum": [
+            "ninguno",
+            "vulnerable",
+            "vulnerable_severo"
+          ],
+          "title": "Bono Social",
+          "type": "string"
+        },
+        "carburante": {
+          "default": "G95E5",
+          "enum": [
+            "G95E5",
+            "G98E5",
+            "GOA",
+            "GOA+",
+            "GLP"
+          ],
+          "title": "Carburante",
+          "type": "string"
+        },
+        "consumo_l_100km": {
+          "default": "6.5",
+          "title": "Consumo L 100Km",
+          "type": "string"
+        },
+        "litros_repostaje": {
+          "default": "40",
+          "title": "Litros Repostaje",
+          "type": "string"
+        },
+        "potencia_p1_kw": {
+          "default": "4.6",
+          "title": "Potencia P1 Kw",
+          "type": "string"
+        },
+        "potencia_p2_kw": {
+          "default": "4.6",
+          "title": "Potencia P2 Kw",
+          "type": "string"
+        },
+        "territorio": {
+          "default": "peninsula",
+          "enum": [
+            "peninsula",
+            "baleares",
+            "canarias",
+            "ceuta",
+            "melilla"
+          ],
+          "title": "Territorio",
+          "type": "string"
+        }
+      },
+      "title": "UserProfile",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Estado actual del perfil incluyendo metadatos de origen por campo.",
+  "properties": {
+    "persisted": {
+      "default": false,
+      "title": "Persisted",
+      "type": "boolean"
+    },
+    "profile": {
+      "$ref": "#/$defs/UserProfile"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sources": {
+      "additionalProperties": {
+        "enum": [
+          "perfil",
+          "fabrica"
+        ],
+        "type": "string"
+      },
+      "title": "Sources",
+      "type": "object"
+    },
+    "updated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Updated At"
+    }
+  },
+  "required": [
+    "profile"
+  ],
+  "title": "ProfileSnapshot",
+  "type": "object"
+}
