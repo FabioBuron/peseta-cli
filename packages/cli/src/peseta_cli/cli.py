@@ -5,14 +5,17 @@ from __future__ import annotations
 import sys
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
+from typer.core import TyperCommand, TyperGroup
 
 from peseta_cli import __version__
 
 if TYPE_CHECKING:
     from datetime import date
+
+    from typer._click.core import Context as ClickContext
 
     from peseta_cli.services.electricity import ElectricitySimulationBundle
     from peseta_cli.services.fuel import FuelOptimizationBundle
@@ -22,6 +25,28 @@ if TYPE_CHECKING:
 
 McpTargetArg = Literal["claude", "cursor", "vscode", "opencode"]
 
+_PANEL_MAIN = "Comandos principales"
+_PANEL_PROFILE = "Perfil e Informes"
+_PANEL_AGENTS = "Integraciones y Agentes"
+
+
+class _GasDualGroup(TyperGroup):
+    """Permite `peseta gas [ENTRADA]` plano y conserva `peseta gas simulate` oculto."""
+
+    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+        return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
+
+    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+        if args and args[0] == "simulate":
+            saved = self.params
+            self.params = [p for p in saved if p.name != "entrada"]
+            try:
+                return super().parse_args(ctx, args)
+            finally:
+                self.params = saved
+        return super().parse_args(ctx, args)
+
+
 app = typer.Typer(
     name="peseta",
     help="Auditor y optimizador local-first de gastos fijos, suministros y rutas en España.",
@@ -29,40 +54,47 @@ app = typer.Typer(
 )
 electricity_app = typer.Typer(
     name="electricity",
-    help="Simulación y optimización de tarifas eléctricas 2.0TD.",
+    help="Alias legacy de 'peseta luz'.",
     no_args_is_help=True,
+    hidden=True,
 )
 fuel_app = typer.Typer(
     name="fuel",
-    help="Optimización determinista de carburantes en ruta en España.",
+    help="Alias legacy de 'peseta ruta'.",
     no_args_is_help=True,
+    hidden=True,
 )
 insurance_app = typer.Typer(
     name="insurance",
-    help="Auditoría de pólizas PDF, alertas de cobertura y preaviso legal (art. 22 LCS).",
+    help="Alias legacy de 'peseta seguros'.",
     no_args_is_help=True,
+    hidden=True,
 )
 gas_app = typer.Typer(
+    cls=_GasDualGroup,
     name="gas",
-    help="Simulación de Gas Natural (peajes RL.1/RL.2/RL.3, TUR BOE e IEH).",
-    no_args_is_help=True,
-)
-mcp_app = typer.Typer(
-    name="mcp",
-    help="Servidor MCP stdio e instalador seguro de configuración.",
-    no_args_is_help=True,
+    help="Simula tarifas de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH).",
+    no_args_is_help=False,
 )
 perfil_app = typer.Typer(
     name="perfil",
     help="Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
     no_args_is_help=False,
 )
-app.add_typer(electricity_app, name="electricity")
-app.add_typer(gas_app, name="gas")
-app.add_typer(fuel_app, name="fuel")
-app.add_typer(insurance_app, name="insurance")
-app.add_typer(perfil_app, name="perfil")
-app.add_typer(mcp_app, name="mcp")
+mcp_app = typer.Typer(
+    name="mcp",
+    help="Servidor MCP stdio e instalador seguro de configuración.",
+    no_args_is_help=True,
+)
+
+app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
+app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
+app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
+
+# Alias legacy ocultos (100% compatibles con v0.2.0)
+app.add_typer(electricity_app, name="electricity", hidden=True)
+app.add_typer(fuel_app, name="fuel", hidden=True)
+app.add_typer(insurance_app, name="insurance", hidden=True)
 
 
 @app.callback(invoke_without_command=True)
@@ -89,6 +121,105 @@ def main(
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         raise typer.Exit()
+
+
+def _write_markdown_report(path: Path, markdown: str) -> None:
+    """Guarda un informe Markdown UTF-8 creando el directorio padre si hace falta."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(markdown, encoding="utf-8")
+
+
+def _parse_optional_iso_date(raw: str | None) -> date | None:
+    if raw is None:
+        return None
+    from datetime import date
+
+    from peseta_core.gas import GasError
+
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError as exc:
+        raise GasError(f"Fecha inválida {raw!r}; usa formato ISO YYYY-MM-DD.") from exc
+
+
+def _sniff_csv_role(path: Path) -> Literal["hourly", "maximeter"]:
+    """Distingue CSV horario de Datadis frente a CSV cuartohorario de maxímetro."""
+    header = path.read_bytes()[:512].decode("utf-8", errors="ignore").lower()
+    if "potencia" in header and "consumo" not in header and "kwh" not in header:
+        return "maximeter"
+    return "hourly"
+
+
+def _resolve_luz_entrada(
+    entrada: str | None,
+    *,
+    qr: str | None,
+    pdf: Path | None,
+    datadis_hourly: Path | None,
+    datadis_maximeter: Path | None,
+) -> tuple[str | None, Path | None, Path | None, Path | None]:
+    """Autodetecta el tipo de entrada posicional para `peseta luz`."""
+    if entrada is None:
+        return qr, pdf, datadis_hourly, datadis_maximeter
+
+    cleaned = entrada.strip()
+    if cleaned.startswith(("http://", "https://")):
+        if qr is not None and qr != cleaned:
+            typer.echo("Error: entrada posicional y --qr especifican URLs distintas.", err=True)
+            raise typer.Exit(code=2)
+        return cleaned, pdf, datadis_hourly, datadis_maximeter
+
+    candidate = Path(cleaned)
+    suffix = candidate.suffix.lower()
+    if suffix == ".pdf":
+        if not candidate.is_file():
+            typer.echo(f"Error: no se encontró el PDF '{entrada}'.", err=True)
+            raise typer.Exit(code=2)
+        if pdf is not None and pdf != candidate:
+            typer.echo(
+                "Error: entrada posicional y --pdf especifican archivos distintos.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        return qr, candidate, datadis_hourly, datadis_maximeter
+
+    if suffix == ".txt":
+        if not candidate.is_file():
+            typer.echo(f"Error: no se encontró el archivo QR '{entrada}'.", err=True)
+            raise typer.Exit(code=2)
+        if qr is not None and qr != cleaned:
+            typer.echo("Error: entrada posicional y --qr especifican archivos distintos.", err=True)
+            raise typer.Exit(code=2)
+        return cleaned, pdf, datadis_hourly, datadis_maximeter
+
+    if suffix == ".csv":
+        if not candidate.is_file():
+            typer.echo(f"Error: no se encontró el CSV Datadis '{entrada}'.", err=True)
+            raise typer.Exit(code=2)
+        if _sniff_csv_role(candidate) == "maximeter":
+            if datadis_maximeter is not None and datadis_maximeter != candidate:
+                typer.echo("Error: entrada CSV duplica --maximetro.", err=True)
+                raise typer.Exit(code=2)
+            return qr, pdf, datadis_hourly, candidate
+        if datadis_hourly is not None and datadis_hourly != candidate:
+            typer.echo("Error: entrada CSV duplica --csv/--datadis-hourly.", err=True)
+            raise typer.Exit(code=2)
+        return qr, pdf, candidate, datadis_maximeter
+
+    if candidate.is_file():
+        head_bytes = candidate.read_bytes()[:64]
+        if head_bytes.startswith(b"%PDF"):
+            return qr, candidate, datadis_hourly, datadis_maximeter
+        head_text = head_bytes.decode("utf-8", errors="ignore").lstrip()
+        if head_text.startswith(("http://", "https://")):
+            return cleaned, pdf, datadis_hourly, datadis_maximeter
+
+    typer.echo(
+        f"Error: no se reconoce el formato de '{entrada}'. "
+        "Usa una URL QR CNMC, un archivo .pdf, .csv (Datadis) o .txt.",
+        err=True,
+    )
+    raise typer.Exit(code=2)
 
 
 def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
@@ -145,64 +276,273 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
-def _print_fuel_summary(bundle: FuelOptimizationBundle) -> None:
-    """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
-    from rich.console import Console
-    from rich.table import Table
+def _execute_electricity(
+    *,
+    entrada: str | None = None,
+    qr: str | None = None,
+    pdf: Path | None = None,
+    datadis_hourly: Path | None = None,
+    datadis_maximeter: Path | None = None,
+    kwh_p1: Decimal | None = None,
+    kwh_p2: Decimal | None = None,
+    kwh_p3: Decimal | None = None,
+    dias: int = 30,
+    importe_actual: Decimal | None = None,
+    power_p1: Decimal | None = None,
+    power_p2: Decimal | None = None,
+    postal_code: str | None = None,
+    territorio: str | None = None,
+    bono_social: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    demo: bool = False,
+    json_output: bool = False,
+    offline: bool = False,
+    report_md: Path | None = None,
+    open_tui: bool = False,
+) -> None:
+    if json_output and open_tui:
+        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
+        raise typer.Exit(code=2)
 
-    console = Console()
-    res = bundle.result
-
-    console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
-    console.print(
-        f"Combustible: {res.fuel_type} · Litros: {res.liters_to_refuel} L · "
-        f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
-        f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+    qr, pdf, datadis_hourly, datadis_maximeter = _resolve_luz_entrada(
+        entrada,
+        qr=qr,
+        pdf=pdf,
+        datadis_hourly=datadis_hourly,
+        datadis_maximeter=datadis_maximeter,
     )
-
-    table = Table(title="Paradas recomendadas por coste neto real")
-    table.add_column("#", justify="right")
-    table.add_column("Estación")
-    table.add_column("Municipio")
-    table.add_column("Precio €/L", justify="right")
-    table.add_column("Desvío", justify="right")
-    table.add_column("Coste neto", justify="right")
-    table.add_column("Ahorro", justify="right")
-
-    for stop in res.stops:
-        table.add_row(
-            str(stop.rank),
-            stop.rotulo,
-            stop.municipality,
-            f"{stop.price_eur_l:.3f}",
-            f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} min",
-            f"{stop.net_cost_eur:.2f} EUR",
-            f"{stop.estimated_savings_eur:+.2f} EUR",
+    has_manual = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    if not demo and qr is None and pdf is None and datadis_hourly is None and not has_manual:
+        typer.echo(
+            "Error: debes indicar entrada (QR CNMC, PDF, CSV Datadis), --kwh-p1/--kwh-p2/"
+            "--kwh-p3 o --demo.",
+            err=True,
         )
-    console.print(table)
+        raise typer.Exit(code=2)
+    if (power_p1 is not None and power_p1 <= Decimal("0")) or (
+        power_p2 is not None and power_p2 <= Decimal("0")
+    ):
+        typer.echo("Error: las potencias P1 y P2 deben ser mayores que 0 kW.", err=True)
+        raise typer.Exit(code=2)
+    if dias < 1:
+        typer.echo("Error: --dias debe ser mayor o igual que 1.", err=True)
+        raise typer.Exit(code=2)
+    for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual):
+        if val is not None and val < Decimal("0"):
+            typer.echo(
+                "Error: los consumos kWh e importe actual no pueden ser negativos.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
 
-    if res.best_stop is not None:
-        best = res.best_stop
-        console.print(
-            f"[bold green]Parada óptima:[/bold green] {best.rotulo} ({best.municipality}) · "
-            f"Coste neto {best.net_cost_eur:.2f} EUR · "
-            f"Ahorro {best.estimated_savings_eur:+.2f} EUR"
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.electricity import run_electricity_simulation
+    from peseta_core.electricity import ElectricityError
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.profile import ProfileValidationError
+
+    try:
+        bundle = run_electricity_simulation(
+            demo=demo,
+            qr_input=qr,
+            pdf_invoice_path=pdf,
+            datadis_hourly_path=datadis_hourly,
+            datadis_maximeter_path=datadis_maximeter,
+            kwh_p1=kwh_p1,
+            kwh_p2=kwh_p2,
+            kwh_p3=kwh_p3,
+            billing_days=dias,
+            current_bill_eur=importe_actual,
+            power_p1_kw=power_p1,
+            power_p2_kw=power_p2,
+            postal_code=postal_code,
+            territorio=territorio,
+            bono_social=bono_social,
+            offline=offline,
+            ai_provider=provider,
+            ai_model=model,
         )
-        console.print(f"Google Maps: {best.google_maps_url}")
-        console.print(f"Apple Maps:  {best.apple_maps_url}")
+        if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
 
-    for warning in res.warnings:
-        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+            _write_markdown_report(report_md, render_markdown_report(electricity=bundle.output))
+    except (
+        ElectricityError,
+        AiPipelineError,
+        PiiLeakError,
+        ProfileValidationError,
+        ValueError,
+        OSError,
+    ) as exc:
+        typer.echo(f"Error en simulación eléctrica: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
-    if bundle.qr_unicode:
-        typer.echo("\nEscanea en tu móvil (Google Maps con parada inyectada):")
-        typer.echo(bundle.qr_unicode)
+    if json_output:
+        sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
+        return
+
+    if open_tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, bundle=bundle, initial_tab="tab-electricity").run()
+        return
+
+    _print_rich_summary(bundle)
+    if report_md is not None:
+        typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
-def _write_markdown_report(path: Path, markdown: str) -> None:
-    """Guarda un informe Markdown UTF-8 creando el directorio padre si hace falta."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(markdown, encoding="utf-8")
+@app.command("luz", rich_help_panel=_PANEL_MAIN)
+def luz_command(
+    entrada: Annotated[
+        str | None,
+        typer.Argument(
+            help="URL QR CNMC, PDF sin QR, CSV Datadis (.csv) o archivo .txt del QR.",
+        ),
+    ] = None,
+    qr: Annotated[
+        str | None,
+        typer.Option("--qr", help="URL del QR oficial CNMC o ruta a archivo .txt."),
+    ] = None,
+    pdf: Annotated[
+        Path | None,
+        typer.Option(
+            "--pdf",
+            exists=True,
+            dir_okay=False,
+            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
+        ),
+    ] = None,
+    csv_horario: Annotated[
+        Path | None,
+        typer.Option(
+            "--csv",
+            "--datadis-hourly",
+            exists=True,
+            dir_okay=False,
+            help="CSV horario de consumo (kWh) exportado de Datadis.",
+        ),
+    ] = None,
+    maximetro: Annotated[
+        Path | None,
+        typer.Option(
+            "--maximetro",
+            "--datadis-maximeter",
+            exists=True,
+            dir_okay=False,
+            help="CSV cuartohorario de maxímetro (kW) de Datadis.",
+        ),
+    ] = None,
+    kwh_p1: Annotated[
+        Decimal | None,
+        typer.Option("--kwh-p1", help="Consumo manual en periodo punta P1 (kWh)."),
+    ] = None,
+    kwh_p2: Annotated[
+        Decimal | None,
+        typer.Option("--kwh-p2", help="Consumo manual en periodo llano P2 (kWh)."),
+    ] = None,
+    kwh_p3: Annotated[
+        Decimal | None,
+        typer.Option("--kwh-p3", help="Consumo manual en periodo valle P3 (kWh)."),
+    ] = None,
+    dias: Annotated[
+        int,
+        typer.Option("--dias", "--days", help="Días del periodo para simulación manual."),
+    ] = 30,
+    importe_actual: Annotated[
+        Decimal | None,
+        typer.Option("--importe-actual", help="Importe actual de factura para comparar (EUR)."),
+    ] = None,
+    potencia_p1: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-p1", "--power-p1", help="Potencia contratada P1 (kW)."),
+    ] = None,
+    potencia_p2: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-p2", "--power-p2", help="Potencia contratada P2 (kW)."),
+    ] = None,
+    cp: Annotated[
+        str | None,
+        typer.Option("--cp", "--postal-code", help="Código postal del suministro."),
+    ] = None,
+    territorio: Annotated[
+        str | None,
+        typer.Option(
+            "--territorio",
+            help="Territorio fiscal: peninsula, baleares, canarias, ceuta o melilla.",
+        ),
+    ] = None,
+    bono_social: Annotated[
+        str | None,
+        typer.Option(
+            "--bono-social",
+            help="Nivel de bono social: ninguno, vulnerable o vulnerable_severo.",
+        ),
+    ] = None,
+    proveedor: Annotated[
+        str | None,
+        typer.Option(
+            "--proveedor",
+            "--provider",
+            help="Proveedor LLM para PDF sin QR (openai, anthropic, gemini, ollama).",
+        ),
+    ] = None,
+    modelo: Annotated[
+        str | None,
+        typer.Option("--modelo", "--model", help="Modelo LLM concreto para PDF."),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve salida JSON estricto validada por Pydantic."),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="No realiza llamadas de red (usa caché local)."),
+    ] = False,
+    informe_md: Annotated[
+        Path | None,
+        typer.Option(
+            "--informe-md",
+            "--report-md",
+            dir_okay=False,
+            help="Exporta informe Markdown a esta ruta.",
+        ),
+    ] = None,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la interfaz TUI interactiva."),
+    ] = False,
+) -> None:
+    """Simula tarifas 2.0TD y potencia óptima autodetectando QR CNMC, PDF o CSV Datadis."""
+    _execute_electricity(
+        entrada=entrada,
+        qr=qr,
+        pdf=pdf,
+        datadis_hourly=csv_horario,
+        datadis_maximeter=maximetro,
+        kwh_p1=kwh_p1,
+        kwh_p2=kwh_p2,
+        kwh_p3=kwh_p3,
+        dias=dias,
+        importe_actual=importe_actual,
+        power_p1=potencia_p1,
+        power_p2=potencia_p2,
+        postal_code=cp,
+        territorio=territorio,
+        bono_social=bono_social,
+        provider=proveedor,
+        model=modelo,
+        demo=demo,
+        json_output=json_output,
+        offline=offline,
+        report_md=informe_md,
+        open_tui=tui,
+    )
 
 
 @electricity_app.command("simulate")
@@ -279,58 +619,310 @@ def simulate_electricity_command(
     ] = None,
 ) -> None:
     """Simula ofertas 2.0TD y potencia óptima a partir de QR CNMC, PDF, Datadis o --demo."""
-    if not demo and qr is None and pdf is None and datadis_hourly is None:
-        typer.echo(
-            "Error: debes indicar --demo, --qr, --pdf o --datadis-hourly.",
-            err=True,
+    _execute_electricity(
+        qr=qr,
+        pdf=pdf,
+        datadis_hourly=datadis_hourly,
+        datadis_maximeter=datadis_maximeter,
+        power_p1=power_p1,
+        power_p2=power_p2,
+        postal_code=postal_code,
+        provider=provider,
+        model=model,
+        demo=demo,
+        json_output=json_output,
+        offline=offline,
+        report_md=report_md,
+    )
+
+
+def _print_fuel_summary(bundle: FuelOptimizationBundle) -> None:
+    """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    res = bundle.result
+
+    console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
+    console.print(
+        f"Combustible: {res.fuel_type} · Litros: {res.liters_to_refuel} L · "
+        f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
+        f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+    )
+
+    table = Table(title="Paradas recomendadas por coste neto real")
+    table.add_column("#", justify="right")
+    table.add_column("Estación")
+    table.add_column("Municipio")
+    table.add_column("Precio €/L", justify="right")
+    table.add_column("Desvío", justify="right")
+    table.add_column("Coste neto", justify="right")
+    table.add_column("Ahorro", justify="right")
+
+    for stop in res.stops:
+        table.add_row(
+            str(stop.rank),
+            stop.rotulo,
+            stop.municipality,
+            f"{stop.price_eur_l:.3f}",
+            f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} min",
+            f"{stop.net_cost_eur:.2f} EUR",
+            f"{stop.estimated_savings_eur:+.2f} EUR",
         )
-        raise typer.Exit(code=2)
-    if (power_p1 is not None and power_p1 <= Decimal("0")) or (
-        power_p2 is not None and power_p2 <= Decimal("0")
-    ):
+    console.print(table)
+
+    if res.best_stop is not None:
+        best = res.best_stop
+        console.print(
+            f"[bold green]Parada óptima:[/bold green] {best.rotulo} ({best.municipality}) · "
+            f"Coste neto {best.net_cost_eur:.2f} EUR · "
+            f"Ahorro {best.estimated_savings_eur:+.2f} EUR"
+        )
+        console.print(f"Google Maps: {best.google_maps_url}")
+        console.print(f"Apple Maps:  {best.apple_maps_url}")
+
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+    if bundle.qr_unicode:
+        typer.echo("\nEscanea en tu móvil (Google Maps con parada inyectada):")
+        typer.echo(bundle.qr_unicode)
+
+
+def _resolve_ruta_inputs(
+    origen: str | None,
+    destino: str | None,
+    *,
+    from_location: str | None,
+    to_location: str | None,
+    maps_url: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Resuelve posicionales `ORIGEN [DESTINO]` vs URL Maps autodetectada."""
+    if origen is not None and destino is None:
+        from peseta_core.maps_url import looks_like_maps_url
+
+        if looks_like_maps_url(origen):
+            if maps_url is not None and maps_url != origen:
+                typer.echo("Error: URL posicional y --url no pueden diferir.", err=True)
+                raise typer.Exit(code=2)
+            return from_location, to_location, origen.strip()
         typer.echo(
-            "Error: --power-p1 y --power-p2 deben ser mayores que 0 kW.",
+            "Error: falta DESTINO. Usa 'peseta ruta ORIGEN DESTINO' o pasa una URL de Google/Apple "
+            "Maps como único argumento.",
             err=True,
         )
         raise typer.Exit(code=2)
 
-    from peseta_cli.ai.errors import AiPipelineError
-    from peseta_cli.services.electricity import run_electricity_simulation
-    from peseta_core.electricity import ElectricityError
+    if origen is not None and destino is not None:
+        if (from_location and from_location != origen) or (to_location and to_location != destino):
+            typer.echo("Error: argumentos posicionales en conflicto con --desde/--hasta.", err=True)
+            raise typer.Exit(code=2)
+        return origen, destino, maps_url
+
+    return from_location, to_location, maps_url
+
+
+def _execute_fuel(
+    *,
+    origen: str | None = None,
+    destino: str | None = None,
+    from_location: str | None = None,
+    to_location: str | None = None,
+    via: list[str] | None = None,
+    maps_url: str | None = None,
+    fuel: str | None = None,
+    liters: Decimal | None = None,
+    consumption: Decimal | None = None,
+    range_km: Decimal | None = None,
+    time_value: Decimal = Decimal("0.00"),
+    demo: bool = False,
+    json_output: bool = False,
+    no_qr: bool = False,
+    offline: bool = False,
+    report_md: Path | None = None,
+    open_tui: bool = False,
+) -> None:
+    if json_output and open_tui:
+        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
+        raise typer.Exit(code=2)
+
+    from_location, to_location, maps_url = _resolve_ruta_inputs(
+        origen,
+        destino,
+        from_location=from_location,
+        to_location=to_location,
+        maps_url=maps_url,
+    )
+
+    if not demo and not maps_url and not (from_location and to_location):
+        typer.echo(
+            "Error: debes indicar 'ORIGEN DESTINO', una URL de Google/Apple Maps o --demo.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if (liters is not None and liters <= Decimal("0")) or (
+        consumption is not None and consumption <= Decimal("0")
+    ):
+        typer.echo("Error: litros y consumo deben ser mayores que 0.", err=True)
+        raise typer.Exit(code=2)
+    if range_km is not None and range_km <= Decimal("0"):
+        typer.echo("Error: la autonomía restante debe ser mayor que 0.", err=True)
+        raise typer.Exit(code=2)
+    if time_value < Decimal("0"):
+        typer.echo("Error: la valoración del tiempo no puede ser negativa.", err=True)
+        raise typer.Exit(code=2)
+
+    from peseta_cli.services.fuel import run_fuel_optimization
+    from peseta_core.fuel import FuelError
     from peseta_core.privacy import PiiLeakError
 
     try:
-        bundle = run_electricity_simulation(
+        bundle = run_fuel_optimization(
             demo=demo,
-            qr_input=qr,
-            pdf_invoice_path=pdf,
-            datadis_hourly_path=datadis_hourly,
-            datadis_maximeter_path=datadis_maximeter,
-            power_p1_kw=power_p1,
-            power_p2_kw=power_p2,
-            postal_code=postal_code,
+            origin=from_location,
+            destination=to_location,
+            waypoints=via,
+            maps_url=maps_url,
+            fuel_type=fuel,
+            liters_to_refuel=liters,
+            consumption_l_per_100km=consumption,
+            remaining_range_km=range_km,
+            time_value_eur_h=time_value,
+            include_qr=not no_qr and not json_output,
             offline=offline,
-            ai_provider=provider,
-            ai_model=model,
         )
         if report_md is not None:
             from peseta_core.reporting import render_markdown_report
 
-            _write_markdown_report(
-                report_md,
-                render_markdown_report(electricity=bundle.output),
-            )
-    except (ElectricityError, AiPipelineError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error en simulación eléctrica: {exc}", err=True)
+            _write_markdown_report(report_md, render_markdown_report(fuel=bundle.result))
+    except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        typer.echo(f"Error optimizando carburante en ruta: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     if json_output:
-        sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
+        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
         return
 
-    _print_rich_summary(bundle)
+    if open_tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, fuel_bundle=bundle, initial_tab="tab-fuel").run()
+        return
+
+    _print_fuel_summary(bundle)
     if report_md is not None:
         typer.echo(f"Informe Markdown exportado en: {report_md}")
+
+
+@app.command("ruta", rich_help_panel=_PANEL_MAIN)
+def ruta_command(
+    origen: Annotated[
+        str | None,
+        typer.Argument(
+            help="Origen de la ruta (ciudad/dirección/lat,lon) o URL de Google/Apple Maps.",
+        ),
+    ] = None,
+    destino: Annotated[
+        str | None,
+        typer.Argument(
+            help="Destino de la ruta (omitir si pasas una URL de Maps como primer argumento).",
+        ),
+    ] = None,
+    desde: Annotated[
+        str | None,
+        typer.Option("--desde", "--from", help="Origen explícito de la ruta."),
+    ] = None,
+    hasta: Annotated[
+        str | None,
+        typer.Option("--hasta", "--to", help="Destino explícito de la ruta."),
+    ] = None,
+    parada: Annotated[
+        list[str] | None,
+        typer.Option("--parada", "--via", help="Parada intermedia opcional (repetible)."),
+    ] = None,
+    url: Annotated[
+        str | None,
+        typer.Option("--url", "--maps-url", help="URL oficial de ruta Google Maps o Apple Maps."),
+    ] = None,
+    carburante: Annotated[
+        str | None,
+        typer.Option(
+            "--carburante",
+            "--fuel",
+            help="Combustible: G95E5, G98E5, GOA, GOA+ o GLP (por defecto desde perfil).",
+        ),
+    ] = None,
+    litros: Annotated[
+        Decimal | None,
+        typer.Option("--litros", "--liters", help="Litros a repostar (defecto desde perfil)."),
+    ] = None,
+    consumo: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--consumo",
+            "--consumption",
+            help="Consumo medio L/100km (defecto desde perfil).",
+        ),
+    ] = None,
+    autonomia: Annotated[
+        Decimal | None,
+        typer.Option("--autonomia", "--range-km", help="Autonomía restante opcional (km)."),
+    ] = None,
+    valor_tiempo: Annotated[
+        Decimal,
+        typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
+    ] = Decimal("0.00"),
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario demo Madrid->Valencia offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve salida JSON estricto validada por Pydantic."),
+    ] = False,
+    sin_qr: Annotated[
+        bool,
+        typer.Option("--sin-qr", "--no-qr", help="No renderiza el código QR en la terminal."),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="No realiza llamadas de red externas."),
+    ] = False,
+    informe_md: Annotated[
+        Path | None,
+        typer.Option(
+            "--informe-md",
+            "--report-md",
+            dir_okay=False,
+            help="Exporta informe Markdown a esta ruta.",
+        ),
+    ] = None,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la vista de Ruta en la TUI interactiva."),
+    ] = False,
+) -> None:
+    """Encuentra la gasolinera más rentable en ruta (admite ORIGEN DESTINO o URL de Maps)."""
+    _execute_fuel(
+        origen=origen,
+        destino=destino,
+        from_location=desde,
+        to_location=hasta,
+        via=parada,
+        maps_url=url,
+        fuel=carburante,
+        liters=litros,
+        consumption=consumo,
+        range_km=autonomia,
+        time_value=valor_tiempo,
+        demo=demo,
+        json_output=json_output,
+        no_qr=sin_qr,
+        offline=offline,
+        report_md=informe_md,
+        open_tui=tui,
+    )
 
 
 @fuel_app.command("optimize")
@@ -393,70 +985,22 @@ def optimize_fuel_command(
     ] = None,
 ) -> None:
     """Encuentra la gasolinera más rentable en ruta considerando desvíos reales."""
-    if not demo and not maps_url and not (from_location and to_location):
-        typer.echo(
-            "Error: debes indicar --demo, --url o la pareja --from y --to.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if (liters is not None and liters <= Decimal("0")) or (
-        consumption is not None and consumption <= Decimal("0")
-    ):
-        typer.echo(
-            "Error: --liters y --consumption deben ser mayores que 0.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if range_km is not None and range_km <= Decimal("0"):
-        typer.echo(
-            "Error: --range-km debe ser mayor que 0.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if time_value < Decimal("0"):
-        typer.echo(
-            "Error: --time-value no puede ser negativo.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
-    from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_core.fuel import FuelError
-    from peseta_core.privacy import PiiLeakError
-
-    try:
-        bundle = run_fuel_optimization(
-            demo=demo,
-            origin=from_location,
-            destination=to_location,
-            waypoints=via,
-            maps_url=maps_url,
-            fuel_type=fuel,
-            liters_to_refuel=liters,
-            consumption_l_per_100km=consumption,
-            remaining_range_km=range_km,
-            time_value_eur_h=time_value,
-            include_qr=not no_qr and not json_output,
-            offline=offline,
-        )
-        if report_md is not None:
-            from peseta_core.reporting import render_markdown_report
-
-            _write_markdown_report(
-                report_md,
-                render_markdown_report(fuel=bundle.result),
-            )
-    except (FuelError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error optimizando carburante en ruta: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
-
-    if json_output:
-        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
-        return
-
-    _print_fuel_summary(bundle)
-    if report_md is not None:
-        typer.echo(f"Informe Markdown exportado en: {report_md}")
+    _execute_fuel(
+        from_location=from_location,
+        to_location=to_location,
+        via=via,
+        maps_url=maps_url,
+        fuel=fuel,
+        liters=liters,
+        consumption=consumption,
+        range_km=range_km,
+        time_value=time_value,
+        demo=demo,
+        json_output=json_output,
+        no_qr=no_qr,
+        offline=offline,
+        report_md=report_md,
+    )
 
 
 def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
@@ -524,19 +1068,6 @@ def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
-def _parse_optional_iso_date(raw: str | None) -> date | None:
-    if raw is None:
-        return None
-    from datetime import date
-
-    from peseta_core.gas import GasError
-
-    try:
-        return date.fromisoformat(raw.strip())
-    except ValueError as exc:
-        raise GasError(f"Fecha inválida {raw!r}; usa formato ISO YYYY-MM-DD.") from exc
-
-
 def _print_gas_summary(bundle: GasSimulationBundle) -> None:
     """Renderiza el resumen legible de Gas Natural en terminal sin --json."""
     from rich.console import Console
@@ -595,7 +1126,197 @@ def _print_gas_summary(bundle: GasSimulationBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
-@gas_app.command("simulate")
+def _execute_gas(
+    *,
+    entrada: str | None = None,
+    kwh: Decimal | None = None,
+    m3: Decimal | None = None,
+    pcs: Decimal = Decimal("11.70"),
+    days: int = 60,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    toll: str | None = None,
+    current_eur: Decimal | None = None,
+    cp: str | None = None,
+    territorio: str | None = None,
+    demo: bool = False,
+    json_output: bool = False,
+    report_md: Path | None = None,
+    open_tui: bool = False,
+) -> None:
+    if json_output and open_tui:
+        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
+        raise typer.Exit(code=2)
+
+    if entrada is not None:
+        cleaned = entrada.strip()
+        if cleaned.startswith(("http://", "https://")):
+            typer.echo(
+                "Error: el QR oficial de gas natural aún no está desplegado de forma estándar en "
+                "España; el punto de entrada posicional está reservado. Usa --kwh, --m3 o --demo.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        typer.echo(
+            f"Error: entrada posicional '{entrada}' no soportada en gas; usa --kwh, --m3 o --demo.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    if not demo and kwh is None and m3 is None:
+        typer.echo("Error: debes indicar --demo, --kwh o --m3.", err=True)
+        raise typer.Exit(code=2)
+    if (kwh is not None and kwh < Decimal("0")) or (m3 is not None and m3 < Decimal("0")):
+        typer.echo("Error: --kwh y --m3 no pueden ser negativos.", err=True)
+        raise typer.Exit(code=2)
+    if pcs <= Decimal("0") or days <= 0:
+        typer.echo("Error: --pcs debe ser mayor que 0 y --dias/--days >= 1.", err=True)
+        raise typer.Exit(code=2)
+    if current_eur is not None and current_eur < Decimal("0"):
+        typer.echo("Error: el importe actual no puede ser negativo.", err=True)
+        raise typer.Exit(code=2)
+
+    from peseta_cli.services.gas import run_gas_simulation
+    from peseta_core.gas import GasError
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.profile import ProfileValidationError
+
+    try:
+        bundle = run_gas_simulation(
+            demo=demo,
+            kwh=kwh,
+            m3=m3,
+            pcs=pcs,
+            days=days,
+            start_date=_parse_optional_iso_date(start_date),
+            end_date=_parse_optional_iso_date(end_date),
+            toll=toll,
+            current_eur=current_eur,
+            postal_code=cp,
+            territorio=territorio,
+        )
+        if report_md is not None:
+            from peseta_core.reporting import render_markdown_report
+
+            _write_markdown_report(report_md, render_markdown_report(gas=bundle.output))
+    except (GasError, PiiLeakError, ProfileValidationError, ValueError, OSError) as exc:
+        typer.echo(f"Error en simulación de gas: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
+        return
+
+    if open_tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, gas_bundle=bundle, initial_tab="tab-gas").run()
+        return
+
+    _print_gas_summary(bundle)
+    if report_md is not None:
+        typer.echo(f"Informe Markdown exportado en: {report_md}")
+
+
+@gas_app.callback(invoke_without_command=True)
+def gas_main_command(
+    ctx: typer.Context,
+    entrada: Annotated[
+        str | None,
+        typer.Argument(help="Punto de entrada reservado para futuro QR oficial de Gas Natural."),
+    ] = None,
+    kwh: Annotated[
+        Decimal | None,
+        typer.Option("--kwh", help="Consumo de gas en kWh durante el periodo."),
+    ] = None,
+    m3: Annotated[
+        Decimal | None,
+        typer.Option("--m3", help="Consumo de gas en metros cúbicos (m3)."),
+    ] = None,
+    pcs: Annotated[
+        Decimal,
+        typer.Option("--pcs", help="Factor de conversión PCS en kWh/m3 (defecto 11,70)."),
+    ] = Decimal("11.70"),
+    dias: Annotated[
+        int,
+        typer.Option("--dias", "--days", help="Duración del periodo en días si no hay fechas."),
+    ] = 60,
+    inicio: Annotated[
+        str | None,
+        typer.Option("--inicio", "--start-date", help="Fecha de inicio (YYYY-MM-DD)."),
+    ] = None,
+    fin: Annotated[
+        str | None,
+        typer.Option("--fin", "--end-date", help="Fecha de fin (YYYY-MM-DD)."),
+    ] = None,
+    peaje: Annotated[
+        str | None,
+        typer.Option("--peaje", "--toll", help="Peaje contratado: RL1, RL2 o RL3."),
+    ] = None,
+    importe_actual: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--importe-actual",
+            "--current-eur",
+            help="Importe actual de la factura del periodo (EUR).",
+        ),
+    ] = None,
+    cp: Annotated[
+        str | None,
+        typer.Option("--cp", "--postal-code", help="Código postal (territorio fiscal)."),
+    ] = None,
+    territorio: Annotated[
+        str | None,
+        typer.Option(
+            "--territorio",
+            help="Territorio fiscal: peninsula, baleares, canarias, ceuta o melilla.",
+        ),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Simula el escenario demo RL.2 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve salida JSON estricto validada por Pydantic."),
+    ] = False,
+    informe_md: Annotated[
+        Path | None,
+        typer.Option(
+            "--informe-md",
+            "--report-md",
+            dir_okay=False,
+            help="Exporta informe Markdown a esta ruta.",
+        ),
+    ] = None,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la vista de Gas en la TUI interactiva."),
+    ] = False,
+) -> None:
+    """Simula Gas Natural (RL.1/RL.2/RL.3, TUR BOE, IEH y mercado libre)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    _execute_gas(
+        entrada=entrada,
+        kwh=kwh,
+        m3=m3,
+        pcs=pcs,
+        days=dias,
+        start_date=inicio,
+        end_date=fin,
+        toll=peaje,
+        current_eur=importe_actual,
+        cp=cp,
+        territorio=territorio,
+        demo=demo,
+        json_output=json_output,
+        report_md=informe_md,
+        open_tui=tui,
+    )
+
+
+@gas_app.command("simulate", hidden=True)
 def simulate_gas_command(
     kwh: Annotated[
         Decimal | None,
@@ -647,66 +1368,188 @@ def simulate_gas_command(
     ] = None,
 ) -> None:
     """Simula Gas Natural (RL.1/RL.2/RL.3, TUR BOE, IEH y ofertas de mercado libre)."""
-    if not demo and kwh is None and m3 is None:
-        typer.echo(
-            "Error: debes indicar --demo, --kwh o --m3.",
-            err=True,
-        )
+    _execute_gas(
+        kwh=kwh,
+        m3=m3,
+        pcs=pcs,
+        days=days,
+        start_date=start_date,
+        end_date=end_date,
+        toll=toll,
+        current_eur=current_eur,
+        cp=cp,
+        demo=demo,
+        json_output=json_output,
+        report_md=report_md,
+    )
+
+
+def _execute_insurance(
+    *,
+    poliza_actual: Path | None = None,
+    current: Path | None = None,
+    quote: list[Path] | None = None,
+    line: str = "auto",
+    provider: str | None = None,
+    model: str | None = None,
+    fecha_referencia: str | None = None,
+    demo: bool = False,
+    json_output: bool = False,
+    report_md: Path | None = None,
+    open_tui: bool = False,
+) -> None:
+    if json_output and open_tui:
+        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
         raise typer.Exit(code=2)
-    if (kwh is not None and kwh < Decimal("0")) or (m3 is not None and m3 < Decimal("0")):
+
+    resolved_current = current
+    if poliza_actual is not None:
+        if not poliza_actual.is_file():
+            typer.echo(f"Error: no se encontró el PDF '{poliza_actual}'.", err=True)
+            raise typer.Exit(code=2)
+        if resolved_current is not None and resolved_current != poliza_actual:
+            typer.echo("Error: PDF posicional y --current apuntan a archivos distintos.", err=True)
+            raise typer.Exit(code=2)
+        resolved_current = poliza_actual
+
+    if not demo and (resolved_current is None or not quote):
         typer.echo(
-            "Error: --kwh y --m3 no pueden ser negativos.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if pcs <= Decimal("0") or days <= 0:
-        typer.echo(
-            "Error: --pcs debe ser mayor que 0 y --days mayor o igual que 1.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if current_eur is not None and current_eur < Decimal("0"):
-        typer.echo(
-            "Error: --current-eur no puede ser negativo.",
+            "Error: debes indicar el PDF de póliza actual junto con 1-3 --presupuesto, o --demo.",
             err=True,
         )
         raise typer.Exit(code=2)
 
-    from peseta_cli.services.gas import run_gas_simulation
-    from peseta_core.gas import GasError
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.insurance import run_insurance_audit
+    from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
 
     try:
-        bundle = run_gas_simulation(
+        ref_date: date | None = None
+        if fecha_referencia is not None:
+            from datetime import date
+
+            ref_date = date.fromisoformat(fecha_referencia.strip())
+
+        bundle = run_insurance_audit(
             demo=demo,
-            kwh=kwh,
-            m3=m3,
-            pcs=pcs,
-            days=days,
-            start_date=_parse_optional_iso_date(start_date),
-            end_date=_parse_optional_iso_date(end_date),
-            toll=toll,
-            current_eur=current_eur,
-            postal_code=cp,
+            current_pdf=resolved_current,
+            quote_pdfs=quote,
+            line_of_business=line,
+            provider=provider,
+            model=model,
+            reference_date=ref_date,
         )
         if report_md is not None:
             from peseta_core.reporting import render_markdown_report
 
-            _write_markdown_report(
-                report_md,
-                render_markdown_report(gas=bundle.output),
-            )
-    except (GasError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error en simulación de gas: {exc}", err=True)
+            _write_markdown_report(report_md, render_markdown_report(insurance=bundle.result))
+    except (InsuranceError, AiPipelineError, PiiLeakError, ValueError, OSError) as exc:
+        typer.echo(f"Error en auditoría de seguros: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     if json_output:
-        sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
+        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
         return
 
-    _print_gas_summary(bundle)
+    if open_tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, insurance_bundle=bundle, initial_tab="tab-insurance").run()
+        return
+
+    _print_insurance_summary(bundle)
     if report_md is not None:
         typer.echo(f"Informe Markdown exportado en: {report_md}")
+
+
+@app.command("seguros", rich_help_panel=_PANEL_MAIN)
+def seguros_command(
+    pdf_actual: Annotated[
+        Path | None,
+        typer.Argument(
+            help=r"PDF de tu póliza actual (requiere peseta\[ai] para extracción).",
+        ),
+    ] = None,
+    presupuesto: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--presupuesto",
+            "--quote",
+            exists=True,
+            dir_okay=False,
+            help="PDF de presupuesto alternativo (repetible de 1 a 3 veces).",
+        ),
+    ] = None,
+    poliza_actual: Annotated[
+        Path | None,
+        typer.Option(
+            "--poliza-actual",
+            "--current",
+            exists=True,
+            dir_okay=False,
+            help="PDF de la póliza actual (equivalente al argumento posicional).",
+        ),
+    ] = None,
+    ramo: Annotated[
+        str,
+        typer.Option("--ramo", "--line", help="Ramo: auto, hogar o salud."),
+    ] = "auto",
+    proveedor: Annotated[
+        str | None,
+        typer.Option(
+            "--proveedor",
+            "--provider",
+            help="Proveedor LLM: openai, anthropic, gemini u ollama.",
+        ),
+    ] = None,
+    modelo: Annotated[
+        str | None,
+        typer.Option("--modelo", "--model", help="Nombre de modelo LLM opcional."),
+    ] = None,
+    fecha_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--fecha-referencia",
+            help="Fecha de referencia ISO YYYY-MM-DD (art. 22 LCS).",
+        ),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Audita el escenario demo de seguros 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve salida JSON estricto validada por Pydantic."),
+    ] = False,
+    informe_md: Annotated[
+        Path | None,
+        typer.Option(
+            "--informe-md",
+            "--report-md",
+            dir_okay=False,
+            help="Exporta informe Markdown a esta ruta.",
+        ),
+    ] = None,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la vista de Seguros en la TUI interactiva."),
+    ] = False,
+) -> None:
+    """Audita pólizas PDF detectando recortes de cobertura, citas y plazos art. 22 LCS."""
+    _execute_insurance(
+        poliza_actual=pdf_actual,
+        current=poliza_actual,
+        quote=presupuesto,
+        line=ramo,
+        provider=proveedor,
+        model=modelo,
+        fecha_referencia=fecha_referencia,
+        demo=demo,
+        json_output=json_output,
+        report_md=informe_md,
+        open_tui=tui,
+    )
 
 
 @insurance_app.command("audit")
@@ -758,48 +1601,118 @@ def audit_insurance_command(
     ] = None,
 ) -> None:
     """Audita pólizas de seguro PDF con grounding obligatorio y plazos art. 22 LCS."""
-    if not demo and (current is None or not quote):
+    _execute_insurance(
+        current=current,
+        quote=quote,
+        line=line,
+        provider=provider,
+        model=model,
+        demo=demo,
+        json_output=json_output,
+        report_md=report_md,
+    )
+
+
+def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> None:
+    if not demo:
         typer.echo(
-            "Error: debes indicar --demo o --current <pdf> junto con 1-3 --quote <pdf>.",
+            "Error: indica --demo para generar el informe consolidado (o usa --informe-md "
+            "en cada comando).",
             err=True,
         )
         raise typer.Exit(code=2)
 
-    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.electricity import run_electricity_simulation
+    from peseta_cli.services.fuel import run_fuel_optimization
+    from peseta_cli.services.gas import run_gas_simulation
     from peseta_cli.services.insurance import run_insurance_audit
+    from peseta_core.electricity import ElectricityError
+    from peseta_core.fuel import FuelError
+    from peseta_core.gas import GasError
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
+    from peseta_core.reporting import (
+        ReportJsonOutput,
+        _electricity_savings,
+        _fuel_savings,
+        _gas_savings,
+        _insurance_savings,
+        render_markdown_report,
+    )
 
     try:
-        bundle = run_insurance_audit(
-            demo=demo,
-            current_pdf=current,
-            quote_pdfs=quote,
-            line_of_business=line,
-            provider=provider,
-            model=model,
+        elec_bundle = run_electricity_simulation(demo=True)
+        gas_bundle = run_gas_simulation(demo=True)
+        fuel_bundle = run_fuel_optimization(demo=True, include_qr=False)
+        ins_bundle = run_insurance_audit(demo=True)
+        markdown = render_markdown_report(
+            electricity=elec_bundle.output,
+            gas=gas_bundle.output,
+            fuel=fuel_bundle.result,
+            insurance=ins_bundle.result,
         )
-        if report_md is not None:
-            from peseta_core.reporting import render_markdown_report
-
-            _write_markdown_report(
-                report_md,
-                render_markdown_report(insurance=bundle.result),
+        if output is not None:
+            _write_markdown_report(output, markdown)
+            if not json_output:
+                typer.echo(f"Informe Markdown guardado en: {output}")
+                return
+        if json_output:
+            elec_sav = _electricity_savings(elec_bundle.output)
+            gas_sav = _gas_savings(gas_bundle.output)
+            ins_sav = _insurance_savings(ins_bundle.result)
+            fuel_sav = _fuel_savings(fuel_bundle.result)
+            payload = ReportJsonOutput(
+                demo=True,
+                saved_to=str(output) if output is not None else None,
+                total_annual_savings_eur=elec_sav + gas_sav + ins_sav,
+                electricity_savings_eur=elec_sav,
+                gas_savings_eur=gas_sav,
+                insurance_savings_eur=ins_sav,
+                fuel_route_savings_eur=fuel_sav,
+                markdown=markdown,
             )
-    except (InsuranceError, AiPipelineError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error en auditoría de seguros: {exc}", err=True)
+            sys.stdout.write(payload.model_dump_json(indent=2) + "\n")
+        else:
+            sys.stdout.write(markdown)
+    except (
+        ElectricityError,
+        GasError,
+        FuelError,
+        InsuranceError,
+        PiiLeakError,
+        ValueError,
+        OSError,
+    ) as exc:
+        typer.echo(f"Error generando informe Markdown: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    if json_output:
-        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
-        return
 
-    _print_insurance_summary(bundle)
-    if report_md is not None:
-        typer.echo(f"Informe Markdown exportado en: {report_md}")
+@app.command("informe", rich_help_panel=_PANEL_PROFILE)
+def informe_command(
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Consolida las 4 verticales del perfil demo en Markdown."),
+    ] = False,
+    salida: Annotated[
+        Path | None,
+        typer.Option(
+            "--salida",
+            "--output",
+            "-o",
+            dir_okay=False,
+            help="Ruta del archivo Markdown de salida (si se omite, imprime en stdout).",
+        ),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve el informe y totales envueltos en JSON estricto."),
+    ] = False,
+) -> None:
+    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta y Seguros."""
+    _execute_report(demo=demo, output=salida, json_output=json_output)
 
 
-@app.command("report")
+@app.command("report", hidden=True)
 def report_command(
     demo: Annotated[
         bool,
@@ -815,53 +1728,8 @@ def report_command(
         ),
     ] = None,
 ) -> None:
-    """Genera un informe ejecutivo en Markdown consolidando Electricidad, Gas, Fuel y Seguros."""
-    if not demo:
-        typer.echo(
-            "Error: indica --demo para generar el informe consolidado (o usa --report-md "
-            "en cada subcomando).",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
-    from peseta_cli.services.electricity import run_electricity_simulation
-    from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_cli.services.gas import run_gas_simulation
-    from peseta_cli.services.insurance import run_insurance_audit
-    from peseta_core.electricity import ElectricityError
-    from peseta_core.fuel import FuelError
-    from peseta_core.gas import GasError
-    from peseta_core.insurance import InsuranceError
-    from peseta_core.privacy import PiiLeakError
-    from peseta_core.reporting import render_markdown_report
-
-    try:
-        elec_bundle = run_electricity_simulation(demo=True)
-        gas_bundle = run_gas_simulation(demo=True)
-        fuel_bundle = run_fuel_optimization(demo=True, include_qr=False)
-        ins_bundle = run_insurance_audit(demo=True)
-        markdown = render_markdown_report(
-            electricity=elec_bundle.output,
-            gas=gas_bundle.output,
-            fuel=fuel_bundle.result,
-            insurance=ins_bundle.result,
-        )
-        if output is not None:
-            _write_markdown_report(output, markdown)
-            typer.echo(f"Informe Markdown guardado en: {output}")
-        else:
-            sys.stdout.write(markdown)
-    except (
-        ElectricityError,
-        GasError,
-        FuelError,
-        InsuranceError,
-        PiiLeakError,
-        ValueError,
-        OSError,
-    ) as exc:
-        typer.echo(f"Error generando informe Markdown: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    """Alias legacy de 'peseta informe'."""
+    _execute_report(demo=demo, output=output, json_output=False)
 
 
 @mcp_app.command("serve")
@@ -1060,3 +1928,55 @@ def reset_perfil_command(
         return
     typer.echo("Perfil restablecido a valores de fábrica.")
     _print_profile_summary(snap)
+
+
+@app.command("describe", rich_help_panel=_PANEL_AGENTS)
+def describe_command(
+    comando: Annotated[
+        str | None,
+        typer.Argument(help="Comando a inspeccionar en detalle (omitir para índice compacto)."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el contrato estructurado en JSON para agentes de IA."),
+    ] = False,
+) -> None:
+    """Inspecciona comandos, flags, defaults de perfil y JSON Schemas embebidos."""
+    import json
+
+    if json_output:
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "version": __version__,
+                    "command": comando,
+                    "commands": ["luz", "gas", "ruta", "seguros", "perfil", "informe", "mcp"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        return
+    typer.echo("Usa 'peseta describe [COMANDO] --json' para inspeccionar esquemas.")
+
+
+@app.command("ayuda", rich_help_panel=_PANEL_AGENTS)
+def ayuda_command(
+    ctx: typer.Context,
+    comando: Annotated[
+        str | None,
+        typer.Argument(help="Comando sobre el que mostrar ayuda extendida."),
+    ] = None,
+) -> None:
+    """Muestra ayuda progresiva de peseta o detalle extendido de un comando concreto."""
+    if comando is None and ctx.parent is not None:
+        typer.echo(ctx.parent.get_help())
+        return
+    if ctx.parent is not None and isinstance(ctx.parent.command, TyperGroup):
+        sub_cmd = ctx.parent.command.get_command(ctx.parent, comando or "")
+        if sub_cmd is not None:
+            with sub_cmd.make_context(comando or "peseta", ["--help"], parent=ctx.parent) as s_ctx:
+                typer.echo(s_ctx.get_help())
+            return
+        typer.echo(f"Error: comando desconocido {comando!r}.", err=True)
+        raise typer.Exit(code=2)

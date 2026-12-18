@@ -92,14 +92,14 @@ class HelpModalScreen(ModalScreen[None]):
         content = (
             "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
-            "  • [bold]1 / 2 / 3 / 4[/bold]  Cambiar entre Electricidad, Fuel, Seguros y Gas\n"
+            "  • [bold]1 / 2 / 3 / 4[/bold]  Cambiar entre Luz, Ruta, Seguros y Gas\n"
             "  • [bold]↑ / ↓[/bold]          Navegar por filas de tarifas, paradas o pólizas\n"
             "  • [bold]r[/bold]              Alternar detalle de subperiodos fiscales\n"
             "  • [bold]?[/bold]              Abrir o cerrar esta pantalla de ayuda\n"
             "  • [bold]q[/bold]              Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
-            "  1. [cyan]Electricidad 2.0TD[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
-            "  2. [cyan]Carburantes[/cyan]: paradas en ruta con desvío real, ahorro y QR Maps\n"
+            "  1. [cyan]Luz (2.0TD)[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
+            "  2. [cyan]Ruta (Carburantes)[/cyan]: paradas en ruta con desvío real y QR Maps\n"
             "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
             "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
@@ -124,8 +124,8 @@ class PesetaApp(App[None]):
         Binding("q", "quit", "Salir"),
         Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
         Binding("question_mark", "show_help", "Ayuda", key_display="?"),
-        Binding("1", "show_tab('tab-electricity')", "Electricidad"),
-        Binding("2", "show_tab('tab-fuel')", "Carburantes"),
+        Binding("1", "show_tab('tab-electricity')", "Luz"),
+        Binding("2", "show_tab('tab-fuel')", "Ruta"),
         Binding("3", "show_tab('tab-insurance')", "Seguros"),
         Binding("4", "show_tab('tab-gas')", "Gas"),
     ]
@@ -203,6 +203,7 @@ class PesetaApp(App[None]):
         fuel_bundle: FuelOptimizationBundle | None = None,
         insurance_bundle: InsuranceAuditBundle | None = None,
         gas_bundle: GasSimulationBundle | None = None,
+        initial_tab: str = "tab-electricity",
     ) -> None:
         super().__init__()
         self._demo = demo
@@ -210,6 +211,7 @@ class PesetaApp(App[None]):
         self._fuel_bundle = fuel_bundle
         self._insurance_bundle = insurance_bundle
         self._gas_bundle = gas_bundle
+        self._initial_tab = initial_tab
         self._detailed_breakdown = False
         self._row_offer_ids: list[str] = []
         self._selected_offer_id: str | None = None
@@ -225,8 +227,8 @@ class PesetaApp(App[None]):
         yield Header(show_clock=False)
         yield Static("", id="global-summary-bar")
 
-        with TabbedContent(id="main-tabs", initial="tab-electricity"):
-            with TabPane("Electricidad", id="tab-electricity"):
+        with TabbedContent(id="main-tabs", initial=self._initial_tab):
+            with TabPane("Luz", id="tab-electricity"):
                 with Horizontal(id="kpi-row"):
                     yield Static("", id="kpi-annual-spend", classes="kpi-card")
                     yield Static("", id="kpi-best-offer", classes="kpi-card")
@@ -237,7 +239,7 @@ class PesetaApp(App[None]):
                     yield Static("", id="fiscal-breakdown", classes="detail-box")
                     yield Static("", id="warnings-panel", classes="detail-box")
 
-            with TabPane("Carburantes", id="tab-fuel"):
+            with TabPane("Ruta", id="tab-fuel"):
                 with Horizontal(id="fuel-kpi-row"):
                     yield Static("", id="fuel-kpi-route", classes="kpi-card")
                     yield Static("", id="fuel-kpi-cost", classes="kpi-card")
@@ -302,8 +304,13 @@ class PesetaApp(App[None]):
         self._render_insurance_view()
         self._render_gas_view()
 
-        table = self.query_one("#tariffs-table", DataTable)
-        table.focus()
+        focus_map = {
+            "tab-electricity": "#tariffs-table",
+            "tab-fuel": "#fuel-table",
+            "tab-insurance": "#insurance-table",
+            "tab-gas": "#gas-table",
+        }
+        self.query_one(focus_map.get(self._initial_tab, "#tariffs-table"), DataTable).focus()
 
     def _render_global_summary(self) -> None:
         elec_sav = Decimal("0.00")
@@ -340,8 +347,7 @@ class PesetaApp(App[None]):
     def _render_kpis(self) -> None:
         if self._bundle is None:
             self.query_one("#kpi-annual-spend", Static).update(
-                "[bold #38bdf8]Gasto anual actual[/bold #38bdf8]\n"
-                "Ejecuta 'peseta electricity simulate' o '--demo'"
+                "[bold #38bdf8]Gasto anual actual[/bold #38bdf8]\nEjecuta 'peseta luz' o '--demo'"
             )
             self.query_one("#kpi-best-offer", Static).update(
                 "[bold #38bdf8]Mejor oferta[/bold #38bdf8]\n—"
@@ -468,7 +474,7 @@ class PesetaApp(App[None]):
                 "Sin simulación eléctrica cargada en esta sesión."
             )
             self.query_one("#warnings-panel", Static).update(
-                "Usa 'peseta --demo' o 'peseta electricity simulate --qr ...'."
+                "Usa 'peseta --demo' o 'peseta luz <QR/PDF/CSV>'."
             )
             return
 
@@ -499,7 +505,7 @@ class PesetaApp(App[None]):
 
         if self._fuel_bundle is None:
             self.query_one("#fuel-kpi-route", Static).update(
-                "[bold #38bdf8]Ruta[/bold #38bdf8]\nEjecuta 'peseta fuel optimize' o '--demo'"
+                "[bold #38bdf8]Ruta[/bold #38bdf8]\nEjecuta 'peseta ruta' o '--demo'"
             )
             self.query_one("#fuel-kpi-cost", Static).update(
                 "[bold #38bdf8]Coste neto[/bold #38bdf8]\n—"
@@ -662,8 +668,7 @@ class PesetaApp(App[None]):
 
         if self._insurance_bundle is None:
             self.query_one("#ins-kpi-current", Static).update(
-                "[bold #38bdf8]Póliza actual[/bold #38bdf8]\n"
-                "Ejecuta 'peseta insurance audit' o '--demo'"
+                "[bold #38bdf8]Póliza actual[/bold #38bdf8]\nEjecuta 'peseta seguros' o '--demo'"
             )
             self.query_one("#ins-kpi-best", Static).update(
                 "[bold #38bdf8]Mejor presupuesto[/bold #38bdf8]\n—"
@@ -862,8 +867,7 @@ class PesetaApp(App[None]):
 
         if self._gas_bundle is None:
             self.query_one("#gas-kpi-spend", Static).update(
-                "[bold #38bdf8]Gasto anual gas[/bold #38bdf8]\n"
-                "Ejecuta 'peseta gas simulate' o '--demo'"
+                "[bold #38bdf8]Gasto anual gas[/bold #38bdf8]\nEjecuta 'peseta gas' o '--demo'"
             )
             self.query_one("#gas-kpi-best", Static).update(
                 "[bold #38bdf8]Mejor tarifa / TUR[/bold #38bdf8]\n—"

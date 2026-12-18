@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel
 
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult
@@ -400,3 +403,18 @@ def render_markdown_report(
     markdown = "\n".join(lines).rstrip() + "\n"
     assert_no_pii(markdown, context="Markdown executive report")
     return markdown
+
+
+class ReportJsonOutput(BaseModel):
+    """Contrato JSON estructurado emitido por `peseta informe --json`."""
+
+    schema_version: str = "1.0"
+    format: Literal["markdown"] = "markdown"
+    demo: bool = True
+    saved_to: str | None = None
+    total_annual_savings_eur: Decimal
+    electricity_savings_eur: Decimal
+    gas_savings_eur: Decimal
+    insurance_savings_eur: Decimal
+    fuel_route_savings_eur: Decimal
+    markdown: str
