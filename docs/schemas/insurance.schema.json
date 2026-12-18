@@ -1,0 +1,590 @@
+{
+  "$defs": {
+    "CoverageItem": {
+      "description": "Cobertura individual declarada en Condiciones Particulares.",
+      "properties": {
+        "coverage_key": {
+          "minLength": 1,
+          "title": "Coverage Key",
+          "type": "string"
+        },
+        "deductible_eur": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundedField_Decimal_"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "included": {
+          "default": true,
+          "title": "Included",
+          "type": "boolean"
+        },
+        "insured_capital_eur": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundedField_Decimal_"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit_notes": {
+          "default": "",
+          "title": "Limit Notes",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "page_number": {
+          "minimum": 1,
+          "title": "Page Number",
+          "type": "integer"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "title": "Source Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "coverage_key",
+        "name",
+        "source_quote",
+        "page_number"
+      ],
+      "title": "CoverageItem",
+      "type": "object"
+    },
+    "ExclusionClause": {
+      "description": "Exclusión relevante o limitación detectada en Condiciones Generales.",
+      "properties": {
+        "category": {
+          "minLength": 1,
+          "title": "Category",
+          "type": "string"
+        },
+        "page_number": {
+          "minimum": 1,
+          "title": "Page Number",
+          "type": "integer"
+        },
+        "severity": {
+          "default": "medium",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "summary",
+        "source_quote",
+        "page_number"
+      ],
+      "title": "ExclusionClause",
+      "type": "object"
+    },
+    "GroundedField_Decimal_": {
+      "properties": {
+        "page_number": {
+          "minimum": 1,
+          "title": "Page Number",
+          "type": "integer"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source_quote",
+        "page_number"
+      ],
+      "title": "GroundedField[Decimal]",
+      "type": "object"
+    },
+    "GroundedField_date_": {
+      "properties": {
+        "page_number": {
+          "minimum": 1,
+          "title": "Page Number",
+          "type": "integer"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "value": {
+          "format": "date",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source_quote",
+        "page_number"
+      ],
+      "title": "GroundedField[date]",
+      "type": "object"
+    },
+    "GroundedField_str_": {
+      "properties": {
+        "page_number": {
+          "minimum": 1,
+          "title": "Page Number",
+          "type": "integer"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source_quote",
+        "page_number"
+      ],
+      "title": "GroundedField[str]",
+      "type": "object"
+    },
+    "InsurancePolicyExtracted": {
+      "description": "Póliza de seguro estructurada y anclada con citas por página (sin PII).",
+      "properties": {
+        "general_conditions": {
+          "$ref": "#/$defs/PolicyGeneralConditions"
+        },
+        "particular_conditions": {
+          "$ref": "#/$defs/PolicyParticularConditions"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "particular_conditions"
+      ],
+      "title": "InsurancePolicyExtracted",
+      "type": "object"
+    },
+    "LegalNoticeDeadlines": {
+      "description": "Plazos legales deterministas de preaviso (art. 22 Ley 50/1980).",
+      "properties": {
+        "days_until_cancel_deadline": {
+          "title": "Days Until Cancel Deadline",
+          "type": "integer"
+        },
+        "days_until_insurer_notice_deadline": {
+          "title": "Days Until Insurer Notice Deadline",
+          "type": "integer"
+        },
+        "expiry_date": {
+          "format": "date",
+          "title": "Expiry Date",
+          "type": "string"
+        },
+        "insurer_notice_deadline": {
+          "format": "date",
+          "title": "Insurer Notice Deadline",
+          "type": "string"
+        },
+        "legal_reference": {
+          "default": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro",
+          "title": "Legal Reference",
+          "type": "string"
+        },
+        "policyholder_cancel_deadline": {
+          "format": "date",
+          "title": "Policyholder Cancel Deadline",
+          "type": "string"
+        },
+        "reference_date": {
+          "format": "date",
+          "title": "Reference Date",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "SAFE",
+            "URGENT",
+            "WINDOW_CLOSED"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiry_date",
+        "reference_date",
+        "policyholder_cancel_deadline",
+        "insurer_notice_deadline",
+        "days_until_cancel_deadline",
+        "days_until_insurer_notice_deadline",
+        "status"
+      ],
+      "title": "LegalNoticeDeadlines",
+      "type": "object"
+    },
+    "PolicyComparisonItem": {
+      "description": "Resultado comparativo determinista de un presupuesto frente a la póliza actual.",
+      "properties": {
+        "added_coverages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Added Coverages",
+          "type": "array"
+        },
+        "annual_premium_eur": {
+          "title": "Annual Premium Eur",
+          "type": "string"
+        },
+        "annual_savings_eur": {
+          "title": "Annual Savings Eur",
+          "type": "string"
+        },
+        "coverage_alerts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Coverage Alerts",
+          "type": "array"
+        },
+        "deductible_diff_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deductible Diff Eur"
+        },
+        "dropped_coverages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dropped Coverages",
+          "type": "array"
+        },
+        "general_deductible_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "General Deductible Eur"
+        },
+        "has_coverage_trap": {
+          "default": false,
+          "title": "Has Coverage Trap",
+          "type": "boolean"
+        },
+        "high_severity_exclusions": {
+          "items": {
+            "$ref": "#/$defs/ExclusionClause"
+          },
+          "title": "High Severity Exclusions",
+          "type": "array"
+        },
+        "insurer": {
+          "title": "Insurer",
+          "type": "string"
+        },
+        "new_exclusions_count": {
+          "default": 0,
+          "title": "New Exclusions Count",
+          "type": "integer"
+        },
+        "policy": {
+          "$ref": "#/$defs/InsurancePolicyExtracted"
+        },
+        "premium_diff_eur": {
+          "title": "Premium Diff Eur",
+          "type": "string"
+        },
+        "product_name": {
+          "title": "Product Name",
+          "type": "string"
+        },
+        "quote_id": {
+          "title": "Quote Id",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "reduced_capitals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reduced Capitals",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rank",
+        "quote_id",
+        "insurer",
+        "product_name",
+        "annual_premium_eur",
+        "premium_diff_eur",
+        "annual_savings_eur",
+        "policy"
+      ],
+      "title": "PolicyComparisonItem",
+      "type": "object"
+    },
+    "PolicyGeneralConditions": {
+      "description": "Bloque de Condiciones Generales (exclusiones, carencias y sublímites).",
+      "properties": {
+        "exclusions": {
+          "items": {
+            "$ref": "#/$defs/ExclusionClause"
+          },
+          "title": "Exclusions",
+          "type": "array"
+        },
+        "special_limits": {
+          "items": {
+            "$ref": "#/$defs/GroundedField_str_"
+          },
+          "title": "Special Limits",
+          "type": "array"
+        },
+        "waiting_periods": {
+          "items": {
+            "$ref": "#/$defs/GroundedField_str_"
+          },
+          "title": "Waiting Periods",
+          "type": "array"
+        }
+      },
+      "title": "PolicyGeneralConditions",
+      "type": "object"
+    },
+    "PolicyParticularConditions": {
+      "description": "Bloque de Condiciones Particulares (prima, fechas, capitales y coberturas).",
+      "properties": {
+        "annual_premium_eur": {
+          "$ref": "#/$defs/GroundedField_Decimal_"
+        },
+        "coverages": {
+          "items": {
+            "$ref": "#/$defs/CoverageItem"
+          },
+          "title": "Coverages",
+          "type": "array"
+        },
+        "expiry_date": {
+          "$ref": "#/$defs/GroundedField_date_"
+        },
+        "general_deductible_eur": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundedField_Decimal_"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "insured_capitals": {
+          "additionalProperties": {
+            "$ref": "#/$defs/GroundedField_Decimal_"
+          },
+          "title": "Insured Capitals",
+          "type": "object"
+        },
+        "insurer": {
+          "minLength": 1,
+          "title": "Insurer",
+          "type": "string"
+        },
+        "line_of_business": {
+          "enum": [
+            "AUTO",
+            "HOME",
+            "HEALTH"
+          ],
+          "title": "Line Of Business",
+          "type": "string"
+        },
+        "policy_label": {
+          "default": "",
+          "title": "Policy Label",
+          "type": "string"
+        },
+        "product_name": {
+          "minLength": 1,
+          "title": "Product Name",
+          "type": "string"
+        },
+        "start_date": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundedField_date_"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "insurer",
+        "product_name",
+        "line_of_business",
+        "annual_premium_eur",
+        "expiry_date"
+      ],
+      "title": "PolicyParticularConditions",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contrato completo validado para la auditoría y comparativa de pólizas.",
+  "properties": {
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "best_annual_savings_eur": {
+      "default": "0.00",
+      "title": "Best Annual Savings Eur",
+      "type": "string"
+    },
+    "best_quote": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyComparisonItem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "comparisons": {
+      "items": {
+        "$ref": "#/$defs/PolicyComparisonItem"
+      },
+      "title": "Comparisons",
+      "type": "array"
+    },
+    "current_policy": {
+      "$ref": "#/$defs/InsurancePolicyExtracted"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "grounding_verified": {
+      "default": true,
+      "title": "Grounding Verified",
+      "type": "boolean"
+    },
+    "legal_deadlines": {
+      "$ref": "#/$defs/LegalNoticeDeadlines"
+    },
+    "line_of_business": {
+      "enum": [
+        "AUTO",
+        "HOME",
+        "HEALTH"
+      ],
+      "title": "Line Of Business",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "line_of_business",
+    "source",
+    "current_policy",
+    "legal_deadlines"
+  ],
+  "title": "InsuranceAuditResult",
+  "type": "object"
+}

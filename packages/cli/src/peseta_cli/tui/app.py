@@ -274,8 +274,8 @@ class PesetaApp(App[None]):
 
     def on_mount(self) -> None:
         """Carga las vistas iniciales al montar la aplicación."""
-        if self._bundle is None:
-            self._bundle = run_electricity_simulation(demo=self._demo)
+        if self._bundle is None and self._demo:
+            self._bundle = run_electricity_simulation(demo=True)
         if self._fuel_bundle is None and self._demo:
             self._fuel_bundle = run_fuel_optimization(demo=True)
         if self._insurance_bundle is None and self._demo:
@@ -283,10 +283,11 @@ class PesetaApp(App[None]):
         if self._gas_bundle is None and self._demo:
             self._gas_bundle = run_gas_simulation(demo=True)
 
+        profile = self._bundle.profile_label if self._bundle is not None else "Sesión vacía"
         if self._demo:
-            self.sub_title = f"MODO DEMO OFFLINE · {self._bundle.profile_label}"
+            self.sub_title = f"MODO DEMO OFFLINE · {profile}"
         else:
-            self.sub_title = self._bundle.profile_label
+            self.sub_title = profile
 
         self._render_global_summary()
         self._render_kpis()
@@ -337,7 +338,22 @@ class PesetaApp(App[None]):
         )
 
     def _render_kpis(self) -> None:
-        assert self._bundle is not None
+        if self._bundle is None:
+            self.query_one("#kpi-annual-spend", Static).update(
+                "[bold #38bdf8]Gasto anual actual[/bold #38bdf8]\n"
+                "Ejecuta 'peseta electricity simulate' o '--demo'"
+            )
+            self.query_one("#kpi-best-offer", Static).update(
+                "[bold #38bdf8]Mejor oferta[/bold #38bdf8]\n—"
+            )
+            self.query_one("#kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro potencial anual[/bold #4ade80]\n—"
+            )
+            self.query_one("#kpi-power", Static).update(
+                "[bold #38bdf8]Potencia contratada[/bold #38bdf8]\n—"
+            )
+            return
+
         out = self._bundle.output
         report = out.report
         proj_tag = " (proy.)" if out.is_annual_projection else ""
@@ -384,7 +400,6 @@ class PesetaApp(App[None]):
         )
 
     def _populate_table(self) -> None:
-        assert self._bundle is not None
         table: DataTable[str] = self.query_one("#tariffs-table", DataTable)
         table.clear(columns=True)
         table.add_columns(
@@ -397,6 +412,8 @@ class PesetaApp(App[None]):
             "Ahorro/año (EUR)",
         )
         self._row_offer_ids = []
+        if self._bundle is None:
+            return
         for item in self._bundle.output.report.comparisons:
             self._row_offer_ids.append(item.offer_id)
             table.add_row(
@@ -446,7 +463,15 @@ class PesetaApp(App[None]):
         widget.update("\n".join(lines))
 
     def _render_warnings(self) -> None:
-        assert self._bundle is not None
+        if self._bundle is None:
+            self.query_one("#fiscal-breakdown", Static).update(
+                "Sin simulación eléctrica cargada en esta sesión."
+            )
+            self.query_one("#warnings-panel", Static).update(
+                "Usa 'peseta --demo' o 'peseta electricity simulate --qr ...'."
+            )
+            return
+
         out = self._bundle.output
         lines = ["[bold #fbbf24]Avisos y supuestos[/bold #fbbf24]"]
         if out.projection_note:

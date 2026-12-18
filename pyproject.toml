@@ -31,6 +31,7 @@ dev = [
     "pyyaml>=6.0",
     "bandit>=1.8",
     "pip-audit>=2.7",
+    "jsonschema>=4.23",
 ]
 evals = [
     "fpdf2>=2.8",

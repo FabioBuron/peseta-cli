@@ -1,0 +1,533 @@
+{
+  "$defs": {
+    "BillSimulationResult": {
+      "description": "Resultado completo de la simulación determinista de una factura 2.0TD.",
+      "properties": {
+        "annualized_eur": {
+          "title": "Annualized Eur",
+          "type": "string"
+        },
+        "billing_days": {
+          "title": "Billing Days",
+          "type": "integer"
+        },
+        "bono_social_discount_eur": {
+          "title": "Bono Social Discount Eur",
+          "type": "string"
+        },
+        "bono_social_financing_eur": {
+          "title": "Bono Social Financing Eur",
+          "type": "string"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        },
+        "energy_eur": {
+          "title": "Energy Eur",
+          "type": "string"
+        },
+        "iee_eur": {
+          "title": "Iee Eur",
+          "type": "string"
+        },
+        "marketer": {
+          "title": "Marketer",
+          "type": "string"
+        },
+        "meter_rental_eur": {
+          "title": "Meter Rental Eur",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "fixed_24h",
+            "three_periods",
+            "indexed",
+            "pvpc"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "power_eur": {
+          "title": "Power Eur",
+          "type": "string"
+        },
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "subperiods": {
+          "items": {
+            "$ref": "#/$defs/SubperiodBreakdown"
+          },
+          "title": "Subperiods",
+          "type": "array"
+        },
+        "tariff_id": {
+          "title": "Tariff Id",
+          "type": "string"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        },
+        "territory": {
+          "enum": [
+            "PENINSULA_BALEARES",
+            "CANARIAS",
+            "CEUTA",
+            "MELILLA"
+          ],
+          "title": "Territory",
+          "type": "string"
+        },
+        "total_eur": {
+          "title": "Total Eur",
+          "type": "string"
+        },
+        "total_kwh": {
+          "title": "Total Kwh",
+          "type": "string"
+        },
+        "vat_eur": {
+          "title": "Vat Eur",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tariff_id",
+        "marketer",
+        "tariff_name",
+        "mode",
+        "start_date",
+        "end_date",
+        "billing_days",
+        "territory",
+        "total_kwh",
+        "power_eur",
+        "energy_eur",
+        "bono_social_financing_eur",
+        "bono_social_discount_eur",
+        "iee_eur",
+        "meter_rental_eur",
+        "vat_eur",
+        "total_eur",
+        "annualized_eur",
+        "subperiods"
+      ],
+      "title": "BillSimulationResult",
+      "type": "object"
+    },
+    "PowerRecommendation": {
+      "description": "Recomendación de potencia contratada en múltiplos de 0,1 kW.",
+      "properties": {
+        "confidence": {
+          "enum": [
+            "exact",
+            "orientativo"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "current_p1_kw": {
+          "title": "Current P1 Kw",
+          "type": "string"
+        },
+        "current_p2_kw": {
+          "title": "Current P2 Kw",
+          "type": "string"
+        },
+        "estimated_annual_savings_eur": {
+          "title": "Estimated Annual Savings Eur",
+          "type": "string"
+        },
+        "observed_max_p1_kw": {
+          "title": "Observed Max P1 Kw",
+          "type": "string"
+        },
+        "observed_max_p2_kw": {
+          "title": "Observed Max P2 Kw",
+          "type": "string"
+        },
+        "recommended_p1_kw": {
+          "title": "Recommended P1 Kw",
+          "type": "string"
+        },
+        "recommended_p2_kw": {
+          "title": "Recommended P2 Kw",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "current_p1_kw",
+        "current_p2_kw",
+        "recommended_p1_kw",
+        "recommended_p2_kw",
+        "observed_max_p1_kw",
+        "observed_max_p2_kw",
+        "confidence",
+        "estimated_annual_savings_eur"
+      ],
+      "title": "PowerRecommendation",
+      "type": "object"
+    },
+    "SimulationReport": {
+      "description": "Informe comparativo de tarifas y potencia óptima para un suministro 2.0TD.",
+      "properties": {
+        "baseline_annualized_eur": {
+          "title": "Baseline Annualized Eur",
+          "type": "string"
+        },
+        "baseline_total_eur": {
+          "title": "Baseline Total Eur",
+          "type": "string"
+        },
+        "best_offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TariffComparisonItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "comparisons": {
+          "items": {
+            "$ref": "#/$defs/TariffComparisonItem"
+          },
+          "title": "Comparisons",
+          "type": "array"
+        },
+        "power_recommendation": {
+          "$ref": "#/$defs/PowerRecommendation"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "baseline_total_eur",
+        "baseline_annualized_eur",
+        "best_offer",
+        "comparisons",
+        "power_recommendation"
+      ],
+      "title": "SimulationReport",
+      "type": "object"
+    },
+    "SubperiodBreakdown": {
+      "description": "Desglose fiscal exacto de un subperiodo continuo de facturación.",
+      "properties": {
+        "bono_social_discount_eur": {
+          "title": "Bono Social Discount Eur",
+          "type": "string"
+        },
+        "bono_social_financing_eur": {
+          "title": "Bono Social Financing Eur",
+          "type": "string"
+        },
+        "days": {
+          "title": "Days",
+          "type": "integer"
+        },
+        "days_in_year": {
+          "title": "Days In Year",
+          "type": "integer"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        },
+        "energy_eur": {
+          "title": "Energy Eur",
+          "type": "string"
+        },
+        "iee_eur": {
+          "title": "Iee Eur",
+          "type": "string"
+        },
+        "iee_rate": {
+          "title": "Iee Rate",
+          "type": "string"
+        },
+        "meter_rental_eur": {
+          "title": "Meter Rental Eur",
+          "type": "string"
+        },
+        "meter_rental_tax_rate": {
+          "title": "Meter Rental Tax Rate",
+          "type": "string"
+        },
+        "power_eur": {
+          "title": "Power Eur",
+          "type": "string"
+        },
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "subtotal_eur": {
+          "title": "Subtotal Eur",
+          "type": "string"
+        },
+        "vat_eur": {
+          "title": "Vat Eur",
+          "type": "string"
+        },
+        "vat_rate": {
+          "title": "Vat Rate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date",
+        "days",
+        "days_in_year",
+        "power_eur",
+        "energy_eur",
+        "bono_social_financing_eur",
+        "bono_social_discount_eur",
+        "iee_rate",
+        "iee_eur",
+        "meter_rental_eur",
+        "vat_rate",
+        "meter_rental_tax_rate",
+        "vat_eur",
+        "subtotal_eur"
+      ],
+      "title": "SubperiodBreakdown",
+      "type": "object"
+    },
+    "TariffComparisonItem": {
+      "description": "Resultado resumido de una oferta simulada frente a la factura base.",
+      "properties": {
+        "annualized_eur": {
+          "title": "Annualized Eur",
+          "type": "string"
+        },
+        "marketer": {
+          "title": "Marketer",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "fixed_24h",
+            "three_periods",
+            "indexed",
+            "pvpc"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "offer_id": {
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "savings_annual_eur": {
+          "title": "Savings Annual Eur",
+          "type": "string"
+        },
+        "savings_period_eur": {
+          "title": "Savings Period Eur",
+          "type": "string"
+        },
+        "simulated_total_eur": {
+          "title": "Simulated Total Eur",
+          "type": "string"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "offer_id",
+        "marketer",
+        "tariff_name",
+        "mode",
+        "simulated_total_eur",
+        "annualized_eur",
+        "savings_period_eur",
+        "savings_annual_eur"
+      ],
+      "title": "TariffComparisonItem",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contrato completo validado para la salida JSON del comando CLI.",
+  "properties": {
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "baseline_simulation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BillSimulationResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "best_simulation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BillSimulationResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "billing_days": {
+      "title": "Billing Days",
+      "type": "integer"
+    },
+    "cups_masked": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cups Masked"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "end_date": {
+      "format": "date",
+      "title": "End Date",
+      "type": "string"
+    },
+    "input_mode": {
+      "enum": [
+        "demo",
+        "qr",
+        "datadis",
+        "qr+datadis",
+        "pdf_ai",
+        "pdf_ai+datadis"
+      ],
+      "title": "Input Mode",
+      "type": "string"
+    },
+    "is_annual_projection": {
+      "title": "Is Annual Projection",
+      "type": "boolean"
+    },
+    "projection_note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Projection Note"
+    },
+    "report": {
+      "$ref": "#/$defs/SimulationReport"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "start_date": {
+      "format": "date",
+      "title": "Start Date",
+      "type": "string"
+    },
+    "territory": {
+      "enum": [
+        "PENINSULA_BALEARES",
+        "CANARIAS",
+        "CEUTA",
+        "MELILLA"
+      ],
+      "title": "Territory",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "input_mode",
+    "source",
+    "territory",
+    "start_date",
+    "end_date",
+    "billing_days",
+    "is_annual_projection",
+    "report"
+  ],
+  "title": "ElectricitySimulationOutput",
+  "type": "object"
+}

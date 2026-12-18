@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "PowerRecommendation": {
+      "description": "Recomendación de potencia contratada en múltiplos de 0,1 kW.",
+      "properties": {
+        "confidence": {
+          "enum": [
+            "exact",
+            "orientativo"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "current_p1_kw": {
+          "title": "Current P1 Kw",
+          "type": "string"
+        },
+        "current_p2_kw": {
+          "title": "Current P2 Kw",
+          "type": "string"
+        },
+        "estimated_annual_savings_eur": {
+          "title": "Estimated Annual Savings Eur",
+          "type": "string"
+        },
+        "observed_max_p1_kw": {
+          "title": "Observed Max P1 Kw",
+          "type": "string"
+        },
+        "observed_max_p2_kw": {
+          "title": "Observed Max P2 Kw",
+          "type": "string"
+        },
+        "recommended_p1_kw": {
+          "title": "Recommended P1 Kw",
+          "type": "string"
+        },
+        "recommended_p2_kw": {
+          "title": "Recommended P2 Kw",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "current_p1_kw",
+        "current_p2_kw",
+        "recommended_p1_kw",
+        "recommended_p2_kw",
+        "observed_max_p1_kw",
+        "observed_max_p2_kw",
+        "confidence",
+        "estimated_annual_savings_eur"
+      ],
+      "title": "PowerRecommendation",
+      "type": "object"
+    },
+    "TariffComparisonItem": {
+      "description": "Resultado resumido de una oferta simulada frente a la factura base.",
+      "properties": {
+        "annualized_eur": {
+          "title": "Annualized Eur",
+          "type": "string"
+        },
+        "marketer": {
+          "title": "Marketer",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "fixed_24h",
+            "three_periods",
+            "indexed",
+            "pvpc"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "offer_id": {
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "savings_annual_eur": {
+          "title": "Savings Annual Eur",
+          "type": "string"
+        },
+        "savings_period_eur": {
+          "title": "Savings Period Eur",
+          "type": "string"
+        },
+        "simulated_total_eur": {
+          "title": "Simulated Total Eur",
+          "type": "string"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "offer_id",
+        "marketer",
+        "tariff_name",
+        "mode",
+        "simulated_total_eur",
+        "annualized_eur",
+        "savings_period_eur",
+        "savings_annual_eur"
+      ],
+      "title": "TariffComparisonItem",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Informe comparativo de tarifas y potencia óptima para un suministro 2.0TD.",
+  "properties": {
+    "baseline_annualized_eur": {
+      "title": "Baseline Annualized Eur",
+      "type": "string"
+    },
+    "baseline_total_eur": {
+      "title": "Baseline Total Eur",
+      "type": "string"
+    },
+    "best_offer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TariffComparisonItem"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "comparisons": {
+      "items": {
+        "$ref": "#/$defs/TariffComparisonItem"
+      },
+      "title": "Comparisons",
+      "type": "array"
+    },
+    "power_recommendation": {
+      "$ref": "#/$defs/PowerRecommendation"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "baseline_total_eur",
+    "baseline_annualized_eur",
+    "best_offer",
+    "comparisons",
+    "power_recommendation"
+  ],
+  "title": "SimulationReport",
+  "type": "object"
+}
