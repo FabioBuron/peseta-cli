@@ -1,5 +1,6 @@
 """Orquestador de doble pasada real PostGIS + Valhalla para carburantes en ruta."""
 
+import asyncio
 from decimal import Decimal
 from urllib.parse import urlparse
 
@@ -187,15 +188,19 @@ class FuelRouteOrchestrator:
         preliminary_ranked.sort(key=lambda pair: (pair[0], pair[1].station_id))
         top5 = [station for _, station in preliminary_ranked[:5]]
 
-        # Pasada 2: 5 llamadas reales a /route con type="break" y preferred_side="same"
-        candidates: list[StationCandidate] = []
-        for station in top5:
-            stop_point = GeoPoint(lat=station.lat, lon=station.lon, label=station.rotulo)
-            detour_route = await self.valhalla.route_with_fuel_stop(
-                origin_geo.point,
-                stop_point,
-                dest_geo.point,
+        # Pasada 2: hasta 5 llamadas concurrentes a /route con type="break" y preferred_side="same"
+        detour_routes = await asyncio.gather(
+            *(
+                self.valhalla.route_with_fuel_stop(
+                    origin_geo.point,
+                    GeoPoint(lat=station.lat, lon=station.lon, label=station.rotulo),
+                    dest_geo.point,
+                )
+                for station in top5
             )
+        )
+        candidates: list[StationCandidate] = []
+        for station, detour_route in zip(top5, detour_routes, strict=True):
             extra_km = max(Decimal("0"), detour_route.distance_km - base_route.distance_km)
             extra_min = max(Decimal("0"), detour_route.duration_min - base_route.duration_min)
             candidates.append(

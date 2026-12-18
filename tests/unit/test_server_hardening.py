@@ -12,7 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from peseta_core.fuel.models import FuelError, FuelRouteRequest, GeoPoint
-from peseta_server.db.memory import InMemoryServerRepository
+from peseta_server.cache import TtlResponseCache, etag_matches
+from peseta_server.db.memory import InMemoryServerRepository, MitecoStationRecord
 from peseta_server.db.repository import CnmcOfferRecord
 from peseta_server.http_retry import request_with_retry
 from peseta_server.main import create_app, sanitize_log_text
@@ -427,3 +428,196 @@ def test_fastapi_request_id_pii_safe_logging_health_and_openapi(
         assert "422" in spec["paths"]["/v1/fuel/optimize-route"]["post"]["responses"]
 
         assert any("req-smoke-123" in rec.message for rec in caplog.records)
+
+
+def test_ttl_cache_bounds_expiration_and_etag_matching() -> None:
+    """Verifica expiración TTL, evicción FIFO acotada y coincidencia RFC de ETag."""
+    cache = TtlResponseCache(max_entries=2)
+    e1 = cache.set("k1", b'{"v":1}', ttl_seconds=60.0)
+    assert cache.get("k1") is not None
+    assert etag_matches(e1.etag, e1.etag) is True
+    assert etag_matches("*", e1.etag) is True
+    assert etag_matches(f'W/"deadbeef", {e1.etag}', e1.etag) is True
+    assert etag_matches('W/"other"', e1.etag) is False
+    assert etag_matches(None, e1.etag) is False
+
+    # Evicción FIFO al superar max_entries=2
+    cache.set("k2", b'{"v":2}', ttl_seconds=60.0)
+    cache.set("k3", b'{"v":3}', ttl_seconds=60.0)
+    assert cache.get("k1") is None
+    assert cache.get("k2") is not None and cache.get("k3") is not None
+
+    # ttl <= 0 no almacena entrada persistente, y clear() vacía
+    no_store = cache.set("k0", b"{}", ttl_seconds=0.0)
+    assert no_store.etag.startswith('W/"')
+    assert cache.get("k0") is None
+    cache.clear()
+    assert cache.get("k2") is None
+
+
+def test_server_pooling_etag_304_gzip_and_ttl_cache_hit() -> None:
+    """Verifica lifecycle de AsyncClient compartido, ETag/304, GZip y caché TTL en /v1."""
+    cnmc_calls = 0
+
+    class _CountingRepo(InMemoryServerRepository):
+        async def get_active_cnmc_lkg(self) -> Any:
+            nonlocal cnmc_calls
+            cnmc_calls += 1
+            return await super().get_active_cnmc_lkg()
+
+    counted_repo = _CountingRepo()
+
+    class _HealthyValhalla:
+        async def health(self) -> bool:
+            return True
+
+        async def base_route(self, points: Any) -> Any:
+            raise AssertionError
+
+        async def sources_to_targets(self, sources: Any, targets: Any) -> list[Any]:
+            return []
+
+        async def route_with_fuel_stop(self, o: Any, s: Any, d: Any) -> Any:
+            raise AssertionError
+
+    async def _seed() -> None:
+        offers = [
+            CnmcOfferRecord(
+                offer_id=f"off-{idx}",
+                marketer="ComercializadoraTest",
+                tariff_name=f"Tarifa Fija Extendida Número {idx}",
+                energy_p1=Decimal("0.12"),
+                energy_p2=Decimal("0.11"),
+                energy_p3=Decimal("0.09"),
+                power_p1_day=Decimal("0.08"),
+                power_p2_day=Decimal("0.01"),
+            )
+            for idx in range(12)
+        ]
+        await counted_repo.record_cnmc_valid_snapshot(
+            offers,
+            fetched_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+
+    asyncio.run(_seed())
+    app = create_app(
+        repo=counted_repo,
+        valhalla=_HealthyValhalla(),
+        cache_ttl_seconds=30.0,
+    )
+
+    with TestClient(app) as client:
+        http_pool: httpx.AsyncClient = app.state.http_client
+        assert not http_pool.is_closed
+
+        r1 = client.get("/v1/tariffs/cnmc", headers={"Accept-Encoding": "gzip"})
+        assert r1.status_code == 200
+        assert r1.headers["content-encoding"] == "gzip"
+        assert r1.headers["cache-control"] == "public, max-age=30"
+        etag = r1.headers["etag"]
+        assert etag.startswith('W/"')
+        assert r1.json()["offer_count"] == 12
+
+        # Segunda petición debe servirse desde caché TTL sin volver a consultar repo
+        r2 = client.get("/v1/tariffs/cnmc")
+        assert r2.status_code == 200
+        assert cnmc_calls == 1
+
+        # If-None-Match coincidente devuelve 304 sin cuerpo ni consulta adicional
+        r3 = client.get("/v1/tariffs/cnmc", headers={"If-None-Match": etag})
+        assert r3.status_code == 304
+        assert r3.content == b""
+        assert cnmc_calls == 1
+
+        # /v1/health respeta techo de 5s para max-age y ETag
+        h1 = client.get("/v1/health")
+        assert h1.status_code == 200
+        assert h1.headers["cache-control"] == "public, max-age=5"
+        h2 = client.get("/v1/health", headers={"If-None-Match": h1.headers["etag"]})
+        assert h2.status_code == 304
+
+    assert http_pool.is_closed
+
+
+def test_fuel_orchestrator_pass2_runs_concurrently() -> None:
+    """Pasada 2 evalúa las 5 candidatas en paralelo manteniendo determinismo."""
+    repo = InMemoryServerRepository()
+    in_flight = 0
+    max_concurrent = 0
+
+    class _ConcurrentValhalla:
+        async def health(self) -> bool:
+            return True
+
+        async def base_route(self, points: Any) -> ValhallaRouteSummary:
+            return ValhallaRouteSummary(
+                distance_km=Decimal("200.0"),
+                duration_min=Decimal("120.0"),
+                linestring_wkt="LINESTRING(-4.5 42.0, -3.7 40.4)",
+                coordinates=[(42.0, -4.5), (40.4, -3.7)],
+            )
+
+        async def sources_to_targets(self, sources: Any, targets: Any) -> list[ValhallaMatrixEntry]:
+            return [
+                ValhallaMatrixEntry(
+                    target_index=idx,
+                    distance_km=Decimal("50.0"),
+                    duration_min=Decimal("30.0"),
+                )
+                for idx in range(len(targets))
+            ]
+
+        async def route_with_fuel_stop(
+            self, origin: Any, stop: Any, destination: Any
+        ) -> ValhallaRouteSummary:
+            nonlocal in_flight, max_concurrent
+            in_flight += 1
+            max_concurrent = max(max_concurrent, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return ValhallaRouteSummary(
+                distance_km=Decimal("201.0"),
+                duration_min=Decimal("121.0"),
+                linestring_wkt="LINESTRING(-4.5 42.0, -4.0 41.2, -3.7 40.4)",
+                coordinates=[(42.0, -4.5), (41.2, -4.0), (40.4, -3.7)],
+            )
+
+    async def _exercise() -> int:
+        now = datetime(2026, 12, 18, tzinfo=UTC)
+        stations = [
+            MitecoStationRecord(
+                station_id=f"ST-{i}",
+                rotulo=f"EST {i}",
+                municipality="Madrid",
+                province="MADRID",
+                address=f"KM {10 + i}",
+                schedule="L-D: 24H",
+                lat=41.2 + i * 0.01,
+                lon=-4.1 - i * 0.005,
+                latest_prices={"G95E5": f"{1.40 + i * 0.01:.3f}"},
+                updated_at=now,
+            )
+            for i in range(6)
+        ]
+        await repo.upsert_miteco_stations(stations, now.date())
+        orch = FuelRouteOrchestrator(
+            repo=repo,
+            valhalla=_ConcurrentValhalla(),
+            geocoder=GeocoderService(repo),
+        )
+        result = await orch.optimize(
+            FuelRouteRequest(
+                origin="42.0,-4.5",
+                destination="40.4,-3.7",
+                fuel_type="G95E5",
+                liters_to_refuel=Decimal("45"),
+                consumption_l_per_100km=Decimal("6.5"),
+            )
+        )
+        assert result.best_stop is not None
+        assert result.best_stop.station_id == "ST-0"
+        return len(result.stops)
+
+    count = asyncio.run(_exercise())
+    assert count == 5
+    assert max_concurrent == 5
