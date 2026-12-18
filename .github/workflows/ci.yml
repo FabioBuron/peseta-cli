@@ -5,10 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    name: Lint, Types, Unit Tests & Dependency Guardrails
+    name: Lint, Types, Tests & Packaging (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,35 +25,50 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Python 3.12
-        run: uv python install 3.12
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
 
       - name: Sync workspace (locked)
-        run: uv sync --all-packages --locked
+        run: uv sync --python ${{ matrix.python-version }} --all-packages --locked
 
       - name: Lint with ruff
-        run: uv run ruff check .
+        run: uv run --python ${{ matrix.python-version }} ruff check .
 
       - name: Format check with ruff
-        run: uv run ruff format --check .
+        run: uv run --python ${{ matrix.python-version }} ruff format --check .
 
-      - name: Type check with mypy
-        run: uv run mypy packages/core/src packages/cli/src packages/server/src
+      - name: Type check with mypy (--strict)
+        run: uv run --python ${{ matrix.python-version }} mypy packages/core/src packages/cli/src packages/server/src
 
-      - name: Run deterministic unit tests (0 EUR)
-        run: uv run pytest -m "not evals and not integration"
+      - name: Run deterministic unit tests & coverage gate (>= 90%)
+        run: >
+          uv run --python ${{ matrix.python-version }} pytest
+          -m "not evals and not integration"
+          --cov=peseta_core --cov=peseta_cli --cov=peseta_server
+          --cov-report=term-missing --cov-fail-under=90
+
+      - name: Verify JSON Schema contracts (no drift)
+        run: uv run --python ${{ matrix.python-version }} pytest tests/unit/test_json_schemas.py -v
 
       - name: Audit peseta base dependency tree
         run: |
           export_output="$(uv export --package peseta --no-dev --no-hashes --no-header)"
           echo "$export_output"
-          if echo "$export_output" | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab)([=[:space:];]|$)'; then
-            echo "ERROR: Forbidden server or ML dependency found in peseta base export!"
+          if echo "$export_output" | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab|hypothesis|pytest-cov|bandit|pip-audit)([=[:space:];]|$)'; then
+            echo "ERROR: Forbidden server, ML or dev dependency found in peseta base export!"
             exit 1
           fi
           tree_output="$(uv tree --package peseta --no-dev --depth 1)"
           echo "$tree_output"
-          if echo "$tree_output" | grep -v '(extra:' | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab)([[:space:]]|$)'; then
+          if echo "$tree_output" | grep -v '(extra:' | grep -iE '(^|[[:space:]])(fastapi|asyncpg|psycopg|torch|spacy|presidio|pypdfium2|langfuse|fpdf2|reportlab|hypothesis|pytest-cov|bandit|pip-audit)([[:space:]]|$)'; then
             echo "ERROR: Forbidden non-extra dependency found in peseta base tree!"
             exit 1
           fi
+
+      - name: Build distributions (sdist + wheel)
+        run: |
+          uv build --package peseta-core
+          uv build --package peseta
+
+      - name: Smoke test isolated CLI via uvx
+        run: uvx --no-cache --from ./packages/cli --with ./packages/core peseta --version
