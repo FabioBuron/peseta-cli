@@ -5,9 +5,10 @@ from __future__ import annotations
 import sys
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, cast
 
 import typer
+from typer._click.exceptions import ClickException
 from typer.core import TyperCommand, TyperGroup
 
 from peseta_cli import __version__
@@ -30,7 +31,90 @@ _PANEL_PROFILE = "Perfil e Informes"
 _PANEL_AGENTS = "Integraciones y Agentes"
 
 
-class _GasDualGroup(TyperGroup):
+class _PesetaRootGroup(TyperGroup):
+    """Grupo raíz con epílogo progresivo lazy e interceptación JSON en errores Click."""
+
+    def get_help(self, ctx: ClickContext) -> str:
+        from peseta_cli.help_catalog import ROOT_HELP_EPILOG
+
+        self.epilog = ROOT_HELP_EPILOG
+        return super().get_help(ctx)
+
+    def main(
+        self,
+        args: Any = None,
+        prog_name: str | None = None,
+        complete_var: str | None = None,
+        standalone_mode: bool = True,
+        windows_expand_args: bool = True,
+        **extra: Any,
+    ) -> Any:
+        argv = list(args) if args is not None else sys.argv[1:]
+        if "--json" in argv and standalone_mode:
+            import json
+
+            try:
+                rv = super().main(
+                    args=args,
+                    prog_name=prog_name,
+                    complete_var=complete_var,
+                    standalone_mode=False,
+                    windows_expand_args=windows_expand_args,
+                    **extra,
+                )
+                sys.exit(rv if isinstance(rv, int) else 0)
+            except typer.Abort:
+                err_payload = {
+                    "error": {
+                        "code": "ABORTED",
+                        "message": "Ejecución cancelada antes de completar el comando.",
+                        "hint": "Proporciona los argumentos necesarios o usa '--no-input'.",
+                    }
+                }
+                sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                sys.exit(1)
+            except ClickException as exc:
+                err_payload = {
+                    "error": {
+                        "code": "VALIDATION_ERROR",
+                        "message": exc.format_message(),
+                        "hint": "Usa 'peseta --help', 'peseta ayuda COMANDO' o "
+                        "'peseta describe COMANDO --json'.",
+                    }
+                }
+                sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                sys.exit(exc.exit_code)
+        return super().main(
+            args=args,
+            prog_name=prog_name,
+            complete_var=complete_var,
+            standalone_mode=standalone_mode,
+            windows_expand_args=windows_expand_args,
+            **extra,
+        )
+
+
+class _PesetaHelpCommand(TyperCommand):
+    """Carga el epílogo extendido del comando bajo demanda únicamente al renderizar `--help`."""
+
+    def get_help(self, ctx: ClickContext) -> str:
+        from peseta_cli.help_catalog import format_command_epilog
+
+        self.epilog = format_command_epilog(self.name or "")
+        return super().get_help(ctx)
+
+
+class _PesetaHelpGroup(TyperGroup):
+    """Carga el epílogo extendido de un grupo únicamente al renderizar `--help`."""
+
+    def get_help(self, ctx: ClickContext) -> str:
+        from peseta_cli.help_catalog import format_command_epilog
+
+        self.epilog = format_command_epilog(self.name or "")
+        return super().get_help(ctx)
+
+
+class _GasDualGroup(_PesetaHelpGroup):
     """Permite `peseta gas [ENTRADA]` plano y conserva `peseta gas simulate` oculto."""
 
     def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
@@ -48,6 +132,7 @@ class _GasDualGroup(TyperGroup):
 
 
 app = typer.Typer(
+    cls=_PesetaRootGroup,
     name="peseta",
     help="Auditor y optimizador local-first de gastos fijos, suministros y rutas en España.",
     no_args_is_help=False,
@@ -77,11 +162,13 @@ gas_app = typer.Typer(
     no_args_is_help=False,
 )
 perfil_app = typer.Typer(
+    cls=_PesetaHelpGroup,
     name="perfil",
     help="Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
     no_args_is_help=False,
 )
 mcp_app = typer.Typer(
+    cls=_PesetaHelpGroup,
     name="mcp",
     help="Servidor MCP stdio e instalador seguro de configuración.",
     no_args_is_help=True,
@@ -97,6 +184,38 @@ app.add_typer(fuel_app, name="fuel", hidden=True)
 app.add_typer(insurance_app, name="insurance", hidden=True)
 
 
+def _stdin_is_tty() -> bool:
+    """Comprueba si la entrada estándar actual está conectada a una terminal TTY."""
+    return bool(sys.stdin.isatty())
+
+
+def _is_non_interactive(no_input: bool) -> bool:
+    """Devuelve True cuando --no-input está activo o stdin no es una terminal TTY."""
+    return no_input or not _stdin_is_tty()
+
+
+def _fail(
+    message: str,
+    *,
+    code: int,
+    error_code: str,
+    hint: str,
+    json_output: bool = False,
+    cause: Exception | None = None,
+) -> NoReturn:
+    """Emite error estructurado en stderr (JSON si --json) garantizando stdout vacío."""
+    if json_output:
+        import json
+
+        payload = {"error": {"code": error_code, "message": message, "hint": hint}}
+        sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    else:
+        typer.echo(f"Error: {message} {hint}", err=True)
+    if cause is not None:
+        raise typer.Exit(code=code) from cause
+    raise typer.Exit(code=code)
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -108,19 +227,53 @@ def main(
         bool,
         typer.Option("--demo", help="Abre la TUI interactiva en modo --demo 100% offline."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option(
+            "--no-input",
+            help="Fuerza modo no interactivo (evita abrir la TUI o esperar entrada).",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Formatea errores de nivel raíz en JSON sobre stderr."),
+    ] = False,
 ) -> None:
     """Callback principal de la CLI de peseta."""
     if version:
         typer.echo(f"peseta {__version__}")
         raise typer.Exit()
-    if demo and ctx.invoked_subcommand is None:
+    if ctx.invoked_subcommand is not None:
+        return
+    if demo:
+        if _is_non_interactive(no_input):
+            _fail(
+                "La interfaz interactiva TUI (--demo) requiere una terminal TTY.",
+                code=2,
+                error_code="NON_INTERACTIVE_TTY_REQUIRED",
+                hint=(
+                    "Usa 'peseta luz --demo --json', 'peseta ruta --demo --json' "
+                    "o retira '--no-input'."
+                ),
+                json_output=json_output,
+            )
         from peseta_cli.tui.app import PesetaApp
 
         PesetaApp(demo=True).run()
         raise typer.Exit()
-    if ctx.invoked_subcommand is None:
-        typer.echo(ctx.get_help())
-        raise typer.Exit()
+    if _is_non_interactive(no_input):
+        _fail(
+            "Se invocó 'peseta' sin comando en entorno no interactivo.",
+            code=2,
+            error_code="MISSING_COMMAND",
+            hint=(
+                "Usa 'peseta --help', 'peseta describe --json' o un subcomando "
+                "(ej. 'peseta luz --demo --json')."
+            ),
+            json_output=json_output,
+        )
+    typer.echo(ctx.get_help())
+    raise typer.Exit()
 
 
 def _write_markdown_report(path: Path, markdown: str) -> None:
@@ -157,6 +310,7 @@ def _resolve_luz_entrada(
     pdf: Path | None,
     datadis_hourly: Path | None,
     datadis_maximeter: Path | None,
+    json_output: bool = False,
 ) -> tuple[str | None, Path | None, Path | None, Path | None]:
     """Autodetecta el tipo de entrada posicional para `peseta luz`."""
     if entrada is None:
@@ -165,45 +319,82 @@ def _resolve_luz_entrada(
     cleaned = entrada.strip()
     if cleaned.startswith(("http://", "https://")):
         if qr is not None and qr != cleaned:
-            typer.echo("Error: entrada posicional y --qr especifican URLs distintas.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                "Entrada posicional y --qr especifican URLs distintas.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Pasa solo el argumento posicional o solo '--qr'.",
+                json_output=json_output,
+            )
         return cleaned, pdf, datadis_hourly, datadis_maximeter
 
     candidate = Path(cleaned)
     suffix = candidate.suffix.lower()
     if suffix == ".pdf":
         if not candidate.is_file():
-            typer.echo(f"Error: no se encontró el PDF '{entrada}'.", err=True)
-            raise typer.Exit(code=2)
-        if pdf is not None and pdf != candidate:
-            typer.echo(
-                "Error: entrada posicional y --pdf especifican archivos distintos.",
-                err=True,
+            _fail(
+                f"No se encontró el PDF '{entrada}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta al archivo PDF o usa '--demo'.",
+                json_output=json_output,
             )
-            raise typer.Exit(code=2)
+        if pdf is not None and pdf != candidate:
+            _fail(
+                "Entrada posicional y --pdf especifican archivos distintos.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Pasa la ruta del PDF una única vez.",
+                json_output=json_output,
+            )
         return qr, candidate, datadis_hourly, datadis_maximeter
 
     if suffix == ".txt":
         if not candidate.is_file():
-            typer.echo(f"Error: no se encontró el archivo QR '{entrada}'.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                f"No se encontró el archivo QR '{entrada}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta al archivo .txt o pasa la URL directa.",
+                json_output=json_output,
+            )
         if qr is not None and qr != cleaned:
-            typer.echo("Error: entrada posicional y --qr especifican archivos distintos.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                "Entrada posicional y --qr especifican archivos distintos.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Pasa la ruta .txt una única vez.",
+                json_output=json_output,
+            )
         return cleaned, pdf, datadis_hourly, datadis_maximeter
 
     if suffix == ".csv":
         if not candidate.is_file():
-            typer.echo(f"Error: no se encontró el CSV Datadis '{entrada}'.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                f"No se encontró el CSV Datadis '{entrada}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta del CSV exportado de Datadis.",
+                json_output=json_output,
+            )
         if _sniff_csv_role(candidate) == "maximeter":
             if datadis_maximeter is not None and datadis_maximeter != candidate:
-                typer.echo("Error: entrada CSV duplica --maximetro.", err=True)
-                raise typer.Exit(code=2)
+                _fail(
+                    "Entrada CSV duplica --maximetro.",
+                    code=2,
+                    error_code="CONFLICTING_INPUTS",
+                    hint="Indica el CSV de maxímetro una única vez.",
+                    json_output=json_output,
+                )
             return qr, pdf, datadis_hourly, candidate
         if datadis_hourly is not None and datadis_hourly != candidate:
-            typer.echo("Error: entrada CSV duplica --csv/--datadis-hourly.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                "Entrada CSV duplica --csv/--datadis-hourly.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Indica el CSV horario una única vez.",
+                json_output=json_output,
+            )
         return qr, pdf, candidate, datadis_maximeter
 
     if candidate.is_file():
@@ -214,12 +405,13 @@ def _resolve_luz_entrada(
         if head_text.startswith(("http://", "https://")):
             return cleaned, pdf, datadis_hourly, datadis_maximeter
 
-    typer.echo(
-        f"Error: no se reconoce el formato de '{entrada}'. "
-        "Usa una URL QR CNMC, un archivo .pdf, .csv (Datadis) o .txt.",
-        err=True,
+    _fail(
+        f"No se reconoce el formato de '{entrada}'.",
+        code=2,
+        error_code="UNSUPPORTED_INPUT_FORMAT",
+        hint="Usa una URL QR CNMC, un archivo .pdf, .csv (Datadis) o .txt.",
+        json_output=json_output,
     )
-    raise typer.Exit(code=2)
 
 
 def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
@@ -300,10 +492,24 @@ def _execute_electricity(
     offline: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
+    no_input: bool = False,
 ) -> None:
     if json_output and open_tui:
-        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if open_tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     qr, pdf, datadis_hourly, datadis_maximeter = _resolve_luz_entrada(
         entrada,
@@ -311,30 +517,45 @@ def _execute_electricity(
         pdf=pdf,
         datadis_hourly=datadis_hourly,
         datadis_maximeter=datadis_maximeter,
+        json_output=json_output,
     )
     has_manual = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
     if not demo and qr is None and pdf is None and datadis_hourly is None and not has_manual:
-        typer.echo(
-            "Error: debes indicar entrada (QR CNMC, PDF, CSV Datadis), --kwh-p1/--kwh-p2/"
-            "--kwh-p3 o --demo.",
-            err=True,
+        _fail(
+            "Debes indicar entrada (QR CNMC, PDF, CSV Datadis), --kwh-p1/--kwh-p2/--kwh-p3 "
+            "o --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Ejemplo rápido: 'peseta luz --demo --json' o 'peseta ayuda luz'.",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
     if (power_p1 is not None and power_p1 <= Decimal("0")) or (
         power_p2 is not None and power_p2 <= Decimal("0")
     ):
-        typer.echo("Error: las potencias P1 y P2 deben ser mayores que 0 kW.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "Las potencias contratadas P1 y P2 deben ser mayores que 0 kW.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Indica valores positivos en kW (ej. --potencia-p1 4.6).",
+            json_output=json_output,
+        )
     if dias < 1:
-        typer.echo("Error: --dias debe ser mayor o igual que 1.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "--dias debe ser mayor o igual que 1.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Indica un número entero positivo de días (ej. --dias 30).",
+            json_output=json_output,
+        )
     for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual):
         if val is not None and val < Decimal("0"):
-            typer.echo(
-                "Error: los consumos kWh e importe actual no pueden ser negativos.",
-                err=True,
+            _fail(
+                "Los consumos en kWh y el importe actual no pueden ser negativos.",
+                code=2,
+                error_code="INVALID_PARAMETER",
+                hint="Revisa --kwh-p1/--kwh-p2/--kwh-p3 y --importe-actual.",
+                json_output=json_output,
             )
-            raise typer.Exit(code=2)
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.services.electricity import run_electricity_simulation
@@ -375,8 +596,14 @@ def _execute_electricity(
         ValueError,
         OSError,
     ) as exc:
-        typer.echo(f"Error en simulación eléctrica: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error en simulación eléctrica: {exc}",
+            code=1,
+            error_code="ELECTRICITY_SIMULATION_FAILED",
+            hint="Verifica la entrada, la conexión de red o usa '--offline' / '--demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
 
     if json_output:
         sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
@@ -393,7 +620,7 @@ def _execute_electricity(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
-@app.command("luz", rich_help_panel=_PANEL_MAIN)
+@app.command("luz", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def luz_command(
     entrada: Annotated[
         str | None,
@@ -517,6 +744,10 @@ def luz_command(
         bool,
         typer.Option("--tui", help="Abre el resultado en la interfaz TUI interactiva."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Simula tarifas 2.0TD y potencia óptima autodetectando QR CNMC, PDF o CSV Datadis."""
     _execute_electricity(
@@ -542,6 +773,7 @@ def luz_command(
         offline=offline,
         report_md=informe_md,
         open_tui=tui,
+        no_input=no_input,
     )
 
 
@@ -697,6 +929,7 @@ def _resolve_ruta_inputs(
     from_location: str | None,
     to_location: str | None,
     maps_url: str | None,
+    json_output: bool = False,
 ) -> tuple[str | None, str | None, str | None]:
     """Resuelve posicionales `ORIGEN [DESTINO]` vs URL Maps autodetectada."""
     if origen is not None and destino is None:
@@ -704,20 +937,32 @@ def _resolve_ruta_inputs(
 
         if looks_like_maps_url(origen):
             if maps_url is not None and maps_url != origen:
-                typer.echo("Error: URL posicional y --url no pueden diferir.", err=True)
-                raise typer.Exit(code=2)
+                _fail(
+                    "URL posicional y --url no pueden diferir.",
+                    code=2,
+                    error_code="CONFLICTING_INPUTS",
+                    hint="Indica una sola URL de Maps.",
+                    json_output=json_output,
+                )
             return from_location, to_location, origen.strip()
-        typer.echo(
-            "Error: falta DESTINO. Usa 'peseta ruta ORIGEN DESTINO' o pasa una URL de Google/Apple "
-            "Maps como único argumento.",
-            err=True,
+        _fail(
+            "Falta DESTINO.",
+            code=2,
+            error_code="MISSING_DESTINATION",
+            hint="Usa 'peseta ruta ORIGEN DESTINO' o pasa una URL de Google/Apple Maps "
+            "como único argumento.",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
 
     if origen is not None and destino is not None:
         if (from_location and from_location != origen) or (to_location and to_location != destino):
-            typer.echo("Error: argumentos posicionales en conflicto con --desde/--hasta.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                "Argumentos posicionales en conflicto con --desde/--hasta.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Usa posicionales ORIGEN DESTINO o flags --desde/--hasta, no ambos distintos.",
+                json_output=json_output,
+            )
         return origen, destino, maps_url
 
     return from_location, to_location, maps_url
@@ -742,10 +987,24 @@ def _execute_fuel(
     offline: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
+    no_input: bool = False,
 ) -> None:
     if json_output and open_tui:
-        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if open_tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     from_location, to_location, maps_url = _resolve_ruta_inputs(
         origen,
@@ -753,25 +1012,43 @@ def _execute_fuel(
         from_location=from_location,
         to_location=to_location,
         maps_url=maps_url,
+        json_output=json_output,
     )
 
     if not demo and not maps_url and not (from_location and to_location):
-        typer.echo(
-            "Error: debes indicar 'ORIGEN DESTINO', una URL de Google/Apple Maps o --demo.",
-            err=True,
+        _fail(
+            "Debes indicar 'ORIGEN DESTINO', una URL de Google/Apple Maps o --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Ejemplo: 'peseta ruta \"Palencia\" \"Madrid\" --json' o 'peseta ayuda ruta'.",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
     if (liters is not None and liters <= Decimal("0")) or (
         consumption is not None and consumption <= Decimal("0")
     ):
-        typer.echo("Error: litros y consumo deben ser mayores que 0.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "Los litros (--litros) y consumo (--consumo) deben ser mayores que 0.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--litros 45 --consumo 6.2'.",
+            json_output=json_output,
+        )
     if range_km is not None and range_km <= Decimal("0"):
-        typer.echo("Error: la autonomía restante debe ser mayor que 0.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "La autonomía restante (--autonomia) debe ser mayor que 0.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Indica los kilómetros restantes de depósito (ej. '--autonomia 180').",
+            json_output=json_output,
+        )
     if time_value < Decimal("0"):
-        typer.echo("Error: la valoración del tiempo no puede ser negativa.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "La valoración del tiempo (--valor-tiempo) no puede ser negativa.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa un valor en EUR/hora >= 0.",
+            json_output=json_output,
+        )
 
     from peseta_cli.services.fuel import run_fuel_optimization
     from peseta_core.fuel import FuelError
@@ -797,8 +1074,14 @@ def _execute_fuel(
 
             _write_markdown_report(report_md, render_markdown_report(fuel=bundle.result))
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error optimizando carburante en ruta: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error optimizando carburante en ruta: {exc}",
+            code=1,
+            error_code="FUEL_OPTIMIZATION_FAILED",
+            hint="Comprueba la URL, PESETA_API_URL o ORS_API_KEY, o prueba con '--demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
 
     if json_output:
         sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
@@ -815,7 +1098,7 @@ def _execute_fuel(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
-@app.command("ruta", rich_help_panel=_PANEL_MAIN)
+@app.command("ruta", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def ruta_command(
     origen: Annotated[
         str | None,
@@ -902,6 +1185,10 @@ def ruta_command(
         bool,
         typer.Option("--tui", help="Abre la vista de Ruta en la TUI interactiva."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Encuentra la gasolinera más rentable en ruta (admite ORIGEN DESTINO o URL de Maps)."""
     _execute_fuel(
@@ -922,6 +1209,7 @@ def ruta_command(
         offline=offline,
         report_md=informe_md,
         open_tui=tui,
+        no_input=no_input,
     )
 
 
@@ -1143,38 +1431,76 @@ def _execute_gas(
     json_output: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
+    no_input: bool = False,
 ) -> None:
     if json_output and open_tui:
-        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if open_tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     if entrada is not None:
         cleaned = entrada.strip()
         if cleaned.startswith(("http://", "https://")):
-            typer.echo(
-                "Error: el QR oficial de gas natural aún no está desplegado de forma estándar en "
-                "España; el punto de entrada posicional está reservado. Usa --kwh, --m3 o --demo.",
-                err=True,
+            _fail(
+                "El QR oficial de gas natural aún no está desplegado de forma estándar en España.",
+                code=2,
+                error_code="RESERVED_INPUT_FORMAT",
+                hint="El argumento posicional está reservado para el QR de gas; usa --kwh, "
+                "--m3 o --demo.",
+                json_output=json_output,
             )
-            raise typer.Exit(code=2)
-        typer.echo(
-            f"Error: entrada posicional '{entrada}' no soportada en gas; usa --kwh, --m3 o --demo.",
-            err=True,
+        _fail(
+            f"Entrada posicional '{entrada}' no soportada en gas.",
+            code=2,
+            error_code="UNSUPPORTED_INPUT_FORMAT",
+            hint="Usa '--kwh <valor>', '--m3 <valor>' o '--demo'.",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
 
     if not demo and kwh is None and m3 is None:
-        typer.echo("Error: debes indicar --demo, --kwh o --m3.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "Debes indicar --demo, --kwh o --m3.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Ejemplo: 'peseta gas --demo --json' o 'peseta gas --kwh 450 --dias 60 --json'.",
+            json_output=json_output,
+        )
     if (kwh is not None and kwh < Decimal("0")) or (m3 is not None and m3 < Decimal("0")):
-        typer.echo("Error: --kwh y --m3 no pueden ser negativos.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "--kwh y --m3 no pueden ser negativos.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Indica un consumo >= 0 en kWh o m3.",
+            json_output=json_output,
+        )
     if pcs <= Decimal("0") or days <= 0:
-        typer.echo("Error: --pcs debe ser mayor que 0 y --dias/--days >= 1.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "--pcs debe ser mayor que 0 y --dias/--days >= 1.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Valores típicos: --pcs 11.70 --dias 60.",
+            json_output=json_output,
+        )
     if current_eur is not None and current_eur < Decimal("0"):
-        typer.echo("Error: el importe actual no puede ser negativo.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "El importe actual no puede ser negativo.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Indica un importe en EUR >= 0.",
+            json_output=json_output,
+        )
 
     from peseta_cli.services.gas import run_gas_simulation
     from peseta_core.gas import GasError
@@ -1200,8 +1526,14 @@ def _execute_gas(
 
             _write_markdown_report(report_md, render_markdown_report(gas=bundle.output))
     except (GasError, PiiLeakError, ProfileValidationError, ValueError, OSError) as exc:
-        typer.echo(f"Error en simulación de gas: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error en simulación de gas: {exc}",
+            code=1,
+            error_code="GAS_SIMULATION_FAILED",
+            hint="Verifica peaje (RL1/RL2/RL3), fechas YYYY-MM-DD o ejecuta 'peseta ayuda gas'.",
+            json_output=json_output,
+            cause=exc,
+        )
 
     if json_output:
         sys.stdout.write(bundle.output.model_dump_json(indent=2) + "\n")
@@ -1293,6 +1625,10 @@ def gas_main_command(
         bool,
         typer.Option("--tui", help="Abre la vista de Gas en la TUI interactiva."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Simula Gas Natural (RL.1/RL.2/RL.3, TUR BOE, IEH y mercado libre)."""
     if ctx.invoked_subcommand is not None:
@@ -1313,6 +1649,7 @@ def gas_main_command(
         json_output=json_output,
         report_md=informe_md,
         open_tui=tui,
+        no_input=no_input,
     )
 
 
@@ -1397,27 +1734,53 @@ def _execute_insurance(
     json_output: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
+    no_input: bool = False,
 ) -> None:
     if json_output and open_tui:
-        typer.echo("Error: no puedes combinar --json y --tui.", err=True)
-        raise typer.Exit(code=2)
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if open_tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     resolved_current = current
     if poliza_actual is not None:
         if not poliza_actual.is_file():
-            typer.echo(f"Error: no se encontró el PDF '{poliza_actual}'.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                f"No se encontró el PDF '{poliza_actual}'.",
+                code=2,
+                error_code="INPUT_NOT_FOUND",
+                hint="Comprueba la ruta del PDF de tu póliza o usa '--demo'.",
+                json_output=json_output,
+            )
         if resolved_current is not None and resolved_current != poliza_actual:
-            typer.echo("Error: PDF posicional y --current apuntan a archivos distintos.", err=True)
-            raise typer.Exit(code=2)
+            _fail(
+                "PDF posicional y --current apuntan a archivos distintos.",
+                code=2,
+                error_code="CONFLICTING_INPUTS",
+                hint="Indica el PDF actual una sola vez.",
+                json_output=json_output,
+            )
         resolved_current = poliza_actual
 
     if not demo and (resolved_current is None or not quote):
-        typer.echo(
-            "Error: debes indicar el PDF de póliza actual junto con 1-3 --presupuesto, o --demo.",
-            err=True,
+        _fail(
+            "Debes indicar el PDF de póliza actual junto con 1-3 --presupuesto, o --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Ejemplo: 'peseta seguros --demo --json' o 'peseta ayuda seguros'.",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.services.insurance import run_insurance_audit
@@ -1445,8 +1808,14 @@ def _execute_insurance(
 
             _write_markdown_report(report_md, render_markdown_report(insurance=bundle.result))
     except (InsuranceError, AiPipelineError, PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error en auditoría de seguros: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error en auditoría de seguros: {exc}",
+            code=1,
+            error_code="INSURANCE_AUDIT_FAILED",
+            hint="Verifica peseta[ai], clave LLM, citas PDF o prueba con '--demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
 
     if json_output:
         sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
@@ -1463,7 +1832,7 @@ def _execute_insurance(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
-@app.command("seguros", rich_help_panel=_PANEL_MAIN)
+@app.command("seguros", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def seguros_command(
     pdf_actual: Annotated[
         Path | None,
@@ -1535,6 +1904,10 @@ def seguros_command(
         bool,
         typer.Option("--tui", help="Abre la vista de Seguros en la TUI interactiva."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Audita pólizas PDF detectando recortes de cobertura, citas y plazos art. 22 LCS."""
     _execute_insurance(
@@ -1549,6 +1922,7 @@ def seguros_command(
         json_output=json_output,
         report_md=informe_md,
         open_tui=tui,
+        no_input=no_input,
     )
 
 
@@ -1615,12 +1989,13 @@ def audit_insurance_command(
 
 def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> None:
     if not demo:
-        typer.echo(
-            "Error: indica --demo para generar el informe consolidado (o usa --informe-md "
-            "en cada comando).",
-            err=True,
+        _fail(
+            "Indica --demo para generar el informe consolidado.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Usa 'peseta informe --demo' (o '--informe-md' en cada comando individual).",
+            json_output=json_output,
         )
-        raise typer.Exit(code=2)
 
     from peseta_cli.services.electricity import run_electricity_simulation
     from peseta_cli.services.fuel import run_fuel_optimization
@@ -1683,11 +2058,17 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
         ValueError,
         OSError,
     ) as exc:
-        typer.echo(f"Error generando informe Markdown: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error generando informe Markdown: {exc}",
+            code=1,
+            error_code="REPORT_GENERATION_FAILED",
+            hint="Comprueba permisos de escritura o la ruta --salida.",
+            json_output=json_output,
+            cause=exc,
+        )
 
 
-@app.command("informe", rich_help_panel=_PANEL_PROFILE)
+@app.command("informe", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_PROFILE)
 def informe_command(
     demo: Annotated[
         bool,
@@ -1761,8 +2142,14 @@ def config_mcp_command(
     try:
         res = configure_mcp_client(target, dry_run=dry_run, config_path=config_path)
     except (ValueError, OSError) as exc:
-        typer.echo(f"Error configurando cliente MCP: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error configurando cliente MCP: {exc}",
+            code=1,
+            error_code="MCP_CONFIG_FAILED",
+            hint="Comprueba --target (claude/cursor/vscode/opencode) o permisos de --config-path.",
+            json_output=False,
+            cause=exc,
+        )
 
     if dry_run:
         typer.echo(f"[dry-run] Config destino ({res.target}): {res.config_path}")
@@ -1900,11 +2287,24 @@ def configurar_perfil_command(
             potencia_p2_kw=potencia_p2,
         )
     except ProfileValidationError as exc:
-        typer.echo(f"Error de validación en perfil: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+        _fail(
+            f"Error de validación en perfil: {exc}",
+            code=2,
+            error_code="PROFILE_VALIDATION_ERROR",
+            hint="Consulta valores válidos con 'peseta ayuda perfil' o "
+            "'peseta describe perfil --json'.",
+            json_output=json_output,
+            cause=exc,
+        )
     except (PiiLeakError, ValueError, OSError) as exc:
-        typer.echo(f"Error guardando perfil: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        _fail(
+            f"Error guardando perfil: {exc}",
+            code=1,
+            error_code="PROFILE_STORAGE_ERROR",
+            hint="Verifica permisos sobre PESETA_DB_PATH.",
+            json_output=json_output,
+            cause=exc,
+        )
 
     if json_output:
         sys.stdout.write(snap.model_dump_json(indent=2) + "\n")
@@ -1930,7 +2330,7 @@ def reset_perfil_command(
     _print_profile_summary(snap)
 
 
-@app.command("describe", rich_help_panel=_PANEL_AGENTS)
+@app.command("describe", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def describe_command(
     comando: Annotated[
         str | None,
@@ -1942,41 +2342,102 @@ def describe_command(
     ] = False,
 ) -> None:
     """Inspecciona comandos, flags, defaults de perfil y JSON Schemas embebidos."""
-    import json
+    from peseta_cli.describe_cmd import (
+        build_describe_command,
+        build_describe_index,
+        render_describe_human,
+    )
+    from peseta_core.describe import DescribeCommandResponse, DescribeIndexResponse
+    from peseta_core.privacy import PiiLeakError
+
+    doc: DescribeIndexResponse | DescribeCommandResponse
+    if comando is None:
+        try:
+            doc = build_describe_index(__version__)
+        except PiiLeakError as exc:
+            _fail(
+                str(exc),
+                code=1,
+                error_code="PII_LEAK_BLOCKED",
+                hint="No se permite exponer información personal en salida estructurada.",
+                json_output=json_output,
+                cause=exc,
+            )
+    else:
+        try:
+            doc = build_describe_command(comando, version=__version__)
+        except PiiLeakError as exc:
+            _fail(
+                str(exc),
+                code=1,
+                error_code="PII_LEAK_BLOCKED",
+                hint="No se permite exponer información personal en salida estructurada.",
+                json_output=json_output,
+                cause=exc,
+            )
+        except ValueError as exc:
+            _fail(
+                str(exc),
+                code=2,
+                error_code="UNKNOWN_COMMAND",
+                hint="Usa 'peseta describe --json' para listar los comandos válidos.",
+                json_output=json_output,
+                cause=exc,
+            )
 
     if json_output:
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "version": __version__,
-                    "command": comando,
-                    "commands": ["luz", "gas", "ruta", "seguros", "perfil", "informe", "mcp"],
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+        sys.stdout.write(doc.model_dump_json(indent=2) + "\n")
         return
-    typer.echo("Usa 'peseta describe [COMANDO] --json' para inspeccionar esquemas.")
+    render_describe_human(doc)
 
 
-@app.command("ayuda", rich_help_panel=_PANEL_AGENTS)
+@app.command("ayuda", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def ayuda_command(
     ctx: typer.Context,
     comando: Annotated[
         str | None,
         typer.Argument(help="Comando sobre el que mostrar ayuda extendida."),
     ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Si el comando no existe, emite el error en JSON por stderr."),
+    ] = False,
 ) -> None:
     """Muestra ayuda progresiva de peseta o detalle extendido de un comando concreto."""
-    if comando is None and ctx.parent is not None:
-        typer.echo(ctx.parent.get_help())
+    if comando is None:
+        if ctx.parent is not None:
+            typer.echo(ctx.parent.get_help())
         return
+
+    from peseta_cli.help_catalog import VALID_COMMAND_NAMES, resolve_canonical_command
+
+    canonical = resolve_canonical_command(comando)
+    if canonical is None:
+        valid = ", ".join(VALID_COMMAND_NAMES)
+        _fail(
+            f"Comando desconocido {comando!r}.",
+            code=2,
+            error_code="UNKNOWN_COMMAND",
+            hint=f"Comandos válidos: {valid}.",
+            json_output=json_output,
+        )
+
     if ctx.parent is not None and isinstance(ctx.parent.command, TyperGroup):
-        sub_cmd = ctx.parent.command.get_command(ctx.parent, comando or "")
+        sub_cmd = ctx.parent.command.get_command(ctx.parent, canonical)
         if sub_cmd is not None:
-            with sub_cmd.make_context(comando or "peseta", ["--help"], parent=ctx.parent) as s_ctx:
-                typer.echo(s_ctx.get_help())
+            with sub_cmd.make_context(
+                canonical,
+                [],
+                parent=ctx.parent,
+                resilient_parsing=True,
+            ) as s_ctx:
+                typer.echo(sub_cmd.get_help(s_ctx))
             return
-        typer.echo(f"Error: comando desconocido {comando!r}.", err=True)
-        raise typer.Exit(code=2)
+
+    _fail(
+        f"No se pudo resolver el comando {comando!r}.",
+        code=2,
+        error_code="UNKNOWN_COMMAND",
+        hint="Usa 'peseta --help' para ver los comandos disponibles.",
+        json_output=json_output,
+    )

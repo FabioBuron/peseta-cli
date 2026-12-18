@@ -82,6 +82,23 @@ def test_parse_google_and_apple_maps_route_formats() -> None:
     assert looks_like_maps_url("Palencia") is False
     assert looks_like_maps_url("41.9951,-4.5442") is False
 
+    # Cobertura de validación borde adicional
+    assert is_allowed_maps_host("   ") is False
+    assert is_allowed_short_maps_host("localhost") is False
+    assert is_allowed_short_maps_host("") is False
+    for bad_edge in (
+        f"https://www.google.com/maps/dir/A/{'B' * 4100}",
+        "https://www.google.com/maps/dir/A/\x00B",
+        "https://www.google.com:bad/maps/dir/A/B",
+        "https:///maps/dir/A/B",
+        "https://www.google.com/search?q=Madrid",
+        "https://www.google.com/maps?saddr=Madrid",
+        "https://www.google.com/maps/dir/SoloUno",
+        "https://www.google.com/maps/place/Madrid",
+    ):
+        with pytest.raises(MapUrlParseError):
+            parse_maps_route_url(bad_edge)
+
 
 @pytest.mark.parametrize(
     "malicious_url",
@@ -228,6 +245,19 @@ def test_server_orchestrator_also_blocks_ssrf_redirect() -> None:
 
     asyncio.run(_exercise())
     assert contacted_hosts == ["maps.app.goo.gl"]
+
+
+def test_maps_url_imports_cleanly_without_circular_import() -> None:
+    """Importar peseta_core.maps_url de forma aislada no provoca import circular."""
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import peseta_core.maps_url; import peseta_core.fuel"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 @given(host=st.text(min_size=0, max_size=80))

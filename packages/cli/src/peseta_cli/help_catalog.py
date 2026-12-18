@@ -1,0 +1,1301 @@
+"""Catálogo puro stdlib de ayuda progresiva, metadatos y ejemplos para humanos y agentes."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+ROOT_HELP_EPILOG = (
+    "\b\n"
+    "Contrato --json y modo agente:\n"
+    "  • --json      JSON estricto en stdout; diagnósticos y errores en stderr.\n"
+    "  • --no-input  Automático fuera de TTY; jamás monta la TUI ni bloquea.\n"
+    "\n"
+    "Códigos de salida:\n"
+    "  • 0           Operación completada correctamente.\n"
+    "  • 1           Error operativo, de red/APIs públicas o fuga de PII.\n"
+    "  • 2           Error de validación, uso incorrecto o modo no-TTY.\n"
+    "\n"
+    "Para detalle completo de un comando usa 'peseta COMANDO --help', "
+    "'peseta ayuda COMANDO' o 'peseta describe COMANDO --json'."
+)
+
+GLOBAL_EXIT_CODES: tuple[tuple[int, str], ...] = (
+    (0, "Éxito: resultado válido emitido en stdout."),
+    (1, "Error operativo, de red/APIs externas o verificación de privacidad PII."),
+    (2, "Error de validación, argumentos inválidos, comando desconocido o modo no-TTY."),
+)
+
+VALID_COMMAND_NAMES: tuple[str, ...] = (
+    "luz",
+    "gas",
+    "ruta",
+    "seguros",
+    "perfil",
+    "informe",
+    "mcp",
+    "describe",
+    "ayuda",
+)
+
+LEGACY_COMMAND_ALIASES: dict[str, str] = {
+    "electricity": "luz",
+    "electricity simulate": "luz",
+    "gas simulate": "gas",
+    "fuel": "ruta",
+    "fuel optimize": "ruta",
+    "insurance": "seguros",
+    "insurance audit": "seguros",
+    "report": "informe",
+}
+
+
+@dataclass(frozen=True)
+class ParamHelpSpec:
+    """Metadatos estáticos de un parámetro o flag para `describe`."""
+
+    name: str
+    kind: str  # "argument" | "option"
+    flags: tuple[str, ...]
+    type: str
+    required: bool
+    allowed_values: tuple[str, ...] | None
+    factory_default: object
+    profile_field: str | None
+    description: str
+
+
+@dataclass(frozen=True)
+class CommandHelpSpec:
+    """Especificación extendida de un comando CLI para `--help`, `ayuda` y `describe`."""
+
+    name: str
+    panel: str
+    summary: str
+    description: str
+    legacy_aliases: tuple[str, ...]
+    autodetected_formats: tuple[str, ...]
+    profile_integration: str
+    privacy_and_fallback: tuple[str, ...]
+    examples: tuple[tuple[str, str], ...]
+    exit_codes: tuple[tuple[int, str], ...]
+    params: tuple[ParamHelpSpec, ...]
+
+
+COMMAND_SPECS: dict[str, CommandHelpSpec] = {
+    "luz": CommandHelpSpec(
+        name="luz",
+        panel="Comandos principales",
+        summary="Simula tarifas eléctricas 2.0TD y potencia óptima (QR CNMC, PDF, CSV o manual).",
+        description=(
+            "Calcula el coste real al céntimo en 2.0TD desglosando potencia, energía P1/P2/P3, "
+            "financiación y descuento de bono social, IEE histórico, alquiler e IVA/IGIC/IPSI. "
+            "Compara PVPC horario oficial (REE) frente al catálogo CNMC y recomienda potencia "
+            "óptima P1/P2 (exacta con maxímetro Datadis u orientativa)."
+        ),
+        legacy_aliases=("electricity simulate",),
+        autodetected_formats=(
+            "URL QR CNMC (https://comparador.cnmc.gob.es/...) pasada como argumento ENTRADA.",
+            "Archivo .txt con la URL del QR oficial CNMC.",
+            "Factura .pdf sin QR (extraída con peseta[ai] + redacción 2 capas + grounding).",
+            "CSV .csv de Datadis: detecta automáticamente si es curva horaria kWh o maxímetro kW.",
+            "Simulación manual directa mediante --kwh-p1, --kwh-p2, --kwh-p3 y --dias.",
+        ),
+        profile_integration=(
+            "Si no hay QR/PDF ni flag explícito, aplica territorio (--territorio/--cp), "
+            "bono_social (--bono-social) y potencia_p1_kw / potencia_p2_kw de `peseta perfil` "
+            "(precedencia: flag CLI > perfil SQLite > valor de fábrica)."
+        ),
+        privacy_and_fallback=(
+            "CUPS se almacena únicamente como hash SHA-256 + máscara (ES00...XXXX) en SQLite.",
+            "En PDF sin QR redacta PII en 2 capas (regex mod-23/529 + NER local) antes del LLM.",
+            "Si el VPS (PESETA_API_URL) no responde, degrada automáticamente a apidatos.ree.es "
+            "+ catálogo curado local (o caché SQLite con --offline).",
+        ),
+        examples=(
+            ("Ejecutar demo offline en JSON estricto", "peseta luz --demo --json"),
+            (
+                "Simular factura desde archivo QR + maxímetro Datadis sin red",
+                "peseta luz factura.qr.txt --maximetro max.csv --offline --json",
+            ),
+            (
+                "Simular consumo manual de 30 días usando preferencias del perfil",
+                "peseta luz --kwh-p1 110 --kwh-p2 120 --kwh-p3 190 --dias 30 --json",
+            ),
+        ),
+        exit_codes=(
+            (0, "Simulación completada; JSON válido emitido si --json está activo."),
+            (1, "Error parseando QR/CSV, fallo de red sin caché, fallo AI o alerta de PII."),
+            (2, "Faltan entradas requeridas, valores negativos/inválidos o --tui fuera de TTY."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="entrada",
+                kind="argument",
+                flags=("ENTRADA",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="URL QR CNMC, PDF sin QR, CSV Datadis (.csv) o archivo .txt del QR.",
+            ),
+            ParamHelpSpec(
+                name="qr",
+                kind="option",
+                flags=("--qr",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="URL del QR oficial CNMC o ruta a archivo .txt.",
+            ),
+            ParamHelpSpec(
+                name="pdf",
+                kind="option",
+                flags=("--pdf",),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Factura eléctrica PDF sin QR (requiere extra peseta[ai]).",
+            ),
+            ParamHelpSpec(
+                name="csv",
+                kind="option",
+                flags=("--csv", "--datadis-hourly"),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="CSV horario de consumo (kWh) exportado de Datadis.",
+            ),
+            ParamHelpSpec(
+                name="maximetro",
+                kind="option",
+                flags=("--maximetro", "--datadis-maximeter"),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="CSV cuartohorario de maxímetro (kW) de Datadis.",
+            ),
+            ParamHelpSpec(
+                name="kwh_p1",
+                kind="option",
+                flags=("--kwh-p1",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Consumo manual en periodo punta P1 (kWh).",
+            ),
+            ParamHelpSpec(
+                name="kwh_p2",
+                kind="option",
+                flags=("--kwh-p2",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Consumo manual en periodo llano P2 (kWh).",
+            ),
+            ParamHelpSpec(
+                name="kwh_p3",
+                kind="option",
+                flags=("--kwh-p3",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Consumo manual en periodo valle P3 (kWh).",
+            ),
+            ParamHelpSpec(
+                name="dias",
+                kind="option",
+                flags=("--dias", "--days"),
+                type="integer",
+                required=False,
+                allowed_values=None,
+                factory_default=30,
+                profile_field=None,
+                description="Duración en días para simulación manual.",
+            ),
+            ParamHelpSpec(
+                name="importe_actual",
+                kind="option",
+                flags=("--importe-actual",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Importe actual de factura para comparar ahorro (EUR).",
+            ),
+            ParamHelpSpec(
+                name="potencia_p1",
+                kind="option",
+                flags=("--potencia-p1", "--power-p1"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="4.6",
+                profile_field="potencia_p1_kw",
+                description="Potencia contratada P1 (kW).",
+            ),
+            ParamHelpSpec(
+                name="potencia_p2",
+                kind="option",
+                flags=("--potencia-p2", "--power-p2"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="4.6",
+                profile_field="potencia_p2_kw",
+                description="Potencia contratada P2 (kW).",
+            ),
+            ParamHelpSpec(
+                name="cp",
+                kind="option",
+                flags=("--cp", "--postal-code"),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default="28013",
+                profile_field=None,
+                description="Código postal explícito para determinar territorio fiscal.",
+            ),
+            ParamHelpSpec(
+                name="territorio",
+                kind="option",
+                flags=("--territorio",),
+                type="string | null",
+                required=False,
+                allowed_values=("peninsula", "baleares", "canarias", "ceuta", "melilla"),
+                factory_default="peninsula",
+                profile_field="territorio",
+                description="Régimen fiscal aplicado cuando no hay QR ni --cp.",
+            ),
+            ParamHelpSpec(
+                name="bono_social",
+                kind="option",
+                flags=("--bono-social",),
+                type="string | null",
+                required=False,
+                allowed_values=("ninguno", "vulnerable", "vulnerable_severo"),
+                factory_default="ninguno",
+                profile_field="bono_social",
+                description="Descuento de bono social aplicado cuando el QR no lo especifica.",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Simula el escenario demo 2.0TD 100% offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout y errores JSON en stderr.",
+            ),
+            ParamHelpSpec(
+                name="offline",
+                kind="option",
+                flags=("--offline",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Prohíbe peticiones de red; usa caché local y catálogo curado.",
+            ),
+            ParamHelpSpec(
+                name="informe_md",
+                kind="option",
+                flags=("--informe-md", "--report-md"),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Exporta un informe Markdown a esta ruta.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre el resultado en la pestaña Luz de Textual (requiere TTY).",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Fuerza modo no interactivo bloqueando TUI/prompts.",
+            ),
+        ),
+    ),
+    "gas": CommandHelpSpec(
+        name="gas",
+        panel="Comandos principales",
+        summary="Simula Gas Natural (peajes RL.1/RL.2/RL.3, TUR BOE, IEH e impuestos).",
+        description=(
+            "Simula el coste regulado y de mercado libre de Gas Natural aplicando el orden legal: "
+            "término fijo, término variable, IEH (0,00234 EUR/kWh Península/Baleares), alquiler "
+            "de contador e IVA/IGIC/IPSI. Detecta si tu peaje RL está mal asignado según consumo "
+            "anualizado."
+        ),
+        legacy_aliases=("gas simulate",),
+        autodetected_formats=(
+            "Entrada en energía directa (--kwh) o volumen (--m3 * --pcs, por defecto 11,70).",
+            "Argumento posicional ENTRADA reservado para el futuro QR oficial CNMC de gas.",
+            "Inferencia automática de peaje doméstico RL1 (<=5.000 kWh), RL2 (<=15.000) o RL3.",
+        ),
+        profile_integration=(
+            "Usa `territorio` de `peseta perfil` para calcular IVA (21%), IGIC (0% energia / 7% "
+            "contador en Canarias) o IPSI (Ceuta/Melilla) si no se pasa --cp ni --territorio."
+        ),
+        privacy_and_fallback=(
+            "Cálculo 100% determinista offline sin envío de datos personales a servidores.",
+            "El alias oculto `peseta gas simulate` sigue operativo para automatizaciones v0.2.0.",
+        ),
+        examples=(
+            ("Simular escenario demo de gas RL.2 en JSON", "peseta gas --demo --json"),
+            (
+                "Simular consumo de 450 kWh en 60 días y comprobar peaje RL",
+                "peseta gas --kwh 450 --dias 60 --json",
+            ),
+            (
+                "Simular consumo en m3 (PCS 11,70) comparando frente a factura de 120 EUR",
+                "peseta gas --m3 95 --dias 60 --importe-actual 120.00 --json",
+            ),
+        ),
+        exit_codes=(
+            (0, "Simulación completada; JSON válido en stdout si --json está activo."),
+            (1, "Error de dominio en peaje, fechas o rango fiscal."),
+            (2, "Faltan --kwh/--m3/--demo, entrada posicional reservada o --tui sin TTY."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="entrada",
+                kind="argument",
+                flags=("ENTRADA",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Punto de entrada posicional reservado para futuro QR oficial de gas.",
+            ),
+            ParamHelpSpec(
+                name="kwh",
+                kind="option",
+                flags=("--kwh",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Consumo del periodo en kWh.",
+            ),
+            ParamHelpSpec(
+                name="m3",
+                kind="option",
+                flags=("--m3",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Consumo del periodo en metros cúbicos (m3).",
+            ),
+            ParamHelpSpec(
+                name="pcs",
+                kind="option",
+                flags=("--pcs",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="11.70",
+                profile_field=None,
+                description="Poder calorífico superior en kWh/m3.",
+            ),
+            ParamHelpSpec(
+                name="dias",
+                kind="option",
+                flags=("--dias", "--days"),
+                type="integer",
+                required=False,
+                allowed_values=None,
+                factory_default=60,
+                profile_field=None,
+                description="Duración en días cuando no se indican --inicio y --fin.",
+            ),
+            ParamHelpSpec(
+                name="peaje",
+                kind="option",
+                flags=("--peaje", "--toll"),
+                type="string | null",
+                required=False,
+                allowed_values=("RL1", "RL2", "RL3"),
+                factory_default=None,
+                profile_field=None,
+                description="Peaje actual contratado (si se omite, se infiere del consumo).",
+            ),
+            ParamHelpSpec(
+                name="importe_actual",
+                kind="option",
+                flags=("--importe-actual", "--current-eur"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Importe real facturado del periodo para calcular ahorro exacto.",
+            ),
+            ParamHelpSpec(
+                name="cp",
+                kind="option",
+                flags=("--cp", "--postal-code"),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default="28013",
+                profile_field=None,
+                description="Código postal para determinar el régimen fiscal.",
+            ),
+            ParamHelpSpec(
+                name="territorio",
+                kind="option",
+                flags=("--territorio",),
+                type="string | null",
+                required=False,
+                allowed_values=("peninsula", "baleares", "canarias", "ceuta", "melilla"),
+                factory_default="peninsula",
+                profile_field="territorio",
+                description="Régimen fiscal aplicado si no se indica --cp.",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Simula el escenario demo RL.2 100% offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto validado por Pydantic.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre el resultado en la pestaña Gas de Textual (requiere TTY).",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Desactiva prompts o apertura de TUI.",
+            ),
+        ),
+    ),
+    "ruta": CommandHelpSpec(
+        name="ruta",
+        panel="Comandos principales",
+        summary="Optimiza paradas de repostaje en ruta (ORIGEN DESTINO o URL de Maps).",
+        description=(
+            "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
+            "combustible consumido en el desvío real + valoración opcional del tiempo. "
+            "Evita la trampa de calzada contraria en autovías mediante doble pasada PostGIS "
+            "+ Valhalla en el VPS (PESETA_API_URL)."
+        ),
+        legacy_aliases=("fuel optimize",),
+        autodetected_formats=(
+            "Pareja posicional ORIGEN DESTINO (ej. 'Palencia' 'Madrid' o '41.99,-4.54').",
+            "URL única Google Maps larga/API (/maps/dir/... o ?api=1&origin=...&destination=...).",
+            "URL única de Apple Maps (https://maps.apple.com/?saddr=...&daddr=...).",
+            "Enlace acortado HTTPS (maps.app.goo.gl, goo.gl/maps) anti-SSRF (<=5 saltos).",
+        ),
+        profile_integration=(
+            "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` desde `peseta perfil` "
+            "cuando no se pasan --carburante, --litros ni --consumo."
+        ),
+        privacy_and_fallback=(
+            "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
+            "de abrir cualquier conexión HTTP en redirecciones.",
+            "Orden de resolución: VPS PESETA_API_URL (Valhalla+PostGIS exacto) -> fallback "
+            "ORS_API_KEY + MITECO directo (degraded_mode=True) -> --demo offline.",
+        ),
+        examples=(
+            ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
+            (
+                "Optimizar corredor directo usando carburante y litros del perfil",
+                'peseta ruta "Palencia" "Madrid" --json',
+            ),
+            (
+                "Autodetectar URL de Apple/Google Maps con combustible explícito",
+                'peseta ruta "https://www.google.com/maps/dir/Palencia/Madrid" '
+                "--carburante GOA+ --litros 50 --json",
+            ),
+        ),
+        exit_codes=(
+            (0, "Ruta optimizada correctamente; JSON válido en stdout si --json está activo."),
+            (1, "URL SSRF/no permitida, fallo de VPS sin ORS_API_KEY o sin cobertura."),
+            (2, "Falta DESTINO con argumento no-URL, parámetros <=0 o --tui sin TTY."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="origen",
+                kind="argument",
+                flags=("ORIGEN",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Ciudad/dirección/lat,lon de origen o URL de Google/Apple Maps.",
+            ),
+            ParamHelpSpec(
+                name="destino",
+                kind="argument",
+                flags=("DESTINO",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Ciudad/dirección/lat,lon de destino (omitir si ORIGEN es URL).",
+            ),
+            ParamHelpSpec(
+                name="carburante",
+                kind="option",
+                flags=("--carburante", "--fuel"),
+                type="string | null",
+                required=False,
+                allowed_values=("G95E5", "G98E5", "GOA", "GOA+", "GLP"),
+                factory_default="G95E5",
+                profile_field="carburante",
+                description="Tipo de combustible del vehículo.",
+            ),
+            ParamHelpSpec(
+                name="litros",
+                kind="option",
+                flags=("--litros", "--liters"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="40",
+                profile_field="litros_repostaje",
+                description="Litros a repostar en la parada.",
+            ),
+            ParamHelpSpec(
+                name="consumo",
+                kind="option",
+                flags=("--consumo", "--consumption"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="6.5",
+                profile_field="consumo_l_100km",
+                description="Consumo medio del vehículo en L/100km.",
+            ),
+            ParamHelpSpec(
+                name="autonomia",
+                kind="option",
+                flags=("--autonomia", "--range-km"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Autonomía restante (km); filtra al 90% por margen de seguridad.",
+            ),
+            ParamHelpSpec(
+                name="valor_tiempo",
+                kind="option",
+                flags=("--valor-tiempo", "--time-value"),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0.00",
+                profile_field=None,
+                description="Coste atribuido a tu tiempo en EUR/hora para penalizar desvíos.",
+            ),
+            ParamHelpSpec(
+                name="parada",
+                kind="option",
+                flags=("--parada", "--via"),
+                type="list[string] | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Parada intermedia opcional en la ruta (repetible).",
+            ),
+            ParamHelpSpec(
+                name="url",
+                kind="option",
+                flags=("--url", "--maps-url"),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="URL oficial de Google Maps o Apple Maps.",
+            ),
+            ParamHelpSpec(
+                name="sin_qr",
+                kind="option",
+                flags=("--sin-qr", "--no-qr"),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Oculta el código QR en terminal.",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Ejecuta la ruta demo offline Madrid->Valencia.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout.",
+            ),
+            ParamHelpSpec(
+                name="offline",
+                kind="option",
+                flags=("--offline",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Bloquea llamadas a VPS/ORS.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre el resultado en la pestaña Ruta de Textual (requiere TTY).",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Fuerza modo no interactivo.",
+            ),
+        ),
+    ),
+    "seguros": CommandHelpSpec(
+        name="seguros",
+        panel="Comandos principales",
+        summary="Audita pólizas PDF frente a presupuestos con citas y art. 22 LCS.",
+        description=(
+            "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
+            "1-3 presupuestos alternativos. Exige cita literal verificada por página para "
+            "cada dato numérico y calcula los plazos legales de preaviso (1 mes tomador, "
+            "2 meses aseguradora) según meses naturales."
+        ),
+        legacy_aliases=("insurance audit",),
+        autodetected_formats=(
+            "Posicional PDF_ACTUAL + 1 a 3 opciones --presupuesto <archivo.pdf>.",
+            "Equivalente explícito --poliza-actual / --current.",
+        ),
+        profile_integration=(
+            "Independiente del perfil; todas las pólizas y presupuestos se leen localmente."
+        ),
+        privacy_and_fallback=(
+            "Antes de llamar al LLM, redacta PII en 2 capas (regex español + Presidio/spaCy) "
+            "y falla en cerrado si se detecta cualquier fuga antes o después del grounding.",
+            "El historial en SQLite (`policy_audits`) solo persiste JSON sin PII verificado.",
+        ),
+        examples=(
+            ("Ejecutar auditoría demo de seguros en JSON", "peseta seguros --demo --json"),
+            (
+                "Auditar póliza actual contra dos presupuestos PDF (auto)",
+                "peseta seguros actual.pdf --presupuesto oferta1.pdf "
+                "--presupuesto oferta2.pdf --ramo auto --json",
+            ),
+            (
+                "Auditar con proveedor LLM explícito y exportar informe Markdown",
+                "peseta seguros hogar.pdf --presupuesto alt.pdf --ramo hogar "
+                "--proveedor openai --informe-md auditoria.md",
+            ),
+        ),
+        exit_codes=(
+            (0, "Auditoría completada con grounding literal y cero PII."),
+            (1, "Fallo de grounding literal, PDF corrupto, falta peseta[ai]/clave o PII."),
+            (2, "Faltan PDFs o --demo, >3 presupuestos o --tui sin TTY."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="pdf_actual",
+                kind="argument",
+                flags=("PDF_ACTUAL",),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="PDF de tu póliza actual (requiere extra peseta[ai]).",
+            ),
+            ParamHelpSpec(
+                name="presupuesto",
+                kind="option",
+                flags=("--presupuesto", "--quote"),
+                type="list[path] | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="PDF de presupuesto alternativo (repetible 1 a 3 veces).",
+            ),
+            ParamHelpSpec(
+                name="ramo",
+                kind="option",
+                flags=("--ramo", "--line"),
+                type="string",
+                required=False,
+                allowed_values=("auto", "hogar", "salud"),
+                factory_default="auto",
+                profile_field=None,
+                description="Ramo de seguro a auditar.",
+            ),
+            ParamHelpSpec(
+                name="proveedor",
+                kind="option",
+                flags=("--proveedor", "--provider"),
+                type="string | null",
+                required=False,
+                allowed_values=("openai", "anthropic", "gemini", "ollama"),
+                factory_default=None,
+                profile_field=None,
+                description="Proveedor LLM estructurado (auto-detectado desde variables env).",
+            ),
+            ParamHelpSpec(
+                name="modelo",
+                kind="option",
+                flags=("--modelo", "--model"),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Identificador de modelo LLM.",
+            ),
+            ParamHelpSpec(
+                name="fecha_referencia",
+                kind="option",
+                flags=("--fecha-referencia",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Fecha de referencia ISO YYYY-MM-DD para ventana art. 22 LCS.",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Audita el escenario demo offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite InsuranceAuditResult en JSON estricto.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre la auditoría en la pestaña Seguros de Textual (requiere TTY).",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Fuerza modo no interactivo.",
+            ),
+        ),
+    ),
+    "perfil": CommandHelpSpec(
+        name="perfil",
+        panel="Perfil e Informes",
+        summary="Configura territorio, bono social, vehículo y potencia persistidos en SQLite.",
+        description=(
+            "Gestiona las preferencias locales no sensibles almacenadas en la tabla singleton "
+            "`user_profile` (SQLite user_version=2). Permite consulta (`mostrar`), actualización "
+            "parcial (`configurar`) y restauración a fábrica (`reset`)."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Subcomandos: `mostrar`, `configurar`, `reset` (o `peseta perfil` para mostrar).",
+        ),
+        profile_integration=(
+            "Este comando gestiona el perfil de origen usado en cascada por `luz`, `gas` y `ruta`."
+        ),
+        privacy_and_fallback=(
+            "No almacena nombre, DNI, IBAN, matrícula ni CUPS en claro; solo parámetros técnicos.",
+            "Si aún no existe peseta.db en disco, leer el perfil devuelve fábrica sin crearlo.",
+        ),
+        examples=(
+            (
+                "Mostrar perfil activo y origen de cada campo en JSON",
+                "peseta perfil mostrar --json",
+            ),
+            (
+                "Configurar territorio Canarias y diésel premium con consumo",
+                "peseta perfil configurar --territorio canarias --carburante GOA+ "
+                "--consumo 5.4 --json",
+            ),
+            ("Restablecer todos los campos a valores de fábrica", "peseta perfil reset --json"),
+        ),
+        exit_codes=(
+            (0, "Lectura, actualización o reseteo aplicado correctamente."),
+            (1, "Error de I/O persistiendo SQLite local."),
+            (2, "Subcomando configurar sin flags, enum inválido o valor numérico fuera de rango."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="territorio",
+                kind="option",
+                flags=("--territorio",),
+                type="string | null",
+                required=False,
+                allowed_values=("peninsula", "baleares", "canarias", "ceuta", "melilla"),
+                factory_default="peninsula",
+                profile_field="territorio",
+                description="Territorio fiscal predeterminado.",
+            ),
+            ParamHelpSpec(
+                name="bono_social",
+                kind="option",
+                flags=("--bono-social",),
+                type="string | null",
+                required=False,
+                allowed_values=("ninguno", "vulnerable", "vulnerable_severo"),
+                factory_default="ninguno",
+                profile_field="bono_social",
+                description="Nivel de bono social eléctrico.",
+            ),
+            ParamHelpSpec(
+                name="carburante",
+                kind="option",
+                flags=("--carburante",),
+                type="string | null",
+                required=False,
+                allowed_values=("G95E5", "G98E5", "GOA", "GOA+", "GLP"),
+                factory_default="G95E5",
+                profile_field="carburante",
+                description="Carburante habitual del vehículo.",
+            ),
+            ParamHelpSpec(
+                name="consumo",
+                kind="option",
+                flags=("--consumo",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="6.5",
+                profile_field="consumo_l_100km",
+                description="Consumo medio (L/100km, > 0 y <= 40).",
+            ),
+            ParamHelpSpec(
+                name="litros",
+                kind="option",
+                flags=("--litros",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="40",
+                profile_field="litros_repostaje",
+                description="Litros habituales por repostaje (> 0 y <= 200).",
+            ),
+            ParamHelpSpec(
+                name="potencia_p1",
+                kind="option",
+                flags=("--potencia-p1",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="4.6",
+                profile_field="potencia_p1_kw",
+                description="Potencia contratada P1 por defecto (kW, > 0 y <= 15).",
+            ),
+            ParamHelpSpec(
+                name="potencia_p2",
+                kind="option",
+                flags=("--potencia-p2",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="4.6",
+                profile_field="potencia_p2_kw",
+                description="Potencia contratada P2 por defecto (kW, > 0 y <= 15).",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite ProfileSnapshot validado en JSON estricto.",
+            ),
+        ),
+    ),
+    "informe": CommandHelpSpec(
+        name="informe",
+        panel="Perfil e Informes",
+        summary="Genera el informe ejecutivo consolidado (Luz, Gas, Ruta y Seguros).",
+        description=(
+            "Consolida en un informe Markdown determinista el ahorro anual desglosado "
+            "(tarifa eléctrica, ajuste de potencia, gas, seguros) junto con ahorro puntual en "
+            "carburantes y metadatos de fuentes y supuestos."
+        ),
+        legacy_aliases=("report",),
+        autodetected_formats=(
+            "Salida Markdown directa en stdout, archivo --salida o JSON --json.",
+        ),
+        profile_integration="Modo consolidado --demo reproduce escenario determinista offline.",
+        privacy_and_fallback=(
+            "Verifica assert_no_pii antes de devolver o escribir en disco cualquier informe.",
+        ),
+        examples=(
+            ("Imprimir informe Markdown consolidado en stdout", "peseta informe --demo"),
+            (
+                "Guardar informe consolidado en disco",
+                "peseta informe --demo --salida ./ahorro.md",
+            ),
+            ("Obtener totales y Markdown envueltos en JSON", "peseta informe --demo --json"),
+        ),
+        exit_codes=(
+            (0, "Informe generado y verificado sin PII."),
+            (1, "Error escribiendo el archivo o verificando privacidad."),
+            (2, "Falta --demo."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Consolida las 4 verticales del perfil demo.",
+            ),
+            ParamHelpSpec(
+                name="salida",
+                kind="option",
+                flags=("--salida", "--output", "-o"),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Ruta donde guardar el Markdown generado.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Devuelve ReportJsonOutput en JSON estricto.",
+            ),
+        ),
+    ),
+    "mcp": CommandHelpSpec(
+        name="mcp",
+        panel="Integraciones y Agentes",
+        summary="Servidor MCP stdio y configurador seguro de clientes (Claude, Cursor, etc.).",
+        description=(
+            "Expone las 4 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
+            "contaminando stdout) e instala la configuración JSON mediante merge seguro con .bak."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Subcomandos: `serve` (JSON-RPC stdio) y `config --target <cliente>`.",
+        ),
+        profile_integration="Las tools MCP comparten los servicios locales de peseta.",
+        privacy_and_fallback=(
+            "Cada respuesta MCP envuelve McpToolResponse validado con assert_no_pii.",
+        ),
+        examples=(
+            ("Arrancar servidor MCP sobre stdin/stdout", "peseta mcp serve"),
+            (
+                "Previsualizar configuración MCP para Claude Desktop",
+                "peseta mcp config --target claude --dry-run",
+            ),
+            (
+                "Previsualizar configuración MCP para OpenCode",
+                "peseta mcp config --target opencode --dry-run",
+            ),
+        ),
+        exit_codes=(
+            (0, "Servidor detenido limpiamente o configuración aplicada."),
+            (1, "Error leyendo/escribiendo archivo JSON de destino."),
+            (2, "Target MCP no soportado."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="target",
+                kind="option",
+                flags=("--target",),
+                type="string",
+                required=False,
+                allowed_values=("claude", "cursor", "vscode", "opencode"),
+                factory_default="cursor",
+                profile_field=None,
+                description="Cliente MCP destino para el subcomando `config`.",
+            ),
+            ParamHelpSpec(
+                name="dry_run",
+                kind="option",
+                flags=("--dry-run",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Muestra el diff sin modificar disco en `config`.",
+            ),
+        ),
+    ),
+    "describe": CommandHelpSpec(
+        name="describe",
+        panel="Integraciones y Agentes",
+        summary="Introspección estructurada de comandos, defaults y JSON Schemas embebidos.",
+        description=(
+            "Expone en baja densidad de tokens el índice global (`peseta describe --json`) "
+            "o la especificación exhaustiva de un comando concreto (`peseta describe COMANDO "
+            "--json`), incluyendo el JSON Schema completo de salida y errores."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Sin argumento: índice ligero. Con COMANDO (o alias legacy): detalle + JSON Schema.",
+        ),
+        profile_integration=(
+            "Informa en tiempo real qué defaults proceden de `perfil` frente a `fabrica`."
+        ),
+        privacy_and_fallback=(
+            "100% offline y solo lectura (nunca crea peseta.db en disco si no existe).",
+        ),
+        examples=(
+            ("Obtener índice compacto para agentes de IA", "peseta describe --json"),
+            (
+                "Inspeccionar parámetros, defaults de perfil y esquema de ruta",
+                "peseta describe ruta --json",
+            ),
+            ("Inspeccionar esquema completo de luz en modo legible", "peseta describe luz"),
+        ),
+        exit_codes=(
+            (0, "Índice o especificación emitida correctamente."),
+            (2, "Comando desconocido solicitado."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="comando",
+                kind="argument",
+                flags=("COMANDO",),
+                type="string | null",
+                required=False,
+                allowed_values=VALID_COMMAND_NAMES,
+                factory_default=None,
+                profile_field=None,
+                description="Nombre del comando a inspeccionar (omitir para índice compacto).",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estructurado para máquinas.",
+            ),
+        ),
+    ),
+    "ayuda": CommandHelpSpec(
+        name="ayuda",
+        panel="Integraciones y Agentes",
+        summary="Muestra la ayuda general o la guía detallada de un comando concreto.",
+        description=(
+            "Punto de entrada de documentación progresiva: sin argumentos muestra la ayuda "
+            "raíz; con COMANDO muestra flags, formatos autodetectados, integración con perfil "
+            "y 3 ejemplos copiables."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Acepta nombres españoles (`luz`, `gas`, `ruta`, `seguros`, ...) o alias legacy.",
+        ),
+        profile_integration="Documenta cómo aplica `peseta perfil` sobre cada comando.",
+        privacy_and_fallback=("Salida de ayuda determinista y 100% offline.",),
+        examples=(
+            ("Mostrar guía rápida de raíz", "peseta ayuda"),
+            ("Ver ejemplos y autodetección de rutas en español", "peseta ayuda ruta"),
+            ("Ver formatos aceptados por el auditor de luz", "peseta ayuda luz"),
+        ),
+        exit_codes=(
+            (0, "Ayuda mostrada correctamente."),
+            (2, "Comando inexistente (lista los comandos válidos en stderr)."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="comando",
+                kind="argument",
+                flags=("COMANDO",),
+                type="string | null",
+                required=False,
+                allowed_values=VALID_COMMAND_NAMES,
+                factory_default=None,
+                profile_field=None,
+                description="Comando sobre el que consultar ayuda extendida.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Si falla por comando desconocido, emite error JSON en stderr.",
+            ),
+        ),
+    ),
+}
+
+
+def resolve_canonical_command(raw: str) -> str | None:
+    """Resuelve nombre canónico en español o alias legacy hacia un comando válido."""
+    key = " ".join(raw.strip().lower().split())
+    if key in COMMAND_SPECS:
+        return key
+    return LEGACY_COMMAND_ALIASES.get(key)
+
+
+def format_command_epilog(command_name: str) -> str | None:
+    """Construye el bloque extendido `--help` de un comando para divulgación progresiva."""
+    spec = COMMAND_SPECS.get(command_name)
+    if spec is None:
+        return None
+
+    lines: list[str] = ["\b", "Formatos autodetectados:"]
+    lines.extend(f"  • {item}" for item in spec.autodetected_formats)
+    lines.extend(["", "Integración con `peseta perfil`:", f"  • {spec.profile_integration}"])
+    lines.extend(["", "Privacidad y fallback:"])
+    lines.extend(f"  • {item}" for item in spec.privacy_and_fallback)
+    lines.extend(["", "Ejemplos:"])
+    for desc, cmd in spec.examples:
+        lines.append(f"  # {desc}")
+        lines.append(f"  {cmd}")
+    lines.extend(["", "Códigos de salida:"])
+    for code, meaning in spec.exit_codes:
+        lines.append(f"  • {code}: {meaning}")
+    return "\n".join(lines)

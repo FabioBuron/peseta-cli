@@ -26,7 +26,7 @@ ai = [
 ]
 
 [project.scripts]
-peseta = "peseta_cli.cli:app"
+peseta = "peseta_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/peseta_cli"]

@@ -345,3 +345,31 @@ def test_live_edge_cases_validation_headers_and_controlled_fallback() -> None:
         err_body = fail_resp.json()
         assert "detail" in err_body
         assert "Traceback" not in fail_resp.text
+
+
+def test_live_cli_peseta_ruta_text_and_google_maps_url(tmp_path: Path) -> None:
+    """peseta ruta con ORIGEN DESTINO y con URL de Google Maps contra 127.0.0.1:8010."""
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PESETA_API_URL": API_URL,
+        "PESETA_DB_PATH": str(tmp_path / "live_cli.db"),
+    }
+    bin_path = str(ROOT_DIR / ".venv" / "bin" / "peseta")
+
+    for args in (
+        ["ruta", "Palencia", "Madrid", "--carburante", "G95E5", "--litros", "45", "--json"],
+        ["ruta", "https://www.google.com/maps/dir/Palencia/Madrid", "--json"],
+    ):
+        proc = subprocess.run(
+            [bin_path, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
+        assert proc.returncode == 0, f"{args}: {proc.stderr}"
+        assert proc.stderr == ""
+        data = json.loads(proc.stdout)
+        assert data["degraded_mode"] is False
+        assert data["source"] == "postgis+valhalla"
+        assert data["best_stop"] is not None
