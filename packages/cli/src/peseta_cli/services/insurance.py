@@ -12,11 +12,22 @@ from pydantic import BaseModel
 
 from peseta_core.data import load_demo_profile
 from peseta_core.insurance import (
+    CancellationLetterInput,
+    CancellationLetterResult,
+    CoverageItem,
+    DeliveryChannel,
+    ExclusionClause,
+    GroundedField,
     InsuranceAuditResult,
     InsuranceError,
     InsurancePolicyExtracted,
+    InsuranceRenewalComparisonResult,
+    PolicyGeneralConditions,
     PolicyLineOfBusiness,
+    PolicyParticularConditions,
     compare_insurance_policies,
+    compare_insurance_renewals,
+    generate_cancellation_letter,
     normalize_line_of_business,
     verify_policy_grounding,
 )
@@ -167,3 +178,275 @@ def run_insurance_audit(
 
     label = f"Auditoría {result.line_of_business} · {curr_pc.insurer}"
     return InsuranceAuditBundle(result=result, scenario_label=label)
+
+
+_FORBIDDEN_SYSTEM_PREFIXES = (
+    Path("/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/boot"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+)
+
+
+def validate_safe_output_path(
+    raw_path: Path,
+    *,
+    allowed_extensions: tuple[str, ...] = (".md", ".txt"),
+) -> Path:
+    """Valida una ruta de salida evitando path traversal, symlinks externos y rutas del sistema."""
+    text = str(raw_path)
+    if "\x00" in text or not text.strip():
+        raise InsuranceError("Ruta de salida inválida.")
+    if ".." in raw_path.parts:
+        raise InsuranceError("Ruta de salida bloqueada: no se permite '..' (path traversal).")
+    if raw_path.suffix.lower() not in allowed_extensions:
+        allowed_txt = ", ".join(allowed_extensions)
+        raise InsuranceError(
+            f"Extensión no permitida '{raw_path.suffix}'. Usa únicamente: {allowed_txt}."
+        )
+    resolved = raw_path.expanduser().resolve(strict=False)
+    for prefix in _FORBIDDEN_SYSTEM_PREFIXES:
+        if resolved == prefix or resolved.is_relative_to(prefix):
+            raise InsuranceError(f"Ruta de sistema no permitida: '{resolved}'.")
+    if not raw_path.is_absolute():
+        cwd = Path.cwd().resolve()
+        if not resolved.is_relative_to(cwd):
+            raise InsuranceError("Ruta relativa fuera del directorio de trabajo (posible symlink).")
+    return resolved
+
+
+def _build_demo_renewal_pair() -> tuple[InsurancePolicyExtracted, InsurancePolicyExtracted]:
+    """Construye un par determinista de póliza previa vs renovación para --demo."""
+    previous = InsurancePolicyExtracted(
+        particular_conditions=PolicyParticularConditions(
+            insurer="Aseguradora Demo S.A.",
+            product_name="Auto Todo Riesgo Franquicia",
+            line_of_business="AUTO",
+            policy_label="POL-DEMO-2026",
+            annual_premium_eur=GroundedField(
+                value=Decimal("492.00"),
+                source_quote="Prima total anual: 492,00 EUR",
+                page_number=1,
+            ),
+            start_date=GroundedField(
+                value=date(2026, 2, 1),
+                source_quote="Fecha de efecto: 01/02/2026",
+                page_number=1,
+            ),
+            expiry_date=GroundedField(
+                value=date(2027, 2, 1),
+                source_quote="Fecha de vencimiento: 01/02/2027",
+                page_number=1,
+            ),
+            general_deductible_eur=GroundedField(
+                value=Decimal("180.00"),
+                source_quote="Franquicia general: 180,00 EUR",
+                page_number=1,
+            ),
+            insured_capitals={
+                "Defensa jurídica": GroundedField(
+                    value=Decimal("3000.00"),
+                    source_quote="Defensa jurídica hasta 3.000,00 EUR",
+                    page_number=2,
+                )
+            },
+            coverages=[
+                CoverageItem(
+                    coverage_key="rc_obligatoria",
+                    name="Responsabilidad civil obligatoria",
+                    included=True,
+                    source_quote="RC obligatoria incluida",
+                    page_number=1,
+                ),
+                CoverageItem(
+                    coverage_key="lunas",
+                    name="Rotura de lunas",
+                    included=True,
+                    deductible_eur=GroundedField(
+                        value=Decimal("0.00"),
+                        source_quote="Lunas sin franquicia",
+                        page_number=1,
+                    ),
+                    source_quote="Lunas sin franquicia",
+                    page_number=1,
+                ),
+                CoverageItem(
+                    coverage_key="vehiculo_sustitucion",
+                    name="Vehículo de sustitución",
+                    included=True,
+                    source_quote="Vehículo de sustitución hasta 7 días",
+                    page_number=2,
+                ),
+            ],
+        ),
+        general_conditions=PolicyGeneralConditions(exclusions=[]),
+    )
+    renewal = InsurancePolicyExtracted(
+        particular_conditions=PolicyParticularConditions(
+            insurer="Aseguradora Demo S.A.",
+            product_name="Auto Todo Riesgo Franquicia (Renovación)",
+            line_of_business="AUTO",
+            policy_label="POL-DEMO-2027",
+            annual_premium_eur=GroundedField(
+                value=Decimal("568.50"),
+                source_quote="Prima total anual renovación: 568,50 EUR",
+                page_number=1,
+            ),
+            start_date=GroundedField(
+                value=date(2027, 2, 1),
+                source_quote="Fecha de efecto: 01/02/2027",
+                page_number=1,
+            ),
+            expiry_date=GroundedField(
+                value=date(2028, 2, 1),
+                source_quote="Fecha de vencimiento: 01/02/2028",
+                page_number=1,
+            ),
+            general_deductible_eur=GroundedField(
+                value=Decimal("300.00"),
+                source_quote="Franquicia general: 300,00 EUR",
+                page_number=1,
+            ),
+            insured_capitals={
+                "Defensa jurídica": GroundedField(
+                    value=Decimal("1500.00"),
+                    source_quote="Defensa jurídica hasta 1.500,00 EUR",
+                    page_number=2,
+                )
+            },
+            coverages=[
+                CoverageItem(
+                    coverage_key="rc_obligatoria",
+                    name="Responsabilidad civil obligatoria",
+                    included=True,
+                    source_quote="RC obligatoria incluida",
+                    page_number=1,
+                ),
+                CoverageItem(
+                    coverage_key="lunas",
+                    name="Rotura de lunas",
+                    included=True,
+                    deductible_eur=GroundedField(
+                        value=Decimal("60.00"),
+                        source_quote="Lunas con franquicia de 60,00 EUR",
+                        page_number=1,
+                    ),
+                    source_quote="Lunas con franquicia de 60,00 EUR",
+                    page_number=1,
+                ),
+                CoverageItem(
+                    coverage_key="vehiculo_sustitucion",
+                    name="Vehículo de sustitución",
+                    included=False,
+                    source_quote="Vehículo de sustitución no incluido",
+                    page_number=2,
+                ),
+            ],
+        ),
+        general_conditions=PolicyGeneralConditions(
+            exclusions=[
+                ExclusionClause(
+                    category="asistencia",
+                    summary="Exclusión de asistencia en vías no asfaltadas",
+                    severity="medium",
+                    source_quote="Queda excluida la asistencia en vías no asfaltadas",
+                    page_number=3,
+                )
+            ]
+        ),
+    )
+    return previous, renewal
+
+
+def run_insurance_renewal_comparison(
+    *,
+    demo: bool = False,
+    previous_pdf: Path | None = None,
+    current_pdf: Path | None = None,
+    line: str = "auto",
+    reference_date: date | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    redactor: LocalNerRedactor | None = None,
+    llm_client: StructuredLlmClient | None = None,
+) -> InsuranceRenewalComparisonResult:
+    """Compara la renovación interanual en modo --demo o desde 2 PDFs con peseta[ai]."""
+    if demo:
+        prev_p, curr_p = _build_demo_renewal_pair()
+        ref = reference_date or date(2027, 12, 15)
+        res = compare_insurance_renewals(
+            prev_p,
+            curr_p,
+            reference_date=ref,
+            source="demo:renewal_fixture",
+        )
+        assert_no_pii(res.model_dump_json(), context="insurance renewal demo")
+        return res
+
+    if previous_pdf is None or current_pdf is None:
+        raise InsuranceError(
+            "Indica --anterior y --renovacion (PDFs) o usa --demo para prueba offline."
+        )
+
+    from peseta_cli.ai.extractors import extract_policy_from_pdf
+    from peseta_cli.ai.providers import resolve_llm_client
+
+    ramo = normalize_line_of_business(line)
+    active_llm = llm_client or resolve_llm_client(provider=provider, model=model)
+    prev_policy, _, _ = extract_policy_from_pdf(
+        previous_pdf,
+        line_of_business=ramo,
+        llm_client=active_llm,
+        ner_redactor=redactor,
+    )
+    curr_policy, _, _ = extract_policy_from_pdf(
+        current_pdf,
+        line_of_business=ramo,
+        llm_client=active_llm,
+        ner_redactor=redactor,
+    )
+    res = compare_insurance_renewals(
+        prev_policy,
+        curr_policy,
+        reference_date=reference_date,
+        source=f"pdf_ai:{active_llm.provider_name}",
+    )
+    assert_no_pii(res.model_dump_json(), context="insurance renewal pdf")
+    return res
+
+
+def run_insurance_cancellation_letter(
+    *,
+    insurer: str,
+    ramo: str = "auto",
+    expiry_date: date,
+    reference_date: date | None = None,
+    reason: str | None = None,
+    delivery_channel: DeliveryChannel = "burofax",
+    save_to: Path | None = None,
+) -> tuple[CancellationLetterResult, Path | None]:
+    """Genera carta art. 22 LCS y opcionalmente la guarda en una ruta validada segura."""
+    safe_target: Path | None = None
+    if save_to is not None:
+        safe_target = validate_safe_output_path(save_to)
+
+    norm_ramo = normalize_line_of_business(ramo)
+    params = CancellationLetterInput(
+        insurer=insurer.strip(),
+        ramo=norm_ramo,
+        expiry_date=expiry_date,
+        reference_date=reference_date,
+        reason=(reason or "no renovación al vencimiento").strip(),
+        delivery_channel=delivery_channel,
+    )
+    result = generate_cancellation_letter(params)
+    assert_no_pii(result.model_dump_json(), context="insurance cancellation letter")
+
+    if safe_target is not None:
+        safe_target.parent.mkdir(parents=True, exist_ok=True)
+        safe_target.write_text(result.letter_markdown, encoding="utf-8")
+    return result, safe_target

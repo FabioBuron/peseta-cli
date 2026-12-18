@@ -992,12 +992,11 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "seguros": CommandHelpSpec(
         name="seguros",
         panel="Comandos principales",
-        summary="Audita pólizas PDF frente a presupuestos con citas y art. 22 LCS.",
+        summary="Audita pólizas PDF, compara renovaciones y genera bajas art. 22 LCS.",
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
-            "1-3 presupuestos alternativos. Exige cita literal verificada por página para "
-            "cada dato numérico y calcula los plazos legales de preaviso (1 mes tomador, "
-            "2 meses aseguradora) según meses naturales."
+            "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
+            "(renovación interanual) y 'peseta seguros baja' (carta formal art. 22 LCS)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
