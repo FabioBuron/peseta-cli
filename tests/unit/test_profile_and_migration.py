@@ -123,7 +123,7 @@ def test_sqlite_migration_v1_to_v2_is_idempotent_and_preserves_data(tmp_path: Pa
 
     db = LocalDatabase(db_file)
     assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
-    assert {"user_profile", "cache_catalogs"}.issubset(db.list_tables())
+    assert {"user_profile", "cache_catalogs", "telco_optimizations"}.issubset(db.list_tables())
 
     with db._connection() as conn:
         row = conn.execute(

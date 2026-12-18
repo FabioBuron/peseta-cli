@@ -15,6 +15,7 @@ from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance.models import InsuranceAuditResult
 from peseta_core.models.mcp import McpToolResponse
 from peseta_core.profile import ProfileSnapshot
+from peseta_core.telco import TelcoOptimizationOutput
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SCHEMAS_DIR = ROOT_DIR / "docs" / "schemas"
@@ -23,6 +24,7 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("electricity.schema.json", ElectricitySimulationOutput),
     ("gas.schema.json", GasSimulationOutput),
     ("fuel.schema.json", FuelRouteOptimizationResult),
+    ("telco.schema.json", TelcoOptimizationOutput),
     ("insurance.schema.json", InsuranceAuditResult),
     ("report.schema.json", SimulationReport),
     ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
