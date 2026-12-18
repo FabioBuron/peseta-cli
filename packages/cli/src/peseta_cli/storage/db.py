@@ -74,7 +74,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -194,6 +194,19 @@ class LocalDatabase:
                         potencia_p1_kw TEXT,
                         potencia_p2_kw TEXT,
                         updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+
+            if current_version < 3:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS cache_catalogs (
+                        kind TEXT PRIMARY KEY,
+                        snapshot_id TEXT NOT NULL,
+                        catalog_source TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
                     )
                     """
                 )
@@ -502,6 +515,83 @@ class LocalDatabase:
             return None
         return (
             str(row["snapshot_id"]),
+            datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
+            str(row["payload_json"]),
+        )
+
+    def save_catalog_cache(
+        self,
+        kind: str,
+        *,
+        snapshot_id: str,
+        catalog_source: str,
+        payload_json: str,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Guarda un catálogo normalizado (electricity, gas, telco) en SQLite local."""
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_catalogs (
+                    kind, snapshot_id, catalog_source, fetched_at, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(kind) DO UPDATE SET
+                    snapshot_id = excluded.snapshot_id,
+                    catalog_source = excluded.catalog_source,
+                    fetched_at = excluded.fetched_at,
+                    payload_json = excluded.payload_json
+                """,
+                (kind, snapshot_id, catalog_source, ts_fetched, payload_json),
+            )
+
+    def get_cached_catalog(
+        self,
+        kind: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_hours: int = 24,
+    ) -> tuple[str, str, datetime, str] | None:
+        """Devuelve (snapshot_id, catalog_source, fetched_at, payload_json) si no caducó."""
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT snapshot_id, catalog_source, fetched_at, payload_json
+                FROM cache_catalogs
+                WHERE kind = ?
+                """,
+                (kind,),
+            ).fetchone()
+        if row is None:
+            return None
+        fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        if current_now - fetched > timedelta(hours=ttl_hours):
+            return None
+        return (
+            str(row["snapshot_id"]),
+            str(row["catalog_source"]),
+            fetched,
+            str(row["payload_json"]),
+        )
+
+    def get_stale_catalog_cache(self, kind: str) -> tuple[str, str, datetime, str] | None:
+        """Devuelve la caché SQLite de un catálogo ignorando TTL para modo offline/degradado."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT snapshot_id, catalog_source, fetched_at, payload_json
+                FROM cache_catalogs
+                WHERE kind = ?
+                """,
+                (kind,),
+            ).fetchone()
+        if row is None:
+            return None
+        return (
+            str(row["snapshot_id"]),
+            str(row["catalog_source"]),
             datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
             str(row["payload_json"]),
         )

@@ -430,29 +430,34 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
 
     proj = " (proyección anual)" if out.is_annual_projection else ""
     console.print(f"[bold cyan]{bundle.profile_label}[/bold cyan]")
+    fresh = out.catalog_updated_at.strftime("%Y-%m-%d") if out.catalog_updated_at else "N/D"
     console.print(
         f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory})"
+        f" · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
     )
     console.print(
         f"Gasto base: [bold]{report.baseline_total_eur:.2f} EUR[/bold] · "
         f"Anualizado{proj}: [bold]{report.baseline_annualized_eur:.2f} EUR/año[/bold]"
     )
 
-    table = Table(title="Comparativa 2.0TD (catálogo + PVPC)")
+    table = Table(title="Comparativa 2.0TD (catálogo CNMC + PVPC)")
     table.add_column("#", justify="right")
     table.add_column("Comercializadora")
     table.add_column("Tarifa")
     table.add_column("Modalidad")
+    table.add_column("Perm.", justify="right")
     table.add_column("Periodo (EUR)", justify="right")
     table.add_column("Anual (EUR)", justify="right")
     table.add_column("Ahorro/año", justify="right")
 
     for item in report.comparisons:
+        perm_txt = f"{item.permanence_months}m" if item.permanence_months > 0 else "No"
         table.add_row(
             str(item.rank),
             item.marketer,
             item.tariff_name,
             item.mode,
+            perm_txt,
             f"{item.simulated_total_eur:.2f}",
             f"{item.annualized_eur:.2f}",
             f"{item.savings_annual_eur:+.2f}",
@@ -460,12 +465,26 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
     console.print(table)
 
     power = report.power_recommendation
+    tariff_sav = (
+        max(Decimal("0.00"), report.best_offer.savings_annual_eur)
+        if report.best_offer is not None
+        else Decimal("0.00")
+    )
+    power_sav = max(Decimal("0.00"), power.estimated_annual_savings_eur)
+    combined_sav = tariff_sav + power_sav
     console.print(
         f"Potencia: {power.current_p1_kw}/{power.current_p2_kw} kW → "
         f"[bold]{power.recommended_p1_kw}/{power.recommended_p2_kw} kW[/bold] "
         f"(confianza: [bold]{power.confidence}[/bold], "
         f"ahorro estimado: {power.estimated_annual_savings_eur:.2f} EUR/año)"
     )
+    console.print(
+        f"[bold green]Ahorro anual combinado:[/bold green] Tarifa {tariff_sav:.2f} EUR + "
+        f"Potencia ({power.confidence}) {power_sav:.2f} EUR = "
+        f"[bold]{combined_sav:.2f} EUR/año[/bold]"
+    )
+    if out.catalog_source == "cnmc_live":
+        console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
 
     if out.projection_note:
         console.print(f"[yellow]Nota: {out.projection_note}[/yellow]")
@@ -492,6 +511,9 @@ def _execute_electricity(
     bono_social: str | None = None,
     provider: str | None = None,
     model: str | None = None,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
@@ -544,12 +566,12 @@ def _execute_electricity(
             hint="Indica valores positivos en kW (ej. --potencia-p1 4.6).",
             json_output=json_output,
         )
-    if dias < 1:
+    if dias < 1 or top_n < 1:
         _fail(
-            "--dias debe ser mayor o igual que 1.",
+            "--dias y --top deben ser mayores o iguales que 1.",
             code=2,
             error_code="INVALID_PARAMETER",
-            hint="Indica un número entero positivo de días (ej. --dias 30).",
+            hint="Indica enteros positivos (ej. --dias 30 --top 10).",
             json_output=json_output,
         )
     for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual):
@@ -586,6 +608,9 @@ def _execute_electricity(
             territorio=territorio,
             bono_social=bono_social,
             offline=offline,
+            top_n=top_n,
+            sin_permanencia=sin_permanencia,
+            solo_regulada=solo_regulada,
             ai_provider=provider,
             ai_model=model,
         )
@@ -724,6 +749,18 @@ def luz_command(
         str | None,
         typer.Option("--modelo", "--model", help="Modelo LLM concreto para PDF."),
     ] = None,
+    top: Annotated[
+        int,
+        typer.Option("--top", help="Número máximo de ofertas en el ranking (defecto 10)."),
+    ] = 10,
+    sin_permanencia: Annotated[
+        bool,
+        typer.Option("--sin-permanencia", help="Incluye únicamente tarifas sin permanencia."),
+    ] = False,
+    solo_regulada: Annotated[
+        bool,
+        typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada PVPC."),
+    ] = False,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
@@ -773,6 +810,9 @@ def luz_command(
         bono_social=bono_social,
         provider=proveedor,
         model=modelo,
+        top_n=top,
+        sin_permanencia=sin_permanencia,
+        solo_regulada=solo_regulada,
         demo=demo,
         json_output=json_output,
         offline=offline,
@@ -1370,10 +1410,12 @@ def _print_gas_summary(bundle: GasSimulationBundle) -> None:
     out = bundle.output
 
     proj = " (proyección anual)" if out.is_annual_projection else ""
+    fresh = out.catalog_updated_at.strftime("%Y-%m-%d") if out.catalog_updated_at else "N/D"
     console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
     console.print(
         f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory})"
         f" · Consumo: {out.total_kwh:.2f} kWh (~{out.annualized_kwh:.0f} kWh/año)"
+        f" · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
     )
     console.print(
         f"Peaje evaluado: [bold]{out.current_toll}[/bold] "
@@ -1381,23 +1423,30 @@ def _print_gas_summary(bundle: GasSimulationBundle) -> None:
         f"Gasto base: [bold]{out.baseline_total_eur:.2f} EUR[/bold] · "
         f"Anualizado{proj}: [bold]{out.baseline_annualized_eur:.2f} EUR/año[/bold]"
     )
+    console.print(
+        "[dim]TUR (Tarifa de Último Recurso): tarifa regulada trimestral en el BOE "
+        "sin permanencia ni servicios añadidos, frente al mercado libre.[/dim]"
+    )
 
     table = Table(title=f"Comparativa Gas Natural {out.current_toll} (TUR BOE vs Mercado Libre)")
     table.add_column("#", justify="right")
     table.add_column("Comercializadora")
     table.add_column("Tarifa")
     table.add_column("Tipo")
+    table.add_column("Perm.", justify="right")
     table.add_column("Periodo (EUR)", justify="right")
     table.add_column("Anual (EUR)", justify="right")
     table.add_column("Ahorro/año", justify="right")
 
     for item in out.comparisons:
         tipo = "TUR BOE" if item.tariff_type == "TUR" else "Libre"
+        perm_txt = f"{item.permanence_months}m" if item.permanence_months > 0 else "No"
         table.add_row(
             str(item.rank),
             item.marketer,
             item.tariff_name,
             tipo,
+            perm_txt,
             f"{item.simulated_total_eur:.2f}",
             f"{item.annualized_eur:.2f}",
             f"{item.savings_annual_eur:+.2f}",
@@ -1412,6 +1461,13 @@ def _print_gas_summary(bundle: GasSimulationBundle) -> None:
             f"IEH={sim.ieh_eur:.2f} EUR, Contador={sim.meter_rental_eur:.2f} EUR, "
             f"IVA/Imp={sim.vat_eur:.2f} EUR → [bold]{sim.total_eur:.2f} EUR[/bold]"
         )
+    if out.best_offer is not None:
+        console.print(
+            f"[bold green]Ahorro anual mejor tarifa ({out.best_offer.tariff_name}):[/bold green] "
+            f"[bold]{out.best_offer.savings_annual_eur:+.2f} EUR/año[/bold]"
+        )
+    if out.catalog_source == "cnmc_live":
+        console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
 
     if out.projection_note:
         console.print(f"[yellow]Nota: {out.projection_note}[/yellow]")
@@ -1488,6 +1544,10 @@ def _execute_gas(
     territorio: str | None = None,
     provider: str | None = None,
     model: str | None = None,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
+    offline: bool = False,
     demo: bool = False,
     json_output: bool = False,
     report_md: Path | None = None,
@@ -1529,12 +1589,12 @@ def _execute_gas(
             hint="Indica un consumo >= 0 en kWh o m3.",
             json_output=json_output,
         )
-    if pcs <= Decimal("0") or days <= 0:
+    if pcs <= Decimal("0") or days <= 0 or top_n < 1:
         _fail(
-            "--pcs debe ser mayor que 0 y --dias/--days >= 1.",
+            "--pcs debe ser > 0, --dias/--days >= 1 y --top >= 1.",
             code=2,
             error_code="INVALID_PARAMETER",
-            hint="Valores típicos: --pcs 11.70 --dias 60.",
+            hint="Valores típicos: --pcs 11.70 --dias 60 --top 10.",
             json_output=json_output,
         )
     if current_eur is not None and current_eur < Decimal("0"):
@@ -1567,6 +1627,10 @@ def _execute_gas(
             current_eur=current_eur,
             postal_code=cp,
             territorio=territorio,
+            offline=offline,
+            top_n=top_n,
+            sin_permanencia=sin_permanencia,
+            solo_regulada=solo_regulada,
             ai_provider=provider,
             ai_model=model,
         )
@@ -1674,6 +1738,22 @@ def gas_main_command(
         str | None,
         typer.Option("--modelo", "--model", help="Modelo LLM concreto para factura PDF sin QR."),
     ] = None,
+    top: Annotated[
+        int,
+        typer.Option("--top", help="Número máximo de tarifas mostradas (defecto 10)."),
+    ] = 10,
+    sin_permanencia: Annotated[
+        bool,
+        typer.Option("--sin-permanencia", help="Incluye únicamente tarifas sin permanencia."),
+    ] = False,
+    solo_regulada: Annotated[
+        bool,
+        typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada TUR (BOE)."),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="No realiza llamadas al VPS; usa caché local o curado."),
+    ] = False,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo RL.2 100% offline."),
@@ -1717,6 +1797,10 @@ def gas_main_command(
         territorio=territorio,
         provider=proveedor,
         model=modelo,
+        top_n=top,
+        sin_permanencia=sin_permanencia,
+        solo_regulada=solo_regulada,
+        offline=offline,
         demo=demo,
         json_output=json_output,
         report_md=informe_md,

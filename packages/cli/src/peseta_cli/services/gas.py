@@ -7,13 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from peseta_core.data import load_curated_gas_catalog, load_demo_profile
 from peseta_core.electricity.calendar import MADRID_TZ
 from peseta_core.gas import (
     DEFAULT_PCS_KWH_PER_M3,
     GasBillSimulationResult,
+    GasCatalogSource,
     GasConsumptionInput,
     GasError,
     GasSimulationOutput,
@@ -28,6 +29,7 @@ from peseta_core.profile import normalize_profile_territory, profile_territory_t
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
     from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.insurance import GasInvoicePdfExtracted
 
@@ -55,7 +57,39 @@ def _catalog_updated_at_dt(updated_at: date) -> datetime:
     return datetime(updated_at.year, updated_at.month, updated_at.day, tzinfo=UTC)
 
 
-def _run_demo_gas_simulation() -> GasSimulationBundle:
+def _apply_gas_filters(
+    output: GasSimulationOutput,
+    *,
+    top_n: int,
+    sin_permanencia: bool,
+    solo_regulada: bool,
+) -> GasSimulationOutput:
+    if not sin_permanencia and not solo_regulada and top_n >= len(output.comparisons):
+        return output
+    filtered = [
+        item
+        for item in output.comparisons
+        if (not sin_permanencia or item.permanence_months == 0)
+        and (not solo_regulada or item.tariff_type == "TUR")
+    ]
+    re_ranked = [
+        item.model_copy(update={"rank": idx}) for idx, item in enumerate(filtered, start=1)
+    ]
+    sliced = re_ranked[:top_n]
+    return output.model_copy(
+        update={
+            "best_offer": sliced[0] if sliced else None,
+            "comparisons": sliced,
+        }
+    )
+
+
+def _run_demo_gas_simulation(
+    *,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
+) -> GasSimulationBundle:
     """Ejecuta la simulación completa de Gas Natural 100% offline sobre demo.json."""
     demo = load_demo_profile()
     scenario = demo.gas_demo
@@ -90,9 +124,15 @@ def _run_demo_gas_simulation() -> GasSimulationBundle:
         data_freshness=updated_dt,
         extra_assumptions=assumptions,
     )
-    assert_no_pii(output.model_dump_json(), context="gas --demo output")
+    filtered_out = _apply_gas_filters(
+        output,
+        top_n=top_n,
+        sin_permanencia=sin_permanencia,
+        solo_regulada=solo_regulada,
+    )
+    assert_no_pii(filtered_out.model_dump_json(), context="gas --demo output")
     return GasSimulationBundle(
-        output=output,
+        output=filtered_out,
         simulations_by_offer=sims_by_offer,
         scenario_label=scenario.scenario_name,
     )
@@ -130,24 +170,38 @@ def run_gas_simulation(
     postal_code: str | None = None,
     territorio: str | None = None,
     baseline_tariff: GasTariff | None = None,
+    offline: bool = False,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
+    vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
 ) -> GasSimulationBundle:
     """Ejecuta la simulación determinista de Gas Natural (QR CNMC, PDF, kWh, m3 o --demo)."""
+    if top_n < 1:
+        raise GasError("--top debe ser mayor o igual que 1.")
     if demo:
-        return _run_demo_gas_simulation()
+        return _run_demo_gas_simulation(
+            top_n=top_n,
+            sin_permanencia=sin_permanencia,
+            solo_regulada=solo_regulada,
+        )
 
     if qr_input is None and pdf_invoice_path is None and kwh is None and m3 is None:
         raise GasError(
             "Debes indicar una URL QR CNMC de gas, archivo .txt/.pdf, --kwh, --m3 o --demo."
         )
 
+    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
     from peseta_cli.services.profile import load_profile_readonly
+    from peseta_cli.storage.db import LocalDatabase
 
-    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    database = db or LocalDatabase()
+    profile_snap = database.get_user_profile() if db is not None else load_profile_readonly()
     extra_assumptions: list[str] = []
     extra_warnings: list[str] = []
 
@@ -262,30 +316,96 @@ def run_gas_simulation(
         postal_code=resolved_cp,
         meter_rental_eur=meter_rental,
     )
+
     catalog = load_curated_gas_catalog()
     updated_dt = _catalog_updated_at_dt(catalog.updated_at)
+    active_tariffs: list[GasTariff] = catalog.tariffs
+    source_label = f"{catalog.source}:{catalog.version}"
+    catalog_source: GasCatalogSource = "curated_fallback"
+    degraded_mode = False
+
+    active_vps = (
+        vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
+    )
+    if active_vps is not None and not offline:
+        try:
+            snap_id, vps_src, vps_tariffs, vps_fresh, vps_warns = active_vps.get_gas_tariffs()
+            if vps_tariffs:
+                payload_json = TypeAdapter(list[GasTariff]).dump_json(vps_tariffs).decode()
+                database.save_catalog_cache(
+                    "gas",
+                    snapshot_id=snap_id,
+                    catalog_source=vps_src,
+                    payload_json=payload_json,
+                    fetched_at=vps_fresh,
+                )
+                active_tariffs = vps_tariffs
+                source_label = f"vps:{vps_src}:{snap_id}"
+                catalog_source = vps_src
+                updated_dt = vps_fresh or updated_dt
+            extra_warnings.extend(vps_warns)
+        except VpsUnavailableError as exc:
+            degraded_mode = True
+            extra_warnings.append(
+                f"VPS no disponible para tarifas de gas ({exc}); "
+                "usando caché local o catálogo curado."
+            )
+            cached = database.get_stale_catalog_cache("gas")
+            if cached is not None:
+                snap_id, _, cached_at, raw_json = cached
+                active_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw_json)
+                source_label = f"sqlite:vps_lkg:{snap_id}"
+                catalog_source = "vps_lkg"
+                updated_dt = cached_at
+    elif offline:
+        cached = database.get_stale_catalog_cache("gas")
+        if cached is not None:
+            snap_id, _, cached_at, raw_json = cached
+            active_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw_json)
+            source_label = f"sqlite:vps_lkg:{snap_id}"
+            catalog_source = "vps_lkg"
+            updated_dt = cached_at
+
     assumptions = [
-        f"Catálogo curado TUR BOE + mercado libre '{catalog.source}' ({catalog.boe_quarter}).",
-        "Orden legal: término fijo + variable + IEH (0,00234 €/kWh Península/Bal.) + contador.",
+        f"Catálogo TUR BOE + mercado libre '{source_label}' "
+        "(orden fijo + variable + IEH + contador).",
         *extra_assumptions,
     ]
     output, sims_by_offer = compare_gas_tariffs(
         consumption=consumption,
-        tariffs=catalog.tariffs,
+        tariffs=active_tariffs,
         baseline_tariff=baseline_tariff,
         input_mode=input_mode,
-        source=f"{catalog.source}:{catalog.version}",
-        catalog_source="curated_fallback",
+        source=source_label,
+        catalog_source=catalog_source,
         catalog_updated_at=updated_dt,
         cups_masked=cups_masked,
-        degraded_mode=False,
+        degraded_mode=degraded_mode,
         data_freshness=updated_dt,
         extra_assumptions=assumptions,
         extra_warnings=extra_warnings,
     )
-    assert_no_pii(output.model_dump_json(), context="gas simulation output")
+    filtered_out = _apply_gas_filters(
+        output,
+        top_n=top_n,
+        sin_permanencia=sin_permanencia,
+        solo_regulada=solo_regulada,
+    )
+    if not filtered_out.comparisons:
+        raise GasError(
+            "Ninguna tarifa de gas cumple los filtros (--sin-permanencia / --solo-regulada)."
+        )
+    best_filtered_sim = (
+        sims_by_offer.get(filtered_out.best_offer.offer_id)
+        if filtered_out.best_offer is not None
+        else None
+    )
+    if best_filtered_sim is not None:
+        filtered_out = filtered_out.model_copy(update={"best_simulation": best_filtered_sim})
+
+    assert_no_pii(filtered_out.model_dump_json(), context="gas simulation output")
     return GasSimulationBundle(
-        output=output,
+        output=filtered_out,
         simulations_by_offer=sims_by_offer,
-        scenario_label=f"Suministro Gas Natural ({output.current_toll} · CP {resolved_cp})",
+        scenario_label=f"Suministro Gas Natural ({filtered_out.current_toll} · CP {resolved_cp})",
     )

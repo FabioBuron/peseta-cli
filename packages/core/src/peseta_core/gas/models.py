@@ -98,11 +98,13 @@ class GasTariff(BaseModel):
     marketer: str
     tariff_name: str
     tariff_type: GasTariffType
+    pricing_mode: GasPricingMode = "fija"
     toll: GasToll
     fixed_eur_month: Decimal | None = Field(default=None, ge=_DECIMAL_ZERO)
     fixed_eur_day: Decimal | None = Field(default=None, ge=_DECIMAL_ZERO)
     variable_eur_kwh: Decimal = Field(ge=_DECIMAL_ZERO)
     permanence_months: int = Field(default=0, ge=0)
+    valid_from: date | None = None
     notes: str = ""
 
     @model_validator(mode="after")
@@ -111,6 +113,8 @@ class GasTariff(BaseModel):
             raise GasError(
                 f"La tarifa {self.offer_id!r} debe declarar fixed_eur_month o fixed_eur_day."
             )
+        if self.tariff_type == "TUR" and self.pricing_mode == "fija":
+            self.pricing_mode = "tur"
         return self
 
 

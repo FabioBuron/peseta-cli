@@ -3,56 +3,123 @@
 import asyncio
 import logging
 import os
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import asyncpg
 
-from peseta_core.data import load_curated_tariffs
 from peseta_server.db.repository import PostgresServerRepository, ServerRepository
-from peseta_server.workers.cnmc import ingest_cnmc_payload
+from peseta_server.workers.cnmc import (
+    CnmcCircuitBreaker,
+    curated_electricity_offer_records,
+    curated_gas_offer_records,
+    fetch_and_ingest_cnmc_live,
+    ingest_gas_tariffs_payload,
+)
 from peseta_server.workers.miteco import ingest_miteco
 from peseta_server.workers.pvpc import ingest_pvpc_range
 
 logger = logging.getLogger("peseta_server.worker")
-_DAYS_365 = Decimal("365")
-_DAY_QUANT = Decimal("0.000001")
+
+
+def should_refresh_daily_tariffs(
+    now_utc: datetime,
+    last_lkg_at: datetime | None,
+    *,
+    target_hhmm: str = "07:00",
+    tz_name: str = "Europe/Madrid",
+    stale_hours: int = 24,
+    current_source: str | None = None,
+) -> bool:
+    """Decide si corresponde ejecutar el refresco diario matinal de tarifas CNMC."""
+    if last_lkg_at is None:
+        return True
+    if current_source == "curated_fallback":
+        return True
+
+    now_u = now_utc.astimezone(UTC)
+    last_u = last_lkg_at.astimezone(UTC)
+    if (now_u - last_u) >= timedelta(hours=stale_hours):
+        return True
+
+    hour_str, min_str = target_hhmm.strip().split(":", 1)
+    scheduled_time = time(hour=int(hour_str), minute=int(min_str))
+    tz = ZoneInfo(tz_name)
+    now_local = now_u.astimezone(tz)
+    last_local = last_u.astimezone(tz)
+    return now_local.time() >= scheduled_time and last_local.date() < now_local.date()
 
 
 async def seed_cnmc_lkg_if_empty(repo: ServerRepository) -> bool:
-    """Siembra el snapshot LKG inicial desde el catálogo curado si todavía no hay ninguno."""
-    if await repo.get_active_cnmc_lkg() is not None:
-        return False
-    tariffs = load_curated_tariffs()
-    offers = [
-        {
-            "offer_id": t.offer_id,
-            "marketer": t.marketer,
-            "tariff_name": t.tariff_name,
-            "mode": t.mode,
-            "energy_p1": t.energy_p1_eur_kwh,
-            "energy_p2": t.energy_p2_eur_kwh,
-            "energy_p3": t.energy_p3_eur_kwh,
-            "power_p1_day": (t.power_p1_eur_kw_year / _DAYS_365).quantize(_DAY_QUANT),
-            "power_p2_day": (t.power_p2_eur_kw_year / _DAYS_365).quantize(_DAY_QUANT),
-            "indexed_fee_eur_month": t.indexed_fee_eur_month,
-            "conditions_json": {"source": "curated_cnmc_seed", "notes": t.notes},
-        }
-        for t in tariffs
-    ]
-    res = await ingest_cnmc_payload(repo, {"offers": offers})
-    logger.info("CNMC LKG seed status=%s offers=%s", res.status, res.offer_count)
-    return res.status == "valid"
+    """Siembra el snapshot LKG inicial de luz y gas desde el catálogo curado si faltan."""
+    seeded_any = False
+    if await repo.get_active_cnmc_lkg() is None:
+        offers = curated_electricity_offer_records()
+        snap_id = await repo.record_cnmc_valid_snapshot(offers, source="curated_fallback")
+        logger.info("CNMC electricity seed OK: snapshot=%s offers=%s", snap_id, len(offers))
+        seeded_any = True
+
+    if await repo.get_active_gas_lkg() is None:
+        gas_offers = curated_gas_offer_records()
+        gas_res = await ingest_gas_tariffs_payload(
+            repo, gas_offers, min_valid_offers=3, source="curated_fallback"
+        )
+        logger.info("Gas seed OK: status=%s offers=%s", gas_res.status, gas_res.offer_count)
+        seeded_any = seeded_any or gas_res.status == "valid"
+
+    return seeded_any
 
 
-async def run_worker_cycle(repo: ServerRepository) -> None:
-    """Ejecuta un ciclo único de ingesta CNMC seed + MITECO + PVPC."""
+async def run_worker_cycle(
+    repo: ServerRepository,
+    *,
+    breaker: CnmcCircuitBreaker | None = None,
+    now_utc: datetime | None = None,
+) -> None:
+    """Ejecuta un ciclo de ingesta diaria CNMC (luz + gas), seed fallback, MITECO y PVPC."""
+    current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    target_hhmm = os.environ.get("PESETA_CNMC_DAILY_HHMM", "07:00")
+    tz_name = os.environ.get("PESETA_CNMC_TZ", "Europe/Madrid")
+    stale_hours = int(os.environ.get("PESETA_CNMC_STALE_HOURS", "24"))
+
+    try:
+        elec_lkg = await repo.get_active_cnmc_lkg()
+        gas_lkg = await repo.get_active_gas_lkg()
+        need_elec = should_refresh_daily_tariffs(
+            current_now,
+            elec_lkg.fetched_at if elec_lkg else None,
+            target_hhmm=target_hhmm,
+            tz_name=tz_name,
+            stale_hours=stale_hours,
+            current_source=elec_lkg.source if elec_lkg else None,
+        )
+        need_gas = should_refresh_daily_tariffs(
+            current_now,
+            gas_lkg.fetched_at if gas_lkg else None,
+            target_hhmm=target_hhmm,
+            tz_name=tz_name,
+            stale_hours=stale_hours,
+            current_source=gas_lkg.source if gas_lkg else None,
+        )
+        if need_elec or need_gas:
+            live_res = await fetch_and_ingest_cnmc_live(
+                repo, breaker=breaker, fetched_at=current_now
+            )
+            logger.info(
+                "CNMC live cycle status=%s elec=%s gas=%s",
+                live_res.status,
+                live_res.electricity.offer_count if live_res.electricity else 0,
+                live_res.gas.offer_count if live_res.gas else 0,
+            )
+    except Exception:
+        logger.exception("Error en ciclo CNMC live")
+
     try:
         await seed_cnmc_lkg_if_empty(repo)
     except Exception:
-        logger.exception("Error sembrando CNMC LKG inicial")
+        logger.exception("Error sembrando CNMC/Gas LKG inicial")
 
-    today = datetime.now(UTC).date()
+    today = current_now.date()
     try:
         miteco_res = await ingest_miteco(repo)
         logger.info(
@@ -75,12 +142,13 @@ async def _worker_loop() -> None:
     if not dsn:
         raise RuntimeError("Falta PESETA_DATABASE_URL para arrancar peseta-worker.")
     interval = int(os.environ.get("PESETA_MITECO_INTERVAL_SEC", "2700"))
+    breaker = CnmcCircuitBreaker(failure_threshold=3, cooldown_seconds=3600.0)
     pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=4)
     try:
         repo = PostgresServerRepository(pool)
         await repo.ensure_schema()
         while True:
-            await run_worker_cycle(repo)
+            await run_worker_cycle(repo, breaker=breaker)
             await asyncio.sleep(interval)
     finally:
         await pool.close()
