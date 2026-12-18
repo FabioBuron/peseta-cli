@@ -9,7 +9,6 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
@@ -19,7 +18,6 @@ from peseta_core.fuel import (
     FuelRouteOptimizationResult,
     FuelRouteRequest,
     GeoPoint,
-    MapUrlParseError,
     StationCandidate,
     normalize_fuel_type,
     optimize_fuel_stops,
@@ -35,7 +33,6 @@ if TYPE_CHECKING:
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
 
-_SHORT_HOSTS = frozenset({"maps.app.goo.gl", "goo.gl"})
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 _EARTH_RADIUS_M = 6_371_000.0
 _ORS_BASE = "https://api.openrouteservice.org"
@@ -60,35 +57,10 @@ def render_qr_unicode(url: str) -> str:
 
 
 def expand_maps_short_url(url: str, *, http_client: httpx.Client | None = None) -> str:
-    """Sigue redirecciones HTTP de enlaces cortos de Maps sin hacer scraping HTML."""
-    import httpx
+    """Sigue redirecciones HTTP de enlaces cortos de Maps validando anti-SSRF en cada salto."""
+    from peseta_cli.clients.maps_resolver import resolve_short_maps_url
 
-    current = url.strip()
-    host = (urlparse(current).hostname or "").lower()
-    if host not in _SHORT_HOSTS:
-        return current
-
-    owns_client = http_client is None
-    client = http_client or httpx.Client(timeout=8.0)
-    try:
-        for _ in range(5):
-            resp = client.get(current, follow_redirects=False)
-            if resp.is_redirect and "location" in resp.headers:
-                current = str(resp.headers["location"])
-                next_host = (urlparse(current).hostname or "").lower()
-                if "consent.google." in next_host:
-                    return current
-                continue
-            return current
-    except httpx.HTTPError as exc:
-        raise MapUrlParseError(
-            f"No se pudo expandir el enlace corto {url!r}: {exc}. "
-            "Indica la ruta manualmente con --from y --to."
-        ) from exc
-    finally:
-        if owns_client:
-            client.close()
-    return current
+    return resolve_short_maps_url(url, http_client=http_client)
 
 
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

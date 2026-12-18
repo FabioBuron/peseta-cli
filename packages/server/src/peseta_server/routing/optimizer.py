@@ -2,7 +2,7 @@
 
 import asyncio
 from decimal import Decimal
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 
 import httpx
 
@@ -16,11 +16,15 @@ from peseta_core.fuel.models import (
     StationCandidate,
 )
 from peseta_core.fuel.optimizer import optimize_fuel_stops
+from peseta_core.maps_url import (
+    is_allowed_maps_host,
+    is_consent_maps_host,
+    validate_maps_url_security,
+)
 from peseta_server.db.repository import CorridorStation, ServerRepository
 from peseta_server.routing.geocoder import GeocoderService
 from peseta_server.routing.valhalla import ValhallaClient
 
-_SHORT_HOSTS = frozenset({"maps.app.goo.gl", "goo.gl"})
 _RANGE_MARGIN = Decimal("0.90")
 
 
@@ -41,24 +45,34 @@ class FuelRouteOrchestrator:
         self._http_client = http_client
 
     async def _resolve_maps_url(self, raw_url: str) -> ParsedMapRoute:
-        """Sigue redirects HTTP si la URL es corta (sin scraping HTML) y la parsea."""
+        """Sigue redirects HTTP de acortadores con validación anti-SSRF en cada salto."""
+        parsed = validate_maps_url_security(raw_url, allow_shorteners=True, allow_consent=True)
+        host = (parsed.hostname or "").lower().rstrip(".")
         current_url = raw_url.strip()
-        parsed = urlparse(current_url)
-        host = (parsed.hostname or "").lower()
 
-        if host in _SHORT_HOSTS:
+        if not (is_allowed_maps_host(host) or is_consent_maps_host(host)):
             owns_client = self._http_client is None
             client = self._http_client or httpx.AsyncClient(timeout=8.0)
             try:
                 for _ in range(5):
                     resp = await client.get(current_url, follow_redirects=False)
-                    if resp.is_redirect and "location" in resp.headers:
-                        current_url = str(resp.headers["location"])
-                        next_host = (urlparse(current_url).hostname or "").lower()
-                        if "consent.google." in next_host:
-                            break
-                        continue
-                    break
+                    if not (resp.is_redirect and "location" in resp.headers):
+                        break
+                    candidate = urljoin(current_url, str(resp.headers["location"]).strip())
+                    next_parsed = validate_maps_url_security(
+                        candidate,
+                        allow_shorteners=True,
+                        allow_consent=True,
+                    )
+                    next_host = (next_parsed.hostname or "").lower().rstrip(".")
+                    current_url = candidate
+                    if is_consent_maps_host(next_host) or is_allowed_maps_host(next_host):
+                        break
+                else:
+                    raise MapUrlParseError(
+                        f"Demasiadas redirecciones al resolver {raw_url!r}; "
+                        "indica la ruta manualmente con --from y --to."
+                    )
             except httpx.HTTPError as exc:
                 raise MapUrlParseError(
                     f"No se pudo resolver el enlace corto {raw_url!r}: {exc}. "

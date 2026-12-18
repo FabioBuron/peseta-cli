@@ -6,6 +6,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from peseta_cli.clients.maps_resolver import resolve_short_maps_url
     from peseta_cli.clients.miteco import (
         MITECO_STATIONS_URL,
         MITECO_STATIONS_URLS,
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
 
 _EXPORTS: dict[str, str] = {
+    "resolve_short_maps_url": "peseta_cli.clients.maps_resolver",
     "MITECO_STATIONS_URL": "peseta_cli.clients.miteco",
     "MITECO_STATIONS_URLS": "peseta_cli.clients.miteco",
     "MitecoClient": "peseta_cli.clients.miteco",
@@ -53,6 +55,7 @@ __all__ = [
     "chunk_date_range_monthly",
     "parse_miteco_stations",
     "resolve_ree_geo",
+    "resolve_short_maps_url",
 ]
 
 
