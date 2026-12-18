@@ -112,4 +112,6 @@ app = create_app()
 
 def main() -> None:
     """Punto de entrada CLI para arrancar el servidor FastAPI."""
-    uvicorn.run("peseta_server.main:app", host="0.0.0.0", port=8000)
+    host = os.getenv("PESETA_BIND_HOST", "127.0.0.1")
+    port = int(os.getenv("PESETA_PORT", "8000"))
+    uvicorn.run("peseta_server.main:app", host=host, port=port)

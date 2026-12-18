@@ -68,6 +68,7 @@ services:
       valhalla:
         condition: service_healthy
     environment:
+      PESETA_BIND_HOST: "0.0.0.0"
       PESETA_DATABASE_URL: postgresql://${POSTGRES_USER:-peseta}:${POSTGRES_PASSWORD:-peseta_dev_password}@postgres:5432/${POSTGRES_DB:-peseta}
       PESETA_VALHALLA_URL: http://valhalla:8002
       PESETA_GEOCODER_URL: ${PESETA_GEOCODER_URL:-https://photon.komoot.io/api}
@@ -90,6 +91,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      PESETA_BIND_HOST: "0.0.0.0"
       PESETA_DATABASE_URL: postgresql://${POSTGRES_USER:-peseta}:${POSTGRES_PASSWORD:-peseta_dev_password}@postgres:5432/${POSTGRES_DB:-peseta}
       PESETA_MITECO_INTERVAL_SEC: ${PESETA_MITECO_INTERVAL_SEC:-2700}
       PESETA_PVPC_INTERVAL_SEC: ${PESETA_PVPC_INTERVAL_SEC:-3600}

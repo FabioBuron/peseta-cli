@@ -14,7 +14,9 @@ _SPANISH_IBAN_RE = re.compile(r"^ES([0-9]{22})$")
 _CUPS_RE = re.compile(r"^ES([0-9]{16})([A-Z]{2})(?:[0-9][A-Z])?$")
 _MODERN_PLATE_RE = re.compile(r"^[0-9]{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$")
 _PROVINCIAL_PLATE_RE = re.compile(r"^([A-Z]{1,2})([0-9]{4})([A-Z]{1,2})$")
-_NORM_SEP_RE = re.compile(r"[\s-]+")
+_NORM_SEP_RE = re.compile(r"[\s.-]+")
+_INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
+_INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
 
 SPANISH_PROVINCE_PREFIXES = frozenset(
     {
@@ -78,8 +80,12 @@ SPANISH_PROVINCE_PREFIXES = frozenset(
 
 
 def normalize_identifier(value: str) -> str:
-    """Normaliza espacios, guiones y mayúsculas de un identificador."""
-    return _NORM_SEP_RE.sub("", value.strip().upper())
+    """Normaliza caracteres invisibles, separadores OCR y mayúsculas de un identificador."""
+    if any(c in value for c in _INVISIBLE_CHARS):
+        cleaned = value.translate(_INVISIBLE_TRANS)
+    else:
+        cleaned = value
+    return _NORM_SEP_RE.sub("", cleaned.strip().upper())
 
 
 def is_valid_dni_nie(value: str) -> bool:
