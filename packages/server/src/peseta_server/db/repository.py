@@ -415,41 +415,43 @@ class PostgresServerRepository:
             for s in stations
             for fuel_type, price_str in s.latest_prices.items()
         ]
-        async with self.pool.acquire() as conn, conn.transaction():
-            await conn.executemany(
-                """
-                INSERT INTO fuel_stations (
-                    station_id, rotulo, municipality, province, address,
-                    schedule, geog, latest_prices, updated_at
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.executemany(
+                    """
+                    INSERT INTO fuel_stations (
+                        station_id, rotulo, municipality, province, address,
+                        schedule, geog, latest_prices, updated_at
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5, $6,
+                        ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography,
+                        $9::jsonb, $10
+                    )
+                    ON CONFLICT (station_id) DO UPDATE SET
+                        rotulo = EXCLUDED.rotulo,
+                        municipality = EXCLUDED.municipality,
+                        province = EXCLUDED.province,
+                        address = EXCLUDED.address,
+                        schedule = EXCLUDED.schedule,
+                        geog = EXCLUDED.geog,
+                        latest_prices = EXCLUDED.latest_prices,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    station_rows,
                 )
-                VALUES (
-                    $1, $2, $3, $4, $5, $6,
-                    ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography,
-                    $9::jsonb, $10
+                await conn.executemany(
+                    """
+                    INSERT INTO fuel_prices_history (
+                        station_id, recorded_date, fuel_type, price_eur_l
+                    )
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (station_id, recorded_date, fuel_type) DO UPDATE SET
+                        price_eur_l = EXCLUDED.price_eur_l
+                    """,
+                    history_rows,
                 )
-                ON CONFLICT (station_id) DO UPDATE SET
-                    rotulo = EXCLUDED.rotulo,
-                    municipality = EXCLUDED.municipality,
-                    province = EXCLUDED.province,
-                    address = EXCLUDED.address,
-                    schedule = EXCLUDED.schedule,
-                    geog = EXCLUDED.geog,
-                    latest_prices = EXCLUDED.latest_prices,
-                    updated_at = EXCLUDED.updated_at
-                """,
-                station_rows,
-            )
-            await conn.executemany(
-                """
-                INSERT INTO fuel_prices_history (
-                    station_id, recorded_date, fuel_type, price_eur_l
-                )
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (station_id, recorded_date, fuel_type) DO UPDATE SET
-                    price_eur_l = EXCLUDED.price_eur_l
-                """,
-                history_rows,
-            )
+            await conn.execute("ANALYZE fuel_stations")
         return len(station_rows)
 
     async def query_corridor_stations(
@@ -489,12 +491,13 @@ class PostgresServerRepository:
                     )
                 )
             ) AS segment_azimuth_deg,
-            fs.updated_at
+            fs.updated_at,
+            AVG((fs.latest_prices ->> $2)::numeric) OVER () AS corridor_avg_price
         FROM fuel_stations fs, route
         WHERE (fs.latest_prices ? $2)
           AND (fs.latest_prices ->> $2)::numeric > 0
           AND ST_DWithin(fs.geog, route.geog, $3)
-        ORDER BY route_progress ASC, price_eur_l ASC
+        ORDER BY price_eur_l ASC, route_progress ASC
         LIMIT $4
         """
         async with self.pool.acquire() as conn:
@@ -529,7 +532,12 @@ class PostgresServerRepository:
                 )
             )
 
-        avg_price = sum((s.price_eur_l for s in stations), Decimal("0")) / Decimal(len(stations))
+        avg_raw = rows[0]["corridor_avg_price"]
+        avg_price = (
+            Decimal(str(avg_raw))
+            if avg_raw is not None
+            else sum((s.price_eur_l for s in stations), Decimal("0")) / Decimal(len(stations))
+        )
         return stations, avg_price.quantize(Decimal("0.0001")), freshness
 
     async def get_geocode_cache(

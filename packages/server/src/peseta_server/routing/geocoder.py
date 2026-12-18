@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 from pydantic import BaseModel
@@ -11,6 +12,23 @@ from peseta_server.db.repository import GeocodeCacheEntry, ServerRepository
 from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
+
+
+_DEFAULT_USER_AGENT = "peseta-server/0.2.0 (+https://github.com/FabioBuron/peseta-cli)"
+_NOMINATIM_FALLBACK_URL = "https://nominatim.openstreetmap.org/search"
+
+
+def _select_spanish_feature(features: list[dict[str, Any]]) -> dict[str, Any]:
+    """Prioriza resultados dentro de España frente a homónimos en otros países."""
+    for feat in features:
+        props = feat.get("properties")
+        if not isinstance(props, dict):
+            continue
+        code = str(props.get("countrycode") or "").strip().upper()
+        country = str(props.get("country") or "").strip().lower()
+        if code == "ES" or country in {"españa", "spain"}:
+            return feat
+    return features[0]
 
 
 class GeocodeResult(BaseModel):
@@ -101,53 +119,70 @@ class GeocoderService:
             freshness=now,
         )
 
+    async def _fetch_nominatim(
+        self, client: httpx.AsyncClient, url: str, query: str
+    ) -> tuple[float, float, str, str]:
+        resp = await request_with_retry(
+            client,
+            "GET",
+            url,
+            params={"q": query, "format": "json", "limit": 1, "countrycodes": "es"},
+            headers={"User-Agent": _DEFAULT_USER_AGENT},
+            max_retries=self.max_retries,
+            retry_delay=self.retry_delay,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, list) or not data:
+            raise FuelError(f"No se encontraron coordenadas para {query!r}.")
+        first = data[0]
+        return (
+            float(first["lat"]),
+            float(first["lon"]),
+            str(first.get("display_name") or query),
+            "nominatim",
+        )
+
+    async def _fetch_photon(
+        self, client: httpx.AsyncClient, url: str, query: str
+    ) -> tuple[float, float, str, str]:
+        # Photon en producción da 403 sin User-Agent y 400 con lang=es (solo default/de/en/fr).
+        resp = await request_with_retry(
+            client,
+            "GET",
+            url,
+            params={"q": query, "limit": 5},
+            headers={"User-Agent": _DEFAULT_USER_AGENT},
+            max_retries=self.max_retries,
+            retry_delay=self.retry_delay,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        features = payload.get("features") if isinstance(payload, dict) else None
+        if not isinstance(features, list) or not features:
+            raise FuelError(f"No se encontraron coordenadas para {query!r}.")
+        feat = _select_spanish_feature(features)
+        coords = feat["geometry"]["coordinates"]
+        props = feat.get("properties") or {}
+        parts = [str(props[k]) for k in ("name", "city", "state", "country") if props.get(k)]
+        label = ", ".join(dict.fromkeys(parts)) or query
+        return float(coords[1]), float(coords[0]), label, "photon"
+
     async def _fetch_remote(self, query: str) -> tuple[float, float, str, str]:
-        """Consulta Photon (por defecto) o Nominatim si la URL apunta a Nominatim."""
+        """Consulta Photon (por defecto, con respaldo Nominatim) o Nominatim directo."""
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
         try:
             is_nominatim = "nominatim" in self.base_url.lower()
             if is_nominatim:
-                resp = await request_with_retry(
-                    client,
-                    "GET",
-                    self.base_url,
-                    params={"q": query, "format": "json", "limit": 1, "countrycodes": "es"},
-                    headers={"User-Agent": "peseta-server/0.2"},
-                    max_retries=self.max_retries,
-                    retry_delay=self.retry_delay,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                if not isinstance(data, list) or not data:
-                    raise FuelError(f"No se encontraron coordenadas para {query!r}.")
-                first = data[0]
-                return (
-                    float(first["lat"]),
-                    float(first["lon"]),
-                    str(first.get("display_name") or query),
-                    "nominatim",
-                )
+                return await self._fetch_nominatim(client, self.base_url, query)
 
-            resp = await request_with_retry(
-                client,
-                "GET",
-                self.base_url,
-                params={"q": query, "limit": 1, "lang": "es"},
-                max_retries=self.max_retries,
-                retry_delay=self.retry_delay,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            features = payload.get("features") if isinstance(payload, dict) else None
-            if not isinstance(features, list) or not features:
-                raise FuelError(f"No se encontraron coordenadas para {query!r}.")
-            feat = features[0]
-            coords = feat["geometry"]["coordinates"]
-            props = feat.get("properties") or {}
-            parts = [str(props[k]) for k in ("name", "city", "state", "country") if props.get(k)]
-            label = ", ".join(dict.fromkeys(parts)) or query
-            return float(coords[1]), float(coords[0]), label, "photon"
+            try:
+                return await self._fetch_photon(client, self.base_url, query)
+            except (httpx.HTTPError, FuelError):
+                if owns_client and self.base_url.startswith("https://photon.komoot.io"):
+                    return await self._fetch_nominatim(client, _NOMINATIM_FALLBACK_URL, query)
+                raise
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             if isinstance(exc, FuelError):
                 raise

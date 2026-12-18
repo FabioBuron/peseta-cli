@@ -250,9 +250,9 @@ class InMemoryServerRepository:
         if not matches:
             return [], None, None
 
-        matches.sort(key=lambda item: (item.route_progress, item.price_eur_l))
+        avg_price = sum((s.price_eur_l for s in matches), Decimal("0")) / Decimal(len(matches))
+        matches.sort(key=lambda item: (item.price_eur_l, item.route_progress))
         limited = matches[:limit]
-        avg_price = sum((s.price_eur_l for s in limited), Decimal("0")) / Decimal(len(limited))
         return limited, avg_price.quantize(Decimal("0.0001")), freshness
 
     async def get_geocode_cache(
