@@ -238,3 +238,36 @@ def test_hypothesis_gas_toll_boundaries(annual_kwh: Decimal) -> None:
     else:
         assert toll == "RL3"
         assert warn is not None
+
+
+def test_gas_qr_defensive_edge_errors() -> None:
+    """Cubre validaciones defensivas del parser QR de gas CNMC sin filtrar CUPS completos."""
+    cups = _make_valid_cups()
+    bad_inputs = [
+        "",
+        "https://comparador.cnmc.gob.es/comparador/QRG?" + "a=1&" * 1200,
+        f"https://comparador.cnmc.gob.es/comparador/QRG?cups={cups}\x07",
+        f"https://user:pass@comparador.cnmc.gob.es/comparador/QRG?cups={cups}",
+        "https://comparador.cnmc.gob.es/comparador/QRG",
+        "https://comparador.cnmc.gob.es/comparador/QRG?cp=28013&cf=100",
+        "https://comparador.cnmc.gob.es/comparador/QRG?cups=BAD1&cp=28013&cf=100",
+        (
+            f"https://comparador.cnmc.gob.es/comparador/QRG?cups={cups}"
+            "&cp=28013&p=RL2&iniF=99/99/2026&finF=31/12/2026&cf=100"
+        ),
+        (
+            f"https://comparador.cnmc.gob.es/comparador/QRG?cups={cups}"
+            "&cp=28013&p=RL2&iniF=01/11/2026&finF=31/12/2026&cf=-5"
+        ),
+        (
+            f"https://comparador.cnmc.gob.es/comparador/QRG?cups={cups}"
+            "&cp=28013&p=RL2&iniF=01/11/2026&finF=31/12/2026&cf=abc"
+        ),
+        (
+            f"https://comparador.cnmc.gob.es/comparador/QRG?cups={cups}"
+            "&cp=28013&p=RL2&iniF=31/12/2026&finF=01/11/2026&cf=100"
+        ),
+    ]
+    for bad in bad_inputs:
+        with pytest.raises(GasQrParseError):
+            parse_cnmc_gas_qr(bad)

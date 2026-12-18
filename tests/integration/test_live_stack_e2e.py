@@ -464,3 +464,51 @@ def test_live_tariffs_endpoints_and_cli_luz_gas(tmp_path: Path) -> None:
     assert gas_data["degraded_mode"] is False
     assert gas_data["catalog_source"] in {"cnmc_live", "vps_lkg"}
     assert len(gas_data["comparisons"]) <= 5
+
+
+def test_live_telco_catalog_endpoint_and_cli(tmp_path: Path) -> None:
+    """Verifica /v1/telco/catalog (ETag/304), /v1/health y `peseta telco` contra el VPS."""
+    with httpx.Client(base_url=API_URL, timeout=15.0) as client:
+        r_health = client.get("/v1/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["telco_offers_count"] >= 40
+
+        r_cat = client.get("/v1/telco/catalog")
+        assert r_cat.status_code == 200
+        body = r_cat.json()
+        assert body["offer_count"] == len(body["offers"]) >= 40
+        assert body["catalog_source"] == "curated_fallback"
+        etag = r_cat.headers.get("ETag")
+        assert etag
+        assert client.get("/v1/telco/catalog", headers={"If-None-Match": etag}).status_code == 304
+
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PESETA_API_URL": API_URL,
+        "PESETA_DB_PATH": str(tmp_path / "live_telco_cli.db"),
+    }
+    bin_path = str(ROOT_DIR / ".venv" / "bin" / "peseta")
+    proc = subprocess.run(
+        [
+            bin_path,
+            "telco",
+            "--fibra",
+            "600",
+            "--moviles",
+            "50,100",
+            "--actual",
+            "68",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert_no_pii(proc.stdout, context="live telco cli")
+    data = json.loads(proc.stdout)
+    assert data["degraded_mode"] is False
+    assert data["source"].startswith("vps:/v1/telco/catalog")
+    assert Decimal(str(data["annual_savings_eur"])) > Decimal("0")

@@ -189,3 +189,54 @@ def test_cli_telco_demo_manual_and_validation_exit_codes(
     assert runner.invoke(app, ["telco", "--actual", "no-es-numero", "--json"]).exit_code == 2
     assert runner.invoke(app, ["telco", "--top", "0", "--json"]).exit_code == 2
     assert runner.invoke(app, ["telco", "--moviles", "bad", "--json"]).exit_code == 2
+
+
+def test_telco_service_vps_unavailable_uses_sqlite_cache_and_warnings(tmp_path: Path) -> None:
+    """Si el VPS falla tras haber cacheado catálogo, degrada a sqlite:telco con aviso."""
+    db = LocalDatabase(tmp_path / "telco_fb.db")
+
+    # Poblamos caché y luego simulamos caída de red en VPS
+    repo = InMemoryServerRepository()
+    api_app = create_app(repo=repo, valhalla=_DummyValhalla(), geocoder=GeocoderService(repo))
+    with TestClient(api_app) as client:
+
+        def _ok_tr(request: httpx.Request) -> httpx.Response:
+            resp = client.request(request.method, request.url.path)
+            clean_h = {
+                k: v
+                for k, v in resp.headers.items()
+                if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+            }
+            return httpx.Response(resp.status_code, content=resp.content, headers=clean_h)
+
+        ok_vps = VpsClient(
+            "http://vps.local",
+            http_client=httpx.Client(transport=httpx.MockTransport(_ok_tr)),
+        )
+        run_telco_optimization(
+            min_fiber_mbps=600,
+            mobile_lines=parse_mobile_lines_spec("50"),
+            db=db,
+            vps_client=ok_vps,
+        )
+
+    def _down_tr(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    bad_vps = VpsClient(
+        "http://vps.local",
+        http_client=httpx.Client(transport=httpx.MockTransport(_down_tr)),
+    )
+    degraded = run_telco_optimization(
+        min_fiber_mbps=600,
+        mobile_lines=parse_mobile_lines_spec("50"),
+        db=db,
+        vps_client=bad_vps,
+    )
+    assert degraded.degraded_mode is True
+    assert degraded.catalog_source == "vps_lkg"
+    assert degraded.source.startswith("sqlite:telco:")
+    assert any("VPS no disponible" in w for w in degraded.warnings)
+
+    with pytest.raises(TelcoError):
+        run_telco_optimization(demo=True, top_n=0, db=db)
