@@ -133,6 +133,11 @@ def test_adversarial_noisy_ocr_policy_and_numeric_non_false_positives() -> None:
         "EMAIL",
     }
 
+    # Timestamps ISO UTC .SS.UUUUUUZ no deben activar DNI_NIE para ningún segundo.
+    for sec in range(60):
+        iso_ts = f'"data_freshness":"2026-12-18T01:41:{sec:02d}.123456Z"'
+        assert_no_pii(iso_ts, context=f"iso_sec_{sec}")
+
 
 def test_malicious_and_spoofed_qr_urls_rejected() -> None:
     """Rechaza domain spoofing, URLs gigantes, caracteres de control y esquemas inseguros."""
