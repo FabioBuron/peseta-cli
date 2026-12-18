@@ -70,7 +70,7 @@ uvx --from ./packages/cli --with ./packages/core peseta --demo
 ```
 
 Atajos dentro de la TUI (`Textual`):
-- **`1` / `2` / `3` / `4`**: cambiar entre **Electricidad**, **Carburantes**, **Seguros** y **Gas**.
+- **`1` / `2` / `3` / `4` / `5`**: cambiar entre **Luz**, **Ruta**, **Seguros**, **Gas** y **Telco**.
 - **`r`**: alternar vista compacta/detallada de subperiodos fiscales (Electricidad y Gas).
 - **`?`**: abrir modal de ayuda con atajos, vertical activa y estado del entorno (`--demo`/VPS/`peseta[ai]`).
 - **`q`**: salir.
@@ -81,13 +81,21 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 
 | Pestaña | Vista |
 | :--- | :--- |
-| **1 · Electricidad 2.0TD** | ![TUI Electricidad 2.0TD](docs/screenshots/electricity.svg) |
-| **2 · Carburantes en ruta** | ![TUI Carburantes en ruta](docs/screenshots/fuel.svg) |
+| **1 · Luz (2.0TD)** | ![TUI Electricidad 2.0TD](docs/screenshots/electricity.svg) |
+| **2 · Ruta (Carburantes)** | ![TUI Carburantes en ruta](docs/screenshots/fuel.svg) |
 | **3 · Seguros (art. 22 LCS)** | ![TUI Seguros](docs/screenshots/insurance.svg) |
 | **4 · Gas Natural (TUR/RL)** | ![TUI Gas Natural](docs/screenshots/gas.svg) |
+| **5 · Telco (Fibra + Móvil + Fijo)** | ![TUI Telco](docs/screenshots/telco.svg) |
 | **? · Modal de Ayuda y Entorno** | ![TUI Modal de Ayuda](docs/screenshots/help_modal.svg) |
 
 ---
+
+## Novedades `v0.3.0-dev` (rama `v0.3-dev`)
+
+- **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
+- **Comparador diario CNMC en vivo (`peseta-server`):** worker programado (`07:00 Europe/Madrid`) sobre la API pública OpenAPI 3.0.1 de la CNMC con *circuit breaker* y preservación LKG (`128` ofertas eléctricas 2.0TD y `193` ofertas de gas en el VPS vivo), servido vía `/v1/electricity/tariffs`, `/v1/gas/tariffs?peaje=...` y `/v1/telco/catalog` con `ETag`/`304`.
+- **6 tools MCP sobre `stdio`:** `simulate_electricity_20td`, `simulate_gas_tur`, `optimize_fuel_route`, `optimize_telco_bundle`, `audit_insurance_policies` y `compare_insurance_renewals`.
+- **11 JSON Schemas versionados sin *drift*** en `docs/schemas/` y notas de lanzamiento borrador en [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md).
 
 ## Referencia CLI (4 verticales + Informe + MCP)
 

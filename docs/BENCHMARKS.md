@@ -78,6 +78,52 @@ Con cuatro optimizaciones combinadas en `peseta-server`:
 | Contenedor | Uso RAM / Límite | % Límite |
 | :--- | ---: | ---: |
 | `infra-api-1` | `65,4 MiB / 512 MiB` | `12,77%` |
+| `infra-worker-1` | `35,9 MiB / 512 MiB` | `7,00%` |
+| `infra-valhalla-1` | `624,2 MiB / 2 GiB` | `30,48%` |
+| `infra-postgres-1` | `136,6 MiB / 1,5 GiB` | `8,89%` |
+
+---
+
+## 4. Actualización `v0.3.0-dev` (Cold-Start, Gas QR, Telco Combinatorio y VPS vivo)
+
+Mediciones reales tras incorporar `peseta gas` QR, worker CNMC en vivo, `peseta telco` (60 ofertas en 11 operadores) y `peseta seguros comparar/baja`:
+
+### Cold-Start CLI (media de 5 ejecuciones `.venv/bin/peseta`)
+
+| Comando | Media (ms) | Mediana (ms) | Mín (ms) | Máx (ms) | Objetivo |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `.venv/bin/peseta --version` | **`17,6`** | `19,8` | `13,6` | `20,8` | `< 50 ms` (OK) |
+| `.venv/bin/peseta --help` | **`214,2`** | `215,9` | `204,3` | `224,2` | `< 250 ms` (OK) |
+| `.venv/bin/peseta describe --json` | **`312,1`** | `310,8` | `294,5` | `324,0` | Agente compacto |
+| `.venv/bin/peseta luz --demo --json` | **`322,1`** | `316,9` | `313,7` | `337,2` | — |
+| `.venv/bin/peseta gas --demo --json` | **`333,9`** | `337,1` | `308,1` | `363,3` | — |
+| `.venv/bin/peseta telco --demo --json` | **`336,0`** | `335,9` | `316,2` | `355,4` | — |
+
+### Throughput en Memoria de `peseta-core` (`1.000` iteraciones)
+
+| Carga | `ops/s` | `p50` (ms) | `p95` (ms) | Total (ms) |
+| :--- | ---: | ---: | ---: | ---: |
+| Electricidad 2.0TD (`simulate_bill`, 168h) | **`3.337,5`** | `0,2832` | `0,3762` | `299,6` |
+| Gas Natural TUR (`simulate_gas_bill`, 60d) | **`64.934,2`** | `0,0142` | `0,0208` | `15,4` |
+| Gas QR CNMC (`parse_cnmc_gas_qr`) | **`12.062,4`** | `0,0776` | `0,1085` | `82,9` |
+| Telco combinatorio (`optimize_telco_bundle`, 60 ofertas, 2 líneas) | **`286,1`** | `3,3705` | `3,9071` | `3.495,8` |
+| PII 2-pasos (`redact_pii` + `assert_no_pii`) | **`4.468,0`** | `0,2177` | `0,2487` | `223,8` |
+| Grounding literal (`verify_policy_grounding`) | **`7.569,0`** | `0,1293` | `0,1455` | `132,1` |
+
+### Carga `peseta-server` `v0.3.0-dev` (`0,00%` errores en todos los escenarios)
+
+| Escenario | Req | Conc | RPS | `p50` (ms) | `p95` (ms) | `p99` (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /v1/health` | 25 | 1 | `354,36` | `2,64` | `3,84` | `5,00` |
+| `GET /v1/health` | 60 | 10 | `530,49` | `16,84` | `33,02` | `36,06` |
+| `GET /v1/health` | 100 | 25 | `492,60` | `31,81` | `112,26` | `151,12` |
+| `GET /v1/tariffs/cnmc` | 60 | 10 | `377,57` | `24,30` | `36,25` | `41,68` |
+| `GET /v1/pvpc` | 60 | 10 | `368,15` | `22,04` | `46,42` | `57,12` |
+| `POST /v1/fuel/optimize-route` | 10 | 1 | `1,65` | `608,15` | `636,90` | `641,68` |
+| `POST /v1/fuel/optimize-route` | 20 | 10 | `3,03` | `2.985,78` | `3.870,47` | `4.001,45` |
+| `POST /v1/fuel/optimize-route` | 25 | 25 | `3,20` | `5.781,32` | `7.706,82` | `7.796,01` |
+
+RAM tras la prueba de carga: `infra-api-1` `69,01 MiB / 512 MiB`, `infra-worker-1` `35,86 MiB / 512 MiB`, `infra-valhalla-1` `624,2 MiB / 2 GiB` (`30,48%`), `infra-postgres-1` `136,6 MiB / 1,5 GiB`.
 | `infra-worker-1` | `34,01 MiB / 512 MiB` | `6,64%` |
 | `infra-valhalla-1` | **`574,4 MiB / 2 GiB`** | `28,05%` |
 | `infra-postgres-1` | `135,6 MiB / 1,5 GiB` | `8,83%` |

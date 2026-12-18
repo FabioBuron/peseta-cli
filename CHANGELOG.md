@@ -2,6 +2,31 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.3.0] — Unreleased (`v0.3-dev`)
+
+### Añadido
+- **Bloque 1 — UX en español, perfil local y mapas seguros:**
+  - Perfil persistente `UserProfile` en SQLite (`PRAGMA user_version = 2`) con `peseta perfil` (`mostrar`, `configurar`, `reset`) y cascada `flag CLI > perfil > fábrica`.
+  - Parser puro de Google Maps y Apple Maps (`peseta_core.maps_url`) con *allowlist* estricta y resolución segura de acortadores salto a salto (anti-SSRF).
+  - Comandos principales en español (`luz`, `gas`, `ruta`, `seguros`, `perfil`, `informe`, `describe`, `ayuda`) manteniendo los comandos ingleses `v0.2.0` como alias ocultos (`hidden=True`).
+  - Ayuda progresiva, `peseta describe [COMANDO] --json` compacto (`< 4.000` bytes en índice) y guardia `--no-input` automática fuera de TTY.
+- **Bloque 2 — QR oficial de gas CNMC y Worker diario de tarifas Luz + Gas:**
+  - Parser puro `parse_cnmc_gas_qr` (`packages/core/src/peseta_core/gas/qr.py`) con validación anti-*host spoofing* (`.cnmc.gob.es` + `https`), enmascarado de CUPS/CIF, soporte `RL1`/`RL2`/`RL3`, `m3`/`PCS` y autodetección en `peseta gas [ENTRADA]`.
+  - Ingesta en vivo de la API pública OpenAPI 3.0.1 de la CNMC (`/api/APIPublica/ofertas` y `/parametros?fecha=dd/MM/yyyy`) con `CnmcCircuitBreaker`, preservación LKG y scheduler diario `07:00 Europe/Madrid`.
+  - Tablas PostgreSQL `gas_tariff_snapshots` y `gas_tariff_offers`, endpoints `/v1/electricity/tariffs` y `/v1/gas/tariffs?peaje=...` (`ETag`/`304`/TTL), métricas ampliadas en `/v1/health` y caché local SQLite `user_version = 3` (`cache_catalogs`).
+  - Flags `--top`, `--sin-permanencia`, `--solo-regulada` y `--offline` en `luz` y `gas` con etiquetado honesto `catalog_source` (`cnmc_live` | `vps_lkg` | `curated_fallback` | `demo`).
+- **Bloque 3 — Optimizador combinatorio `peseta telco` (11 operadores):**
+  - Catálogo curado de 60 ofertas en 11 operadores españoles (`O2`, `Digi`, `Lowi`, `Pepephone`, `Simyo`, `Finetwork`, `Jazztel`, `MásMóvil`, `Movistar`, `Orange`, `Vodafone`) en `telco_catalog_curated.json`.
+  - Motor exacto y determinista `optimize_telco_bundle` (`0..10` líneas móviles, estrategias convergente único operador, unbundled y multioperador split, `Decimal` + `ROUND_HALF_UP`, 1er año con promos vs definitivo) validado con fuerza bruta en Hypothesis.
+  - Endpoint `GET /v1/telco/catalog` (`ETag`/`304`), `telco_offers_count` en `/v1/health`, SQLite `user_version = 4` (`telco_optimizations`), CLI `peseta telco` y `docs/schemas/telco.schema.json`.
+- **Bloque 4 — Renovaciones y bajas de seguros + Integración transversal:**
+  - Comparador interanual `compare_insurance_renewals` (`peseta seguros comparar`) y generador formal de cartas de no renovación art. 22 Ley 50/1980 LCS (`peseta seguros baja` con marcadores seguros, aviso `fuera_de_plazo` y `validate_safe_output_path` anti-*traversal*/symlinks).
+  - Unificación en `peseta informe --demo` (`724,79 + 72,53 + 737,18 + 125,00 + 504,00 = 2.163,50 EUR/año`), 6 tools MCP sobre `stdio`, 5.ª pestaña `Telco` en TUI Textual + `docs/screenshots/telco.svg` y 11 JSON Schemas versionados sin *drift*.
+
+### Corregido
+- Priorizada la captura de `PiiLeakError` sobre `ValueError` en `seguros baja` para garantizar código de salida `1` (`PII_LEAK_BLOCKED`) ante intentos de inyectar PII en `--motivo`.
+- Regex CNMC gas para soportar el formato real `Precio Término Energía (€/kWh): 0,089500` con unidad previa a `:`.
+
 ## [0.2.0] — 2026-12-18
 
 ### Añadido
