@@ -340,7 +340,10 @@ def test_miteco_client_failover_from_503_to_mirror_and_fecha_freshness(
         http_client=httpx.Client(transport=httpx.MockTransport(failover_handler)),
         urls=MITECO_STATIONS_URLS,
     )
-    res = client.fetch_stations(offline=False)
+    res = client.fetch_stations(
+        offline=False,
+        now_utc=datetime(2026, 12, 18, 9, 0, tzinfo=UTC),
+    )
     assert requested_hosts == [
         "energia.serviciosmin.gob.es",
         "sedeaplicaciones.minetur.gob.es",
