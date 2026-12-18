@@ -1,5 +1,12 @@
 """Auditoría determinista de pólizas, grounding literal y cálculo de preaviso legal."""
 
+from peseta_core.insurance.cancellation import (
+    CancellationLetterInput,
+    CancellationLetterResult,
+    CancellationWindowLabel,
+    DeliveryChannel,
+    generate_cancellation_letter,
+)
 from peseta_core.insurance.comparator import compare_insurance_policies
 from peseta_core.insurance.grounding import (
     extract_gas_invoice_pdf_grounding_quotes,
@@ -33,10 +40,25 @@ from peseta_core.insurance.models import (
     PolicyParticularConditions,
     normalize_line_of_business,
 )
+from peseta_core.insurance.renewal import (
+    CoverageChange,
+    ExclusionChange,
+    InsuranceRenewalComparisonResult,
+    PremiumDelta,
+    RenewalActionRecommendation,
+    SublimitChange,
+    compare_insurance_renewals,
+)
 
 __all__ = [
+    "CancellationLetterInput",
+    "CancellationLetterResult",
+    "CancellationWindowLabel",
+    "CoverageChange",
     "CoverageItem",
+    "DeliveryChannel",
     "DemoInsuranceScenario",
+    "ExclusionChange",
     "ExclusionClause",
     "ExclusionSeverity",
     "GasInvoicePdfExtracted",
@@ -46,6 +68,7 @@ __all__ = [
     "InsuranceAuditResult",
     "InsuranceError",
     "InsurancePolicyExtracted",
+    "InsuranceRenewalComparisonResult",
     "InvoicePdfExtracted",
     "LegalNoticeDeadlines",
     "NoticeWindowStatus",
@@ -53,11 +76,16 @@ __all__ = [
     "PolicyGeneralConditions",
     "PolicyLineOfBusiness",
     "PolicyParticularConditions",
+    "PremiumDelta",
+    "RenewalActionRecommendation",
+    "SublimitChange",
     "calculate_legal_deadlines",
     "compare_insurance_policies",
+    "compare_insurance_renewals",
     "extract_gas_invoice_pdf_grounding_quotes",
     "extract_invoice_pdf_grounding_quotes",
     "extract_policy_grounding_quotes",
+    "generate_cancellation_letter",
     "normalize_grounding_text",
     "normalize_line_of_business",
     "subtract_calendar_months",

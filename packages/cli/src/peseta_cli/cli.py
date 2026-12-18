@@ -136,6 +136,28 @@ class _GasDualGroup(_PesetaHelpGroup):
             ctx.allow_interspersed_args = saved_interspersed
 
 
+class _SegurosDualGroup(_PesetaHelpGroup):
+    """Permite `peseta seguros [PDF]` plano y los subcomandos `comparar` y `baja`."""
+
+    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+        return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
+
+    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+        if args and args[0] in self.commands:
+            saved = self.params
+            self.params = [p for p in saved if p.name != "pdf_actual"]
+            try:
+                return super().parse_args(ctx, args)
+            finally:
+                self.params = saved
+        saved_interspersed = ctx.allow_interspersed_args
+        ctx.allow_interspersed_args = True
+        try:
+            return TyperCommand.parse_args(cast("TyperCommand", self), ctx, args)
+        finally:
+            ctx.allow_interspersed_args = saved_interspersed
+
+
 app = typer.Typer(
     cls=_PesetaRootGroup,
     name="peseta",
@@ -166,6 +188,12 @@ gas_app = typer.Typer(
     help="Simula tarifas de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH).",
     no_args_is_help=False,
 )
+seguros_app = typer.Typer(
+    cls=_SegurosDualGroup,
+    name="seguros",
+    help="Audita pólizas PDF, compara renovaciones y genera cartas de baja art. 22 LCS.",
+    no_args_is_help=False,
+)
 perfil_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="perfil",
@@ -180,6 +208,7 @@ mcp_app = typer.Typer(
 )
 
 app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
+app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
 
@@ -2221,8 +2250,9 @@ def telco_command(
     _print_telco_summary(result)
 
 
-@app.command("seguros", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
+@seguros_app.callback(invoke_without_command=True)
 def seguros_command(
+    ctx: typer.Context,
     pdf_actual: Annotated[
         Path | None,
         typer.Argument(
@@ -2298,7 +2328,9 @@ def seguros_command(
         typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
     ] = False,
 ) -> None:
-    """Audita pólizas PDF detectando recortes de cobertura, citas y plazos art. 22 LCS."""
+    """Audita pólizas PDF, compara renovaciones o genera cartas de baja art. 22 LCS."""
+    if ctx.invoked_subcommand is not None:
+        return
     _execute_insurance(
         poliza_actual=pdf_actual,
         current=poliza_actual,
@@ -2313,6 +2345,240 @@ def seguros_command(
         open_tui=tui,
         no_input=no_input,
     )
+
+
+@seguros_app.command("comparar")
+def seguros_comparar_command(
+    anterior: Annotated[
+        Path | None,
+        typer.Option("--anterior", exists=True, dir_okay=False, help="PDF de la póliza anterior."),
+    ] = None,
+    renovacion: Annotated[
+        Path | None,
+        typer.Option(
+            "--renovacion", exists=True, dir_okay=False, help="PDF de la oferta de renovación."
+        ),
+    ] = None,
+    ramo: Annotated[
+        str,
+        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+    ] = "auto",
+    fecha_referencia: Annotated[
+        str | None,
+        typer.Option("--fecha-referencia", help="Fecha de referencia ISO YYYY-MM-DD."),
+    ] = None,
+    proveedor: Annotated[
+        str | None,
+        typer.Option("--proveedor", help="Proveedor LLM opcional."),
+    ] = None,
+    modelo: Annotated[
+        str | None,
+        typer.Option("--modelo", help="Modelo LLM opcional."),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Compara renovación demo interanual 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emitir InsuranceRenewalComparisonResult en JSON."),
+    ] = False,
+) -> None:
+    """Compara tu renovación frente a la póliza del año anterior (prima, coberturas y plazos)."""
+    from datetime import date as _date
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.services.insurance import run_insurance_renewal_comparison
+    from peseta_core.insurance import InsuranceError
+    from peseta_core.privacy import PiiLeakError
+
+    ref_date: _date | None = None
+    if fecha_referencia is not None:
+        try:
+            ref_date = _date.fromisoformat(fecha_referencia.strip())
+        except ValueError as exc:
+            _fail(
+                f"Fecha de referencia inválida: '{fecha_referencia}'.",
+                code=2,
+                error_code="INVALID_DATE",
+                hint="Usa formato ISO YYYY-MM-DD.",
+                json_output=json_output,
+                cause=exc,
+            )
+
+    try:
+        res = run_insurance_renewal_comparison(
+            demo=demo,
+            previous_pdf=anterior,
+            current_pdf=renovacion,
+            line=ramo,
+            reference_date=ref_date,
+            provider=proveedor,
+            model=modelo,
+        )
+    except (InsuranceError, ValueError) as exc:
+        _fail(
+            f"Error al comparar renovación: {exc}",
+            code=2,
+            error_code="INSURANCE_RENEWAL_INVALID",
+            hint="Indica --anterior y --renovacion o ejecuta 'peseta seguros comparar --demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except (AiPipelineError, PiiLeakError) as exc:
+        _fail(
+            f"Error operativo en comparación de renovación: {exc}",
+            code=1,
+            error_code="INSURANCE_RENEWAL_FAILED",
+            hint="Verifica peseta[ai], clave LLM o privacidad PII.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    console = Console()
+    pd = res.premium_delta
+    pct_txt = f" ({pd.delta_pct:+.2f}%)" if pd.delta_pct is not None else ""
+    summary = "\n".join(
+        [
+            f"Aseguradora: {res.insurer} ({res.line_of_business})",
+            f"Prima anual: {pd.previous_eur:.2f} € -> {pd.current_eur:.2f} € "
+            f"(Δ {pd.delta_eur:+.2f} €{pct_txt})",
+            f"Plazo baja (art. 22 LCS): {res.legal_deadlines.policyholder_cancel_deadline} "
+            f"[{res.legal_deadlines.status}]",
+            f"Recomendación: {res.action_recommendation} — {res.recommendation_reason}",
+        ]
+    )
+    console.print(Panel(summary, title="Comparativa de Renovación Interanual"))
+    if res.coverage_changes or res.exclusion_changes:
+        tbl = Table(title="Cambios detectados en coberturas y exclusiones")
+        tbl.add_column("Tipo")
+        tbl.add_column("Elemento")
+        tbl.add_column("Detalle")
+        for ch in res.coverage_changes:
+            tbl.add_row(ch.change_kind, ch.name, ch.details)
+        for ex in res.exclusion_changes:
+            tbl.add_row(f"exclusion_{ex.change_kind}", ex.category, ex.summary)
+        console.print(tbl)
+    for w in res.warnings:
+        console.print(f"[yellow]Aviso:[/yellow] {w}")
+
+
+@seguros_app.command("baja")
+def seguros_baja_command(
+    vencimiento: Annotated[
+        str,
+        typer.Option("--vencimiento", help="Fecha de vencimiento ISO YYYY-MM-DD."),
+    ],
+    aseguradora: Annotated[
+        str,
+        typer.Option("--aseguradora", help="Nombre de la aseguradora."),
+    ] = "Aseguradora Demo S.A.",
+    ramo: Annotated[
+        str,
+        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+    ] = "auto",
+    fecha_referencia: Annotated[
+        str | None,
+        typer.Option("--fecha-referencia", help="Fecha de envío/referencia ISO YYYY-MM-DD."),
+    ] = None,
+    motivo: Annotated[
+        str | None,
+        typer.Option("--motivo", help="Motivo de no renovación (sin datos personales)."),
+    ] = None,
+    canal: Annotated[
+        str,
+        typer.Option(
+            "--canal",
+            help="Canal: burofax, correo_electronico_certificado o ambos.",
+        ),
+    ] = "burofax",
+    guardar: Annotated[
+        Path | None,
+        typer.Option("--guardar", dir_okay=False, help="Ruta segura (.md/.txt) para guardar."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emitir CancellationLetterResult en JSON estricto."),
+    ] = False,
+) -> None:
+    """Genera una carta formal de no renovación conforme al art. 22 Ley 50/1980 (LCS)."""
+    from datetime import date as _date
+
+    from peseta_cli.services.insurance import run_insurance_cancellation_letter
+    from peseta_core.insurance import DeliveryChannel, InsuranceError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        exp_date = _date.fromisoformat(vencimiento.strip())
+        ref_date = (
+            _date.fromisoformat(fecha_referencia.strip()) if fecha_referencia is not None else None
+        )
+    except ValueError as exc:
+        _fail(
+            "Fecha inválida. Usa formato ISO YYYY-MM-DD en --vencimiento/--fecha-referencia.",
+            code=2,
+            error_code="INVALID_DATE",
+            hint="Ejemplo: --vencimiento 2027-06-30",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    valid_channels = {"burofax", "correo_electronico_certificado", "ambos"}
+    if canal not in valid_channels:
+        _fail(
+            f"Canal no válido: '{canal}'.",
+            code=2,
+            error_code="INVALID_CHANNEL",
+            hint="Usa: burofax, correo_electronico_certificado o ambos.",
+            json_output=json_output,
+        )
+
+    try:
+        res, saved_path = run_insurance_cancellation_letter(
+            insurer=aseguradora,
+            ramo=ramo,
+            expiry_date=exp_date,
+            reference_date=ref_date,
+            reason=motivo,
+            delivery_channel=cast("DeliveryChannel", canal),
+            save_to=guardar,
+        )
+    except (InsuranceError, ValueError) as exc:
+        _fail(
+            f"Error al generar carta de baja: {exc}",
+            code=2,
+            error_code="INVALID_CANCELLATION_REQUEST",
+            hint="Revisa --ramo, --guardar (.md/.txt sin '..') y evita datos personales reales.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            f"Bloqueo de privacidad PII en carta de baja: {exc}",
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="No incluyas DNI, correo ni número de póliza real; usa los corchetes.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    for warn in res.warnings:
+        typer.echo(f"AVISO: {warn}", err=True)
+    typer.echo(res.letter_markdown)
+    if saved_path is not None:
+        typer.echo(f"Carta guardada en: {saved_path}")
 
 
 @insurance_app.command("audit")
