@@ -18,14 +18,15 @@ from peseta_core.fuel import (
     FuelError,
     FuelRouteOptimizationResult,
     FuelRouteRequest,
-    FuelType,
     GeoPoint,
     MapUrlParseError,
     StationCandidate,
+    normalize_fuel_type,
     optimize_fuel_stops,
     parse_maps_url,
 )
 from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import profile_fuel_to_core
 
 if TYPE_CHECKING:
     import httpx
@@ -300,9 +301,9 @@ def run_fuel_optimization(
     destination: str | None = None,
     waypoints: list[str] | None = None,
     maps_url: str | None = None,
-    fuel_type: FuelType = "G95E5",
-    liters_to_refuel: Decimal = Decimal("40"),
-    consumption_l_per_100km: Decimal = Decimal("6.5"),
+    fuel_type: str | None = None,
+    liters_to_refuel: Decimal | None = None,
+    consumption_l_per_100km: Decimal | None = None,
     remaining_range_km: Decimal | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
     include_qr: bool = True,
@@ -351,6 +352,23 @@ def run_fuel_optimization(
             qr_unicode=qr_text,
         )
 
+    from peseta_cli.services.profile import load_profile_readonly
+
+    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    resolved_fuel = (
+        normalize_fuel_type(fuel_type)
+        if fuel_type is not None
+        else profile_fuel_to_core(profile_snap.profile.carburante)
+    )
+    resolved_liters = (
+        liters_to_refuel if liters_to_refuel is not None else profile_snap.profile.litros_repostaje
+    )
+    resolved_consumption = (
+        consumption_l_per_100km
+        if consumption_l_per_100km is not None
+        else profile_snap.profile.consumo_l_100km
+    )
+
     effective_url = maps_url
     if effective_url is not None:
         effective_url = expand_maps_short_url(effective_url, http_client=expand_http_client)
@@ -362,9 +380,9 @@ def run_fuel_optimization(
         destination=destination,
         waypoints=waypoints or [],
         maps_url=effective_url,
-        fuel_type=fuel_type,
-        liters_to_refuel=liters_to_refuel,
-        consumption_l_per_100km=consumption_l_per_100km,
+        fuel_type=resolved_fuel,
+        liters_to_refuel=resolved_liters,
+        consumption_l_per_100km=resolved_consumption,
         remaining_range_km=remaining_range_km,
         time_value_eur_h=time_value_eur_h,
     )

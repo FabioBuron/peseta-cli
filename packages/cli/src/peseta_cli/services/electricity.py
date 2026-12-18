@@ -29,6 +29,12 @@ from peseta_core.electricity import (
 )
 from peseta_core.fiscal import round_eur, territory_from_postal_code
 from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import (
+    normalize_bono_social,
+    normalize_profile_territory,
+    profile_bono_social_params,
+    profile_territory_to_postal_code,
+)
 
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
@@ -228,7 +234,9 @@ def run_electricity_simulation(
     datadis_maximeter_path: Path | None = None,
     power_p1_kw: Decimal | None = None,
     power_p2_kw: Decimal | None = None,
-    postal_code: str = "28013",
+    postal_code: str | None = None,
+    territorio: str | None = None,
+    bono_social: str | None = None,
     offline: bool = False,
     ai_provider: str | None = None,
     ai_model: str | None = None,
@@ -246,6 +254,16 @@ def run_electricity_simulation(
         raise ElectricityError(
             "Debes indicar --demo, --qr, --pdf o --datadis-hourly para simular electricidad."
         )
+
+    from peseta_cli.services.profile import load_profile_readonly
+
+    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    cli_bono_override = normalize_bono_social(bono_social) if bono_social is not None else None
+    cli_territory_cp = (
+        profile_territory_to_postal_code(normalize_profile_territory(territorio))
+        if territorio is not None
+        else None
+    )
 
     qr_invoice = parse_cnmc_qr(_load_qr_url(qr_input)) if qr_input is not None else None
     pdf_invoice: InvoicePdfExtracted | None = None
@@ -298,15 +316,28 @@ def run_electricity_simulation(
     else:
         input_mode = "datadis"
 
-    if qr_invoice is not None:
+    assumptions: list[str] = []
+    warnings: list[str] = list(pdf_ai_warnings)
+
+    if postal_code is not None:
+        resolved_cp = postal_code
+        territory = territory_from_postal_code(resolved_cp)
+    elif cli_territory_cp is not None:
+        resolved_cp = cli_territory_cp
+        territory = territory_from_postal_code(resolved_cp)
+    elif qr_invoice is not None:
         resolved_cp = qr_invoice.postal_code
         territory = qr_invoice.territory
     elif pdf_invoice is not None and pdf_invoice.postal_code is not None:
         resolved_cp = pdf_invoice.postal_code.value
         territory = territory_from_postal_code(resolved_cp)
     else:
-        resolved_cp = postal_code
+        resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
         territory = territory_from_postal_code(resolved_cp)
+        if profile_snap.sources["territorio"] == "perfil":
+            assumptions.append(
+                f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
+            )
 
     resolved_cups = (
         qr_invoice.cups
@@ -319,9 +350,6 @@ def run_electricity_simulation(
 
     cups_masked = mask_cups(resolved_cups) if resolved_cups else None
 
-    assumptions: list[str] = []
-    warnings: list[str] = list(pdf_ai_warnings)
-
     if qr_invoice is not None:
         p1_kw = power_p1_kw if power_p1_kw is not None else qr_invoice.contracted_power_p1_kw
         p2_kw = power_p2_kw if power_p2_kw is not None else qr_invoice.contracted_power_p2_kw
@@ -330,11 +358,20 @@ def run_electricity_simulation(
         p1_kw = power_p1_kw if power_p1_kw is not None else pdf_invoice.contracted_power_p1_kw.value
         p2_kw = power_p2_kw if power_p2_kw is not None else pdf_invoice.contracted_power_p2_kw.value
     else:
-        p1_kw = power_p1_kw if power_p1_kw is not None else Decimal("4.6")
-        p2_kw = power_p2_kw if power_p2_kw is not None else Decimal("4.6")
+        p1_kw = power_p1_kw if power_p1_kw is not None else profile_snap.profile.potencia_p1_kw
+        p2_kw = power_p2_kw if power_p2_kw is not None else profile_snap.profile.potencia_p2_kw
         if power_p1_kw is None or power_p2_kw is None:
+            origin_lbl = (
+                "peseta perfil"
+                if (
+                    profile_snap.sources["potencia_p1_kw"] == "perfil"
+                    or profile_snap.sources["potencia_p2_kw"] == "perfil"
+                )
+                else "valor de fábrica"
+            )
             assumptions.append(
-                f"Potencia contratada no indicada; se asume P1={p1_kw} kW / P2={p2_kw} kW."
+                f"Potencia contratada no indicada; se aplica P1={p1_kw} kW / P2={p2_kw} kW "
+                f"({origin_lbl})."
             )
 
     invoice_start = (
@@ -376,15 +413,29 @@ def run_electricity_simulation(
             else None
         )
     )
-    invoice_bs_active = (
-        qr_invoice.bono_social_active
-        if qr_invoice is not None
-        else (pdf_invoice.bono_social_active if pdf_invoice is not None else False)
-    )
-    invoice_bs_discount = (
-        qr_invoice.bono_social_discount_rate if qr_invoice is not None else Decimal("0.00")
-    )
-    invoice_bs_severe = qr_invoice.bono_social_severe if qr_invoice is not None else False
+    if cli_bono_override is not None:
+        invoice_bs_active, invoice_bs_discount, invoice_bs_severe = profile_bono_social_params(
+            cli_bono_override
+        )
+    elif qr_invoice is not None and qr_invoice.bono_social_active:
+        invoice_bs_active = qr_invoice.bono_social_active
+        invoice_bs_discount = qr_invoice.bono_social_discount_rate
+        invoice_bs_severe = qr_invoice.bono_social_severe
+    elif pdf_invoice is not None and pdf_invoice.bono_social_active:
+        invoice_bs_active = True
+        invoice_bs_discount = Decimal("0.25")
+        invoice_bs_severe = False
+    elif profile_snap.profile.bono_social != "ninguno":
+        invoice_bs_active, invoice_bs_discount, invoice_bs_severe = profile_bono_social_params(
+            profile_snap.profile.bono_social
+        )
+        assumptions.append(
+            f"Bono social '{profile_snap.profile.bono_social}' aplicado desde peseta perfil."
+        )
+    else:
+        invoice_bs_active = False
+        invoice_bs_discount = Decimal("0.00")
+        invoice_bs_severe = False
 
     if hourly_ds is not None:
         start_date = hourly_ds.start_date

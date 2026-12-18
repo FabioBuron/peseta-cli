@@ -1,8 +1,10 @@
 """Orquestación de simulación de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH)."""
 
+from __future__ import annotations
+
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
@@ -19,6 +21,10 @@ from peseta_core.gas import (
     normalize_gas_toll,
 )
 from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import normalize_profile_territory, profile_territory_to_postal_code
+
+if TYPE_CHECKING:
+    from peseta_cli.storage.db import LocalDatabase
 
 
 class GasSimulationBundle(BaseModel):
@@ -101,8 +107,10 @@ def run_gas_simulation(
     end_date: date | None = None,
     toll: str | None = None,
     current_eur: Decimal | None = None,
-    postal_code: str = "28013",
+    postal_code: str | None = None,
+    territorio: str | None = None,
     baseline_tariff: GasTariff | None = None,
+    db: LocalDatabase | None = None,
 ) -> GasSimulationBundle:
     """Ejecuta la simulación determinista de Gas Natural (RL.1/RL.2/RL.3, TUR y libre)."""
     if demo:
@@ -110,6 +118,21 @@ def run_gas_simulation(
 
     if kwh is None and m3 is None:
         raise GasError("Debes indicar --demo, --kwh o --m3 para simular Gas Natural.")
+
+    from peseta_cli.services.profile import load_profile_readonly
+
+    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    extra_assumptions: list[str] = []
+    if postal_code is not None:
+        resolved_cp = postal_code
+    elif territorio is not None:
+        resolved_cp = profile_territory_to_postal_code(normalize_profile_territory(territorio))
+    else:
+        resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
+        if profile_snap.sources["territorio"] == "perfil":
+            extra_assumptions.append(
+                f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
+            )
 
     resolved_start, resolved_end = _resolve_period(
         days=days,
@@ -127,12 +150,13 @@ def run_gas_simulation(
         pcs_kwh_per_m3=pcs,
         current_toll=normalized_toll,
         current_bill_eur=current_eur,
-        postal_code=postal_code,
+        postal_code=resolved_cp,
     )
     catalog = load_curated_gas_catalog()
     assumptions = [
         f"Catálogo curado TUR BOE + mercado libre '{catalog.source}' ({catalog.boe_quarter}).",
         "Orden legal: término fijo + variable + IEH (0,00234 €/kWh Península/Bal.) + contador.",
+        *extra_assumptions,
     ]
     output, sims_by_offer = compare_gas_tariffs(
         consumption=consumption,
@@ -153,5 +177,5 @@ def run_gas_simulation(
     return GasSimulationBundle(
         output=output,
         simulations_by_offer=sims_by_offer,
-        scenario_label=f"Suministro Gas Natural ({output.current_toll} · CP {postal_code})",
+        scenario_label=f"Suministro Gas Natural ({output.current_toll} · CP {resolved_cp})",
     )
