@@ -92,13 +92,14 @@ _PROVINCE_ALT = "|".join(
 _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None], ...] = (
     (
         "IBAN",
-        re.compile(r"(?<![A-Z0-9])ES\d{2}(?:[\s-]?\d{4}){5}(?![A-Z0-9])", re.IGNORECASE),
+        re.compile(r"(?<![A-Z0-9])ES(?:[\s.-]{0,4}\d){22}(?![A-Z0-9])", re.IGNORECASE),
         is_valid_spanish_iban,
     ),
     (
         "CUPS",
         re.compile(
-            r"(?<![A-Z0-9])ES[\s-]?(?:\d[\s-]?){16}[A-Z]{2}(?:[\s-]?[0-9][A-Z])?(?![A-Z0-9])",
+            r"(?<![A-Z0-9])ES(?:[\s.-]{0,3}\d){16}[\s.-]{0,3}"
+            r"[A-Z]{2}(?:[\s.-]{0,3}[0-9][A-Z])?(?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_cups,
@@ -107,14 +108,15 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         "EMAIL",
         re.compile(
             r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*"
-            r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_-])"
+            r"\s*@\s*[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_-])"
         ),
         None,
     ),
     (
         "DNI_NIE",
         re.compile(
-            r"(?<![A-Z0-9])[0-9XYZ][\s-]?\d{7}[\s-]?[A-Z](?![A-Z0-9])",
+            r"(?:(?<![A-Z0-9])|(?<=DNI)|(?<=NIF)|(?<=NIE))"
+            r"[0-9XYZ](?:[\s.-]?\d){7}[\s.-]?[A-Z](?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_dni_nie,
@@ -122,7 +124,8 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
     (
         "CIF",
         re.compile(
-            r"(?<![A-Z0-9])[ABCDEFGHJNPQRSUVW][\s-]?\d{7}[\s-]?[0-9A-J](?![A-Z0-9])",
+            r"(?:(?<![A-Z0-9])|(?<=CIF))"
+            r"[ABCDEFGHJNPQRSUVW](?:[\s.-]?\d){7}[\s.-]?[0-9A-J](?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_cif,
@@ -130,8 +133,8 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
     (
         "MATRICULA",
         re.compile(
-            rf"(?<![A-Z0-9])(?:\d{{4}}[\s-]?[BCDFGHJKLMNPRSTVWXYZ]{{3}}"
-            rf"|(?:{_PROVINCE_ALT})[\s-]\d{{4}}[\s-][A-Z]{{1,2}})(?![A-Z0-9])",
+            rf"(?<![A-Z0-9])(?:\d{{4}}[\s.-]?[BCDFGHJKLMNPRSTVWXYZ]{{3}}"
+            rf"|(?:{_PROVINCE_ALT})[\s.-]\d{{4}}[\s.-][A-Z]{{1,2}})(?![A-Z0-9])",
             re.IGNORECASE,
         ),
         is_valid_spanish_plate,
@@ -139,14 +142,24 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
     (
         "TELEFONO",
         re.compile(
-            r"(?<![\d.,])(?:(?:\+34|0034)[\s.-]?)?"
+            r"(?<![\d.,])(?:\(\s*(?:\+34|0034)\s*\)\s*|(?:\+34|0034)[\s.-]?)?"
             r"(?:[6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3}|[6789]\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2})"
-            r"(?![\d.,])"
+            r"(?!\d|[.,]\d)"
         ),
         None,
     ),
 )
 _NON_DIGIT_RE = re.compile(r"\D")
+_INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
+_INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _strip_invisible(text: str) -> str:
+    """Elimina caracteres invisibles de ancho cero o guiones suaves si están presentes."""
+    if any(ch in text for ch in _INVISIBLE_CHARS):
+        return text.translate(_INVISIBLE_TRANS)
+    return text
 
 
 class PiiLeakError(ValueError):
@@ -183,7 +196,7 @@ def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
 def _canonical_key(entity_type: PiiEntityType, raw_value: str) -> str:
     """Normaliza una entidad para asignar placeholders consistentes al repetirse."""
     if entity_type == "EMAIL":
-        return raw_value.strip().lower()
+        return _SPACE_RE.sub("", raw_value).lower()
     if entity_type == "TELEFONO":
         digits = _NON_DIGIT_RE.sub("", raw_value)
         if digits.startswith("0034") and len(digits) == 13:
@@ -198,12 +211,13 @@ def redact_pii(text: str) -> RedactionResult:
     """Detecta y sustituye PII española por placeholders deterministas."""
     if not text:
         return RedactionResult(redacted_text=text)
+    cleaned = _strip_invisible(text)
 
     occupied: list[tuple[int, int]] = []
     raw_matches: list[tuple[int, int, PiiEntityType, str]] = []
 
     for entity_type, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(cleaned):
             start, end = match.span()
             if _overlaps(start, end, occupied):
                 continue
@@ -233,7 +247,7 @@ def redact_pii(text: str) -> RedactionResult:
             key_to_placeholder[cache_key] = placeholder
             mapping[placeholder] = raw_value
 
-        chunks.append(text[cursor:start])
+        chunks.append(cleaned[cursor:start])
         chunks.append(placeholder)
         findings.append(
             PiiFinding(
@@ -245,7 +259,7 @@ def redact_pii(text: str) -> RedactionResult:
         )
         cursor = end
 
-    chunks.append(text[cursor:])
+    chunks.append(cleaned[cursor:])
     return RedactionResult(
         redacted_text="".join(chunks),
         findings=findings,
@@ -257,8 +271,9 @@ def contains_pii(text: str) -> bool:
     """Devuelve True si el texto contiene alguna entidad PII válida sin construir copias."""
     if not text:
         return False
+    cleaned = _strip_invisible(text)
     for _, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(cleaned):
             if validator is None or validator(match.group(0)):
                 return True
     return False
@@ -268,11 +283,12 @@ def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
     """Bloquea el texto si contiene PII sin redactar sin filtrar valores en el error."""
     if not text:
         return text
+    cleaned = _strip_invisible(text)
 
     occupied: list[tuple[int, int]] = []
     found_types: set[PiiEntityType] = set()
     for entity_type, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(cleaned):
             start, end = match.span()
             if occupied and _overlaps(start, end, occupied):
                 continue

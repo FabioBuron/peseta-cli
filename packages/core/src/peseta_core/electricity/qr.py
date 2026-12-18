@@ -11,7 +11,8 @@ from peseta_core.electricity.errors import QrParseError, UnsupportedTariffError
 from peseta_core.fiscal.rules import Territory, territory_from_postal_code
 from peseta_core.privacy.validators import is_valid_cups, normalize_identifier
 
-_CNMC_HOST_HINTS = ("cnmc.gob.es",)
+_CNMC_DOMAIN = "cnmc.gob.es"
+_MAX_QR_URL_LEN = 4096
 _DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%d/%m/%Y")
 
 
@@ -144,10 +145,21 @@ def parse_cnmc_qr(url: str) -> CnmcQrInvoice:
     cleaned = url.strip()
     if not cleaned:
         raise QrParseError("La URL del código QR CNMC está vacía.")
+    if len(cleaned) > _MAX_QR_URL_LEN:
+        raise QrParseError(
+            f"La URL del QR CNMC supera el tamaño máximo seguro ({_MAX_QR_URL_LEN} caracteres)."
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise QrParseError("La URL del QR CNMC contiene caracteres de control no permitidos.")
 
-    parsed = urlparse(cleaned)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or not any(hint in host for hint in _CNMC_HOST_HINTS):
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError as exc:
+        raise QrParseError(f"La URL del QR CNMC no es válida: {exc}.") from exc
+
+    host = (parsed.hostname or "").lower().rstrip(".")
+    valid_host = host == _CNMC_DOMAIN or host.endswith(f".{_CNMC_DOMAIN}")
+    if parsed.scheme not in {"http", "https"} or not valid_host:
         raise QrParseError(
             f"La URL no corresponde a un dominio oficial del comparador CNMC (host={host!r})."
         )

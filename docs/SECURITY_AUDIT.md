@@ -1,0 +1,29 @@
+# Auditoría de Seguridad y Privacidad (`peseta v0.2.0`)
+
+Este documento resume el modelo de amenazas, los controles fail-closed y los resultados reproducibles de la auditoría Red-Team ejecutada sobre los tres paquetes del monorepo (`peseta-core`, `peseta`, `peseta-server`).
+
+## 1. Modelo de amenazas y frontera de confianza
+
+| Superficie | Activo protegido | Vector de amenaza | Mitigación verificada |
+|---|---|---|---|
+| **Salida a LLMs (`peseta[ai]`)** | DNI/NIE, CIF, IBAN ES, CUPS, matrículas, teléfonos, emails, nombres (NER) | Ofuscación con caracteres invisibles (`\u200b`, `\u00ad`, `\ufeff`), puntos OCR en DNI/NIF, prefijos pegados (`NIF:12.345.678Z`), IBAN multilínea, fuga tras capa 2 NER | Capa 1 determinista (`peseta_core.privacy`) + Capa 2 Presidio/spaCy + puerta fail-closed `assert_no_pii` antes de invocar al proveedor LLM |
+| **Parser QR CNMC** | Integridad del comparador eléctrico | *Domain spoofing* (`cnmc.gob.es.attacker.example`), URLs > 4 KiB, caracteres de control, tarifas fuera de 2.0TD | Comprobación estricta de sufijo (`host == "cnmc.gob.es"` o `.cnmc.gob.es`), cota de 4096 caracteres y rechazo de ASCII de control (`QrParseError`) |
+| **Extractor PDF (`pypdfium2`)** | CLI y memoria del proceso local | PDFs de 0 bytes, truncados/corruptos, path traversal, PDFs gigantes o con cientos de páginas | Validación previa de fichero existente, límite 50 MiB / 200 páginas y encapsulación de errores nativos en `AiPipelineError` sin *tracebacks* crudos |
+| **SQLite local y PostgreSQL/PostGIS** | Datos privados de consumo (`cups_hash`) y LKG público | Inyección SQL en parámetros de consulta o campos de comercializadora/ubicación | Consultas 100% parametrizadas (`?` en `sqlite3`, `$1..$n` en `asyncpg`), `PRAGMA foreign_keys=ON`, `WAL` + `busy_timeout=5000`, `cups` nunca en claro |
+| **FastAPI (`peseta-server`) y MCP (`stdio`)** | Credenciales (`POSTGRES_PASSWORD`, DSN), puertos del VPS, salidas para agentes | Enlace accidental `0.0.0.0` sin proxy, exposición de secretos/PII en logs o JSON de error, fuga MCP | Enlace por defecto `127.0.0.1` (`PESETA_BIND_HOST`), puerto `127.0.0.1:8010->8000` en Compose, `sanitize_log_text`, `X-Request-ID`, `McpToolResponse.to_safe_json()` |
+
+## 2. Hallazgos reales detectados y corregidos
+
+1. **QR CNMC *host spoofing* (`B` lógico encontrado en Red-Team):** `qr.py` validaba `"cnmc.gob.es" in host`, lo que habría aceptado dominios como `cnmc.gob.es.evil.example`. Sustituido por comprobación exacta de dominio/subdominio + cota de 4096 bytes y rechazo de caracteres de control.
+2. **Bandit `B104` en `peseta_server/main.py`:** `uvicorn.run(..., host="0.0.0.0")` en el entrypoint CLI pasó a usar `PESETA_BIND_HOST` con valor seguro por defecto `127.0.0.1`, manteniendo `PESETA_BIND_HOST="0.0.0.0"` únicamente dentro de la red interna Docker en [infra/docker-compose.yml](../infra/docker-compose.yml).
+3. **Evasiones OCR de PII en `privacy/redactor.py` y `validators.py`:** ampliado para detectar identificadores fragmentados con `\u200b`/`\u00ad`/`\ufeff`, DNI/NIF con puntos (`12.345.678-Z`) o prefijo pegado (`NIF12345678Z`), IBAN multilínea, teléfonos seguidos de punto/coma final de frase y correos con espacios alrededor de `@`.
+4. **PDFs corruptos/vacíos/gigantes en `peseta_cli/ai/pdf.py`:** encapsuladas excepciones de `pypdfium2` y añadidos límites de 50 MiB y 200 páginas bajo `AiPipelineError`.
+
+## 3. Resultados de análisis estático y dependencias
+
+| Herramienta | Alcance | Resultado tras mitigación |
+|---|---|---|
+| `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll` | 12.634 líneas Python | **0 High, 0 Medium** (29 Low `B101` por estrechamiento de tipos `assert x is not None` exigido por `mypy --strict`; 0 `#nosec`) |
+| `uv run pip-audit --desc` | Dependencias resueltas en `uv.lock` | **0 vulnerabilidades conocidas (CVEs)** |
+| `tests/unit/test_security_and_adversarial_pii.py` | 19 casos adversariales + SQLi + QR + PDF + MCP | Todos verificados en CI local junto con idempotencia de `redact_pii` |
+| `uv export --package peseta --no-dev --no-hashes --no-header` | Árbol de instalación del cliente base | **0 dependencias prohibidas** (`fastapi`, `asyncpg`, `psycopg`, `torch`, `spacy`, `presidio`, `pypdfium2`, `fpdf2`, `langfuse`, `bandit`, `pip-audit`, `hypothesis`, `pytest-cov`) |
