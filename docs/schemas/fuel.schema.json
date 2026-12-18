@@ -1,0 +1,283 @@
+{
+  "$defs": {
+    "GeoPoint": {
+      "description": "Coordenada geográfica WGS84 opcionalmente etiquetada.",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "lat": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Lon",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "title": "GeoPoint",
+      "type": "object"
+    },
+    "RankedFuelStop": {
+      "description": "Parada recomendada ordenada por coste neto real (repostaje + desvío).",
+      "properties": {
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "apple_maps_url": {
+          "title": "Apple Maps Url",
+          "type": "string"
+        },
+        "detour_fuel_cost_eur": {
+          "title": "Detour Fuel Cost Eur",
+          "type": "string"
+        },
+        "detour_fuel_l": {
+          "title": "Detour Fuel L",
+          "type": "string"
+        },
+        "distance_from_origin_km": {
+          "title": "Distance From Origin Km",
+          "type": "string"
+        },
+        "estimated_savings_eur": {
+          "title": "Estimated Savings Eur",
+          "type": "string"
+        },
+        "extra_km": {
+          "title": "Extra Km",
+          "type": "string"
+        },
+        "extra_min": {
+          "title": "Extra Min",
+          "type": "string"
+        },
+        "google_maps_url": {
+          "title": "Google Maps Url",
+          "type": "string"
+        },
+        "lat": {
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "title": "Lon",
+          "type": "number"
+        },
+        "municipality": {
+          "title": "Municipality",
+          "type": "string"
+        },
+        "net_cost_eur": {
+          "title": "Net Cost Eur",
+          "type": "string"
+        },
+        "price_eur_l": {
+          "title": "Price Eur L",
+          "type": "string"
+        },
+        "province": {
+          "title": "Province",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "refuel_cost_eur": {
+          "title": "Refuel Cost Eur",
+          "type": "string"
+        },
+        "rotulo": {
+          "title": "Rotulo",
+          "type": "string"
+        },
+        "route_progress": {
+          "title": "Route Progress",
+          "type": "string"
+        },
+        "schedule": {
+          "title": "Schedule",
+          "type": "string"
+        },
+        "station_id": {
+          "title": "Station Id",
+          "type": "string"
+        },
+        "time_penalty_eur": {
+          "title": "Time Penalty Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "station_id",
+        "rotulo",
+        "municipality",
+        "province",
+        "address",
+        "schedule",
+        "lat",
+        "lon",
+        "price_eur_l",
+        "route_progress",
+        "distance_from_origin_km",
+        "extra_km",
+        "extra_min",
+        "refuel_cost_eur",
+        "detour_fuel_l",
+        "detour_fuel_cost_eur",
+        "time_penalty_eur",
+        "net_cost_eur",
+        "estimated_savings_eur",
+        "google_maps_url",
+        "apple_maps_url"
+      ],
+      "title": "RankedFuelStop",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Resultado completo de optimización de carburante en ruta con metadatos.",
+  "properties": {
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "base_distance_km": {
+      "title": "Base Distance Km",
+      "type": "string"
+    },
+    "base_duration_min": {
+      "title": "Base Duration Min",
+      "type": "string"
+    },
+    "best_stop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RankedFuelStop"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "candidate_count": {
+      "title": "Candidate Count",
+      "type": "integer"
+    },
+    "consumption_l_per_100km": {
+      "title": "Consumption L Per 100Km",
+      "type": "string"
+    },
+    "corridor_avg_price_eur_l": {
+      "title": "Corridor Avg Price Eur L",
+      "type": "string"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "destination": {
+      "$ref": "#/$defs/GeoPoint"
+    },
+    "fuel_type": {
+      "enum": [
+        "G95E5",
+        "G98E5",
+        "GOA",
+        "GOA_PLUS",
+        "GLP"
+      ],
+      "title": "Fuel Type",
+      "type": "string"
+    },
+    "liters_to_refuel": {
+      "title": "Liters To Refuel",
+      "type": "string"
+    },
+    "origin": {
+      "$ref": "#/$defs/GeoPoint"
+    },
+    "remaining_range_km": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Remaining Range Km"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "stops": {
+      "items": {
+        "$ref": "#/$defs/RankedFuelStop"
+      },
+      "title": "Stops",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "origin",
+    "destination",
+    "fuel_type",
+    "base_distance_km",
+    "base_duration_min",
+    "liters_to_refuel",
+    "consumption_l_per_100km",
+    "corridor_avg_price_eur_l",
+    "candidate_count",
+    "source"
+  ],
+  "title": "FuelRouteOptimizationResult",
+  "type": "object"
+}

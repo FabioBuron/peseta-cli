@@ -1,0 +1,475 @@
+{
+  "$defs": {
+    "GasBillSimulationResult": {
+      "description": "Resultado completo de la simulación determinista de una factura de gas.",
+      "properties": {
+        "annualized_eur": {
+          "title": "Annualized Eur",
+          "type": "string"
+        },
+        "billing_days": {
+          "title": "Billing Days",
+          "type": "integer"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        },
+        "fixed_eur": {
+          "title": "Fixed Eur",
+          "type": "string"
+        },
+        "ieh_eur": {
+          "title": "Ieh Eur",
+          "type": "string"
+        },
+        "marketer": {
+          "title": "Marketer",
+          "type": "string"
+        },
+        "meter_rental_eur": {
+          "title": "Meter Rental Eur",
+          "type": "string"
+        },
+        "permanence_months": {
+          "default": 0,
+          "title": "Permanence Months",
+          "type": "integer"
+        },
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "subperiods": {
+          "items": {
+            "$ref": "#/$defs/GasSubperiodBreakdown"
+          },
+          "title": "Subperiods",
+          "type": "array"
+        },
+        "tariff_id": {
+          "title": "Tariff Id",
+          "type": "string"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        },
+        "tariff_type": {
+          "enum": [
+            "TUR",
+            "FREE_MARKET"
+          ],
+          "title": "Tariff Type",
+          "type": "string"
+        },
+        "territory": {
+          "enum": [
+            "PENINSULA_BALEARES",
+            "CANARIAS",
+            "CEUTA",
+            "MELILLA"
+          ],
+          "title": "Territory",
+          "type": "string"
+        },
+        "toll": {
+          "enum": [
+            "RL1",
+            "RL2",
+            "RL3"
+          ],
+          "title": "Toll",
+          "type": "string"
+        },
+        "total_eur": {
+          "title": "Total Eur",
+          "type": "string"
+        },
+        "total_kwh": {
+          "title": "Total Kwh",
+          "type": "string"
+        },
+        "variable_eur": {
+          "title": "Variable Eur",
+          "type": "string"
+        },
+        "vat_eur": {
+          "title": "Vat Eur",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tariff_id",
+        "marketer",
+        "tariff_name",
+        "tariff_type",
+        "toll",
+        "start_date",
+        "end_date",
+        "billing_days",
+        "territory",
+        "total_kwh",
+        "fixed_eur",
+        "variable_eur",
+        "ieh_eur",
+        "meter_rental_eur",
+        "vat_eur",
+        "total_eur",
+        "annualized_eur",
+        "subperiods"
+      ],
+      "title": "GasBillSimulationResult",
+      "type": "object"
+    },
+    "GasSubperiodBreakdown": {
+      "description": "Desglose fiscal exacto de un subperiodo continuo de gas natural.",
+      "properties": {
+        "days": {
+          "title": "Days",
+          "type": "integer"
+        },
+        "days_in_year": {
+          "title": "Days In Year",
+          "type": "integer"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        },
+        "fixed_eur": {
+          "title": "Fixed Eur",
+          "type": "string"
+        },
+        "ieh_eur": {
+          "title": "Ieh Eur",
+          "type": "string"
+        },
+        "kwh": {
+          "title": "Kwh",
+          "type": "string"
+        },
+        "meter_rental_eur": {
+          "title": "Meter Rental Eur",
+          "type": "string"
+        },
+        "meter_rental_tax_rate": {
+          "title": "Meter Rental Tax Rate",
+          "type": "string"
+        },
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "subtotal_eur": {
+          "title": "Subtotal Eur",
+          "type": "string"
+        },
+        "variable_eur": {
+          "title": "Variable Eur",
+          "type": "string"
+        },
+        "vat_eur": {
+          "title": "Vat Eur",
+          "type": "string"
+        },
+        "vat_rate": {
+          "title": "Vat Rate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date",
+        "days",
+        "days_in_year",
+        "kwh",
+        "fixed_eur",
+        "variable_eur",
+        "ieh_eur",
+        "meter_rental_eur",
+        "vat_rate",
+        "meter_rental_tax_rate",
+        "vat_eur",
+        "subtotal_eur"
+      ],
+      "title": "GasSubperiodBreakdown",
+      "type": "object"
+    },
+    "GasTariffComparisonItem": {
+      "description": "Fila comparativa ordenada de una tarifa de gas frente al escenario base.",
+      "properties": {
+        "annualized_eur": {
+          "title": "Annualized Eur",
+          "type": "string"
+        },
+        "marketer": {
+          "title": "Marketer",
+          "type": "string"
+        },
+        "offer_id": {
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "permanence_months": {
+          "default": 0,
+          "title": "Permanence Months",
+          "type": "integer"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "savings_annual_eur": {
+          "title": "Savings Annual Eur",
+          "type": "string"
+        },
+        "savings_period_eur": {
+          "title": "Savings Period Eur",
+          "type": "string"
+        },
+        "simulated_total_eur": {
+          "title": "Simulated Total Eur",
+          "type": "string"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        },
+        "tariff_type": {
+          "enum": [
+            "TUR",
+            "FREE_MARKET"
+          ],
+          "title": "Tariff Type",
+          "type": "string"
+        },
+        "toll": {
+          "enum": [
+            "RL1",
+            "RL2",
+            "RL3"
+          ],
+          "title": "Toll",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "offer_id",
+        "marketer",
+        "tariff_name",
+        "tariff_type",
+        "toll",
+        "simulated_total_eur",
+        "annualized_eur",
+        "savings_period_eur",
+        "savings_annual_eur"
+      ],
+      "title": "GasTariffComparisonItem",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contrato completo validado para la salida CLI --json y MCP de Gas Natural.",
+  "properties": {
+    "annualized_kwh": {
+      "title": "Annualized Kwh",
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "baseline_annualized_eur": {
+      "title": "Baseline Annualized Eur",
+      "type": "string"
+    },
+    "baseline_total_eur": {
+      "title": "Baseline Total Eur",
+      "type": "string"
+    },
+    "best_offer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GasTariffComparisonItem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "best_simulation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GasBillSimulationResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "billing_days": {
+      "title": "Billing Days",
+      "type": "integer"
+    },
+    "comparisons": {
+      "items": {
+        "$ref": "#/$defs/GasTariffComparisonItem"
+      },
+      "title": "Comparisons",
+      "type": "array"
+    },
+    "current_toll": {
+      "enum": [
+        "RL1",
+        "RL2",
+        "RL3"
+      ],
+      "title": "Current Toll",
+      "type": "string"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "end_date": {
+      "format": "date",
+      "title": "End Date",
+      "type": "string"
+    },
+    "inferred_toll": {
+      "enum": [
+        "RL1",
+        "RL2",
+        "RL3"
+      ],
+      "title": "Inferred Toll",
+      "type": "string"
+    },
+    "input_mode": {
+      "enum": [
+        "demo",
+        "kwh",
+        "m3"
+      ],
+      "title": "Input Mode",
+      "type": "string"
+    },
+    "is_annual_projection": {
+      "title": "Is Annual Projection",
+      "type": "boolean"
+    },
+    "projection_note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Projection Note"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "start_date": {
+      "format": "date",
+      "title": "Start Date",
+      "type": "string"
+    },
+    "territory": {
+      "enum": [
+        "PENINSULA_BALEARES",
+        "CANARIAS",
+        "CEUTA",
+        "MELILLA"
+      ],
+      "title": "Territory",
+      "type": "string"
+    },
+    "toll_mismatch": {
+      "default": false,
+      "title": "Toll Mismatch",
+      "type": "boolean"
+    },
+    "total_kwh": {
+      "title": "Total Kwh",
+      "type": "string"
+    },
+    "tur_offer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GasTariffComparisonItem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "input_mode",
+    "source",
+    "territory",
+    "start_date",
+    "end_date",
+    "billing_days",
+    "total_kwh",
+    "annualized_kwh",
+    "current_toll",
+    "inferred_toll",
+    "is_annual_projection",
+    "baseline_total_eur",
+    "baseline_annualized_eur",
+    "comparisons"
+  ],
+  "title": "GasSimulationOutput",
+  "type": "object"
+}

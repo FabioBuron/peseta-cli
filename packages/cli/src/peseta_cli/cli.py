@@ -210,7 +210,7 @@ def simulate_electricity_command(
             "--pdf",
             exists=True,
             dir_okay=False,
-            help="Factura eléctrica PDF sin QR (requiere peseta[ai]).",
+            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
         ),
     ] = None,
     datadis_hourly: Annotated[

@@ -1,0 +1,59 @@
+"""Exporta JSON Schemas oficiales de los contratos públicos CLI/MCP a docs/schemas/."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+from peseta_core.electricity.simulator import ElectricitySimulationOutput, SimulationReport
+from peseta_core.fuel.models import FuelRouteOptimizationResult
+from peseta_core.gas.models import GasSimulationOutput
+from peseta_core.insurance.models import InsuranceAuditResult
+from peseta_core.models.mcp import McpToolResponse
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+SCHEMAS_DIR = ROOT_DIR / "docs" / "schemas"
+
+SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
+    ("electricity.schema.json", ElectricitySimulationOutput),
+    ("gas.schema.json", GasSimulationOutput),
+    ("fuel.schema.json", FuelRouteOptimizationResult),
+    ("insurance.schema.json", InsuranceAuditResult),
+    ("report.schema.json", SimulationReport),
+    ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
+)
+
+
+def build_schema_document(model: type[BaseModel]) -> dict[str, Any]:
+    """Construye un JSON Schema Draft 2020-12 determinista desde un modelo Pydantic."""
+    schema = model.model_json_schema(mode="serialization")
+    schema.setdefault("$schema", "https://json-schema.org/draft/2020-12/schema")
+    return schema
+
+
+def export_all_schemas(output_dir: Path = SCHEMAS_DIR) -> list[Path]:
+    """Escribe todos los esquemas JSON ordenados y con formato reproducible."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for filename, model in SCHEMA_SPECS:
+        target = output_dir / filename
+        payload = json.dumps(
+            build_schema_document(model), indent=2, ensure_ascii=False, sort_keys=True
+        )
+        target.write_text(f"{payload}\n", encoding="utf-8")
+        written.append(target)
+    return written
+
+
+def main() -> None:
+    """Punto de entrada CLI del exportador de JSON Schemas."""
+    paths = export_all_schemas()
+    for path in paths:
+        print(path.relative_to(ROOT_DIR))
+
+
+if __name__ == "__main__":
+    main()
