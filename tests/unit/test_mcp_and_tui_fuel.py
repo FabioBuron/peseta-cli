@@ -218,6 +218,8 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
             "optimize_fuel_route",
             "audit_insurance_policies",
             "simulate_gas_tur",
+            "optimize_telco_bundle",
+            "compare_insurance_renewals",
         }
 
         expected_envelope_keys = {
@@ -234,6 +236,8 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
             (4, "simulate_gas_tur"),
             (5, "optimize_fuel_route"),
             (6, "audit_insurance_policies"),
+            (7, "optimize_telco_bundle"),
+            (8, "compare_insurance_renewals"),
         )
         for req_id, tool_name in calls:
             send(

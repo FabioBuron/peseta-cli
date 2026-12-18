@@ -249,7 +249,8 @@ def test_seguros_informe_and_hidden_legacy_aliases_json_clean(tmp_path: Path) ->
     assert res_inf_json.exit_code == 0, res_inf_json.output
     assert_no_pii(res_inf_json.stdout, context="informe --demo --json")
     parsed_rep = ReportJsonOutput.model_validate_json(res_inf_json.stdout)
-    assert parsed_rep.total_annual_savings_eur == Decimal("1659.50")
+    assert parsed_rep.telco_savings_eur > Decimal("0.00")
+    assert parsed_rep.total_annual_savings_eur == Decimal("1659.50") + parsed_rep.telco_savings_eur
 
     # Todos los alias legacy ocultos siguen operativos y emiten JSON estricto
     for legacy_args, validator in (

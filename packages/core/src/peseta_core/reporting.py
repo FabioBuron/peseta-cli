@@ -12,7 +12,9 @@ from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult
 from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance.models import InsuranceAuditResult
+from peseta_core.insurance.renewal import InsuranceRenewalComparisonResult
 from peseta_core.privacy import assert_no_pii
+from peseta_core.telco import TelcoOptimizationOutput
 
 
 def _fmt_dt(value: datetime | None) -> str:
@@ -276,25 +278,84 @@ def _render_insurance_section(res: InsuranceAuditResult) -> list[str]:
     return lines
 
 
+def _telco_savings(telco: TelcoOptimizationOutput | None) -> Decimal:
+    if telco is None:
+        return Decimal("0.00")
+    return max(Decimal("0.00"), telco.annual_savings_eur)
+
+
+def _render_telco_section(telco: TelcoOptimizationOutput) -> list[str]:
+    best = telco.best_overall
+    lines: list[str] = [
+        "## Telecomunicaciones (fibra + móvil + fijo)",
+        "",
+        f"- **Mejor combinación:** {best.strategy_label} ({', '.join(best.operators)})",
+        f"- **Coste definitivo:** `{best.definitive_monthly_eur:.2f} EUR/mes` "
+        f"(`{best.definitive_annual_eur:.2f} EUR/año`)",
+        f"- **1er año (con promos):** `{best.first_year_total_eur:.2f} EUR/año` · "
+        f"Permanencia máx.: `{best.max_permanence_months}` meses",
+        f"- **Catálogo:** `{telco.catalog_source}`",
+    ]
+    if telco.best_single_operator is not None and telco.best_split is not None:
+        delta = telco.split_vs_single_annual_delta_eur or Decimal("0.00")
+        lines.append(
+            f"- **Operador único vs multioperador:** "
+            f"`{telco.best_single_operator.effective_rank_annual_eur:.2f}` vs "
+            f"`{telco.best_split.effective_rank_annual_eur:.2f}` EUR/año (Δ `{delta:+.2f} EUR/año`)"
+        )
+    lines.append("")
+    return lines
+
+
+def _render_insurance_renewal_section(
+    renewal: InsuranceRenewalComparisonResult,
+) -> list[str]:
+    pd = renewal.premium_delta
+    pct = f" ({pd.delta_pct:+.2f}%)" if pd.delta_pct is not None else ""
+    lines = [
+        "## Renovación de seguro (interanual)",
+        "",
+        f"- **Aseguradora:** {renewal.insurer} ({renewal.line_of_business})",
+        f"- **Prima anual:** `{pd.previous_eur:.2f}` -> `{pd.current_eur:.2f}` EUR "
+        f"(Δ `{pd.delta_eur:+.2f}` EUR{pct})",
+        f"- **Límite baja (art. 22 LCS):** "
+        f"`{renewal.legal_deadlines.policyholder_cancel_deadline}` "
+        f"(`{renewal.legal_deadlines.status}`)",
+        f"- **Recomendación:** `{renewal.action_recommendation}` — {renewal.recommendation_reason}",
+        "",
+    ]
+    return lines
+
+
 def render_markdown_report(
     *,
     electricity: ElectricitySimulationOutput | None = None,
     gas: GasSimulationOutput | None = None,
     fuel: FuelRouteOptimizationResult | None = None,
     insurance: InsuranceAuditResult | None = None,
+    telco: TelcoOptimizationOutput | None = None,
+    insurance_renewal: InsuranceRenewalComparisonResult | None = None,
     title: str = "Informe Ejecutivo — peseta",
     generated_at: datetime | None = None,
 ) -> str:
     """Genera un informe ejecutivo en Markdown consolidado, verificado contra PII."""
-    if electricity is None and gas is None and fuel is None and insurance is None:
+    if (
+        electricity is None
+        and gas is None
+        and fuel is None
+        and insurance is None
+        and telco is None
+        and insurance_renewal is None
+    ):
         raise ValueError("Debes aportar al menos una vertical para generar el informe Markdown.")
 
     ts = (generated_at or datetime.now(UTC)).astimezone(UTC)
     elec_sav = _electricity_savings(electricity)
     gas_sav = _gas_savings(gas)
     ins_sav = _insurance_savings(insurance)
+    telco_sav = _telco_savings(telco)
     fuel_sav = _fuel_savings(fuel)
-    total_annual = elec_sav + gas_sav + ins_sav
+    total_annual = elec_sav + gas_sav + ins_sav + telco_sav
 
     lines: list[str] = [
         f"# {title}",
@@ -339,6 +400,14 @@ def render_markdown_report(
             f"| Seguros | **{ins_sav:.2f}** | EUR/año | {ins_detail} | "
             f"{'Degradado' if insurance.degraded_mode else 'OK'} |"
         )
+    if telco is not None:
+        best_t = telco.best_overall
+        telco_detail = f"{best_t.strategy_label} ({', '.join(best_t.operators)})"
+        annual_parts.append(f"{telco_sav:.2f}")
+        lines.append(
+            f"| Telecomunicaciones | **{telco_sav:.2f}** | EUR/año | {telco_detail} | "
+            f"{'Degradado' if telco.degraded_mode else 'OK'} |"
+        )
     if fuel is not None:
         lines.append(
             f"| Carburantes en ruta | **{fuel_sav:.2f}** | EUR/ruta | "
@@ -360,6 +429,10 @@ def render_markdown_report(
         lines.extend(_render_fuel_section(fuel))
     if insurance is not None:
         lines.extend(_render_insurance_section(insurance))
+    if insurance_renewal is not None:
+        lines.extend(_render_insurance_renewal_section(insurance_renewal))
+    if telco is not None:
+        lines.extend(_render_telco_section(telco))
 
     lines.extend(
         [
@@ -394,6 +467,12 @@ def render_markdown_report(
             f"{insurance.degraded_mode} |"
         )
         assumptions.extend(insurance.assumptions)
+    if telco is not None:
+        lines.append(
+            f"| Telecomunicaciones | `{telco.source}` | "
+            f"{_fmt_dt(telco.catalog_updated_at)} | {telco.degraded_mode} |"
+        )
+        assumptions.extend(telco.assumptions)
 
     if assumptions:
         lines.extend(["", "**Supuestos aplicados:**"])
@@ -416,5 +495,6 @@ class ReportJsonOutput(BaseModel):
     electricity_savings_eur: Decimal
     gas_savings_eur: Decimal
     insurance_savings_eur: Decimal
+    telco_savings_eur: Decimal = Decimal("0.00")
     fuel_route_savings_eur: Decimal
     markdown: str
