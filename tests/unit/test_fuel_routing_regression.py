@@ -287,3 +287,49 @@ def test_geocoder_cache_and_miteco_parser() -> None:
         assert ingest_res.skipped_count == 1
 
     asyncio.run(_run())
+
+
+def test_photon_sends_user_agent_omits_lang_es_and_prefers_spain() -> None:
+    """Regresión live: Photon rechaza UA por defecto/lang=es y filtra homónimos fuera de ES."""
+
+    async def _run() -> None:
+        repo = InMemoryServerRepository()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert "peseta-server" in request.headers.get("user-agent", "")
+            assert request.url.params.get("lang") is None
+            return httpx.Response(
+                200,
+                json={
+                    "features": [
+                        {
+                            "geometry": {"coordinates": [-90.3111, 14.6836]},
+                            "properties": {
+                                "name": "Palencia",
+                                "country": "Guatemala",
+                                "countrycode": "GT",
+                            },
+                        },
+                        {
+                            "geometry": {"coordinates": [-4.5443, 41.9952]},
+                            "properties": {
+                                "name": "Palencia",
+                                "state": "Castilla y León",
+                                "country": "España",
+                                "countrycode": "ES",
+                            },
+                        },
+                    ]
+                },
+            )
+
+        geocoder = GeocoderService(
+            repo,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        res = await geocoder.geocode("Palencia")
+        assert abs(res.point.lat - 41.9952) < 1e-4
+        assert abs(res.point.lon - (-4.5443)) < 1e-4
+        assert "España" in res.display_name
+
+    asyncio.run(_run())
