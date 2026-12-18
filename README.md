@@ -134,9 +134,9 @@ python -m spacy download es_core_news_md
 ```
 
 - **Capa 1 (`peseta-core`, siempre activa):** redacción determinista con validación por *checksum* (DNI/NIE mod-23, CIF, IBAN mod-97, CUPS mod-529, matrículas, teléfonos y emails).
-- **Capa 2 (`peseta[ai]`):** NER local en español (`Presidio` + `spaCy`) para nombres propios y direcciones postales antes de llamar a BYOK (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) o ejecución 100% local con `OLLAMA_HOST`. Si falta NER local al usar una API externa, el pipeline aborta en modo *fail-closed*.
+- **Capa 2 (`peseta[ai]`):** NER local en español (`Presidio` + `spaCy`) para nombres propios y direcciones postales antes de llamar a BYOK (`OPENAI_API_KEY` con `OPENAI_BASE_URL`/`PESETA_AI_BASE_URL` opcional para pasarelas OpenAI-compatibles como NVIDIA NIM, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) o ejecución 100% local con `OLLAMA_HOST`. Si falta NER local al usar una API externa, el pipeline aborta en modo *fail-closed*.
 
-La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Dataset](evals/golden_dataset/README.md) bajo **4 puertas duras** y registra trazas en Langfuse (`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, degradando limpiamente a `NoOpEvalTracer` si no están presentes):
+La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Dataset](evals/golden_dataset/README.md) bajo **4 puertas duras** (resultados reales **`6/6` al `100%`** en [evals/RESULTS.md](evals/RESULTS.md)) y registra trazas en Langfuse (`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, degradando limpiamente a `NoOpEvalTracer` si no están presentes):
 
 | Puerta dura | Umbral exigido | Qué verifica |
 | :--- | :--- | :--- |
@@ -155,16 +155,17 @@ uv run pytest -m "not evals and not integration" --cov=peseta_core --cov=peseta_
 uv run pytest -m integration -v
 
 # Suite de Evals reales sobre Golden Dataset (requiere [ai] + grupo evals + clave LLM)
-uv run --extra ai --group evals --with https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl pytest -m evals -v
+uv run --all-packages --extra ai --group evals --with https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl pytest -m evals -v
 ```
 
 - **Documentación y métricas técnicas verificadas (`v0.2.0`):**
+  - [evals/RESULTS.md](evals/RESULTS.md): informe real de Evals sobre los 6 PDFs del Golden Dataset con NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`: **`6/6` (`100%`)** en `numeric_exactness`, `date_exactness`, `grounding_rate` y `pii_zero_leak`).
   - [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md): resumen ejecutivo del lanzamiento `v0.2.0` e instalación aislada con `uvx`.
   - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid (arquitectura híbrida, doble pasada PostGIS+Valhalla y pipeline PII *fail-closed* de 2 capas).
   - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py` y `scripts/bench_server.py`): arranque CLI en `~170 ms`, throughput determinista (`3.477 ops/s` 2.0TD, `68.416 ops/s` Gas TUR, `4.462 ops/s` PII, `7.475 ops/s` Grounding) y carga live en `peseta-server` + Valhalla (`521,97 RPS` `/v1/health`, `524,42 ms` p50 `Palencia → Madrid`, `628 MiB` RAM Valhalla).
   - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, **`0 High / 0 Medium` en `bandit -ll`** y **`0 CVEs` en `pip-audit`**.
   - [docs/schemas/](docs/schemas/): 6 contratos JSON Schema versionados sin *drift* (`electricity`, `gas`, `fuel`, `insurance`, `report`, `mcp`).
-  - **Calidad y cobertura verificada:** **`170` tests unitarios/propiedades/TUI Pilot** + **`9` tests E2E de integración**, **`96,65%` cobertura en `peseta-core`** (`93,44%` global), `mypy --strict` (`0` errores) y `ruff` en verde.
+  - **Calidad y cobertura verificada:** **`175` tests unitarios/propiedades/TUI Pilot** + **`9` tests E2E de integración** + **`6` evals reales**, **`96,65%` cobertura en `peseta-core`** (`93,44%` global), `mypy --strict` (`0` errores) y `ruff` en verde.
 
 ---
 
@@ -184,8 +185,8 @@ peseta-cli/
 │   ├── BENCHMARKS.md
 │   ├── RELEASE_NOTES_v0.2.0.md
 │   └── SECURITY_AUDIT.md
-├── evals/                 # Generador reproducible, Golden Dataset (6 PDFs) y runner de 4 puertas
-├── tests/                 # 170 unitarios/propiedades/Pilot + 9 integración live + 6 evals
+├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md (6/6 PASS)
+├── tests/                 # 175 unitarios/propiedades/Pilot + 9 integración live + 6 evals
 ├── CONTRIBUTING.md        # Guía de contribución, gates locales y política de privacidad
 ├── ARCHITECTURE.md        # Diseño técnico inicial y decisiones de arquitectura
 ├── ROADMAP.md             # Plan por vertical slices y criterios Definition of Done

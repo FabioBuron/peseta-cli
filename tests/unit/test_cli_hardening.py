@@ -11,7 +11,17 @@ import pytest
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
-from peseta_cli.ai.privacy import NerEntitySpan
+from peseta_cli.ai.extractors import (
+    build_invoice_extraction_prompts,
+    build_policy_extraction_prompts,
+    normalize_extracted_policy_keys,
+)
+from peseta_cli.ai.privacy import (
+    _STREET_HINT_RE,
+    NerEntitySpan,
+    PresidioSpacyNerRedactor,
+    _is_non_pii_domain_span,
+)
 from peseta_cli.ai.providers import (
     HttpStructuredLlmClient,
     LlmProviderError,
@@ -230,6 +240,218 @@ def test_resolve_llm_client_env_precedence(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
     ollama_c = resolve_llm_client(provider="ollama", model="qwen2.5:3b")
     assert ollama_c.is_local and ollama_c.provider_name == "ollama:qwen2.5:3b"
+
+
+def test_openai_compatible_base_url_think_stripping_and_empty_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPENAI_BASE_URL/PESETA_AI_BASE_URL apuntan a /chat/completions y limpian <think>/fences."""
+    seen_urls: list[str] = []
+    seen_auth: list[str] = []
+    call_idx = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        seen_urls.append(str(request.url))
+        seen_auth.append(request.headers.get("authorization", ""))
+        if call_idx == 1:
+            content = '<think>ok</think>\n```json\n{"ok": true, "amount": "12.34"}\n```'
+        elif call_idx == 2:
+            content = '{"ok": true, "amount": "56.78"}'
+        elif call_idx == 3:
+            content = '{"ok": true, "amount": "90.00"}'
+        else:
+            content = "   "
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("PESETA_AI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-nim-unit-key")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        # 1. OPENAI_BASE_URL con barra final apunta a .../v1/chat/completions
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://integrate.api.nvidia.com/v1/")
+        c1 = resolve_llm_client(provider="openai", model="nvidia/nemotron-test")
+        assert c1.is_local is False
+        c1._http_client = http
+        parsed1 = c1.extract_structured(
+            system_prompt="s", user_prompt="u", response_model=_MiniSchema
+        )
+        assert parsed1.amount == Decimal("12.34")
+
+        # 2. URL con /chat/completions explícito no duplica sufijo
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example/v1/chat/completions")
+        c2 = resolve_llm_client(provider="openai", model="laguna-test")
+        c2._http_client = http
+        parsed2 = c2.extract_structured(
+            system_prompt="s", user_prompt="u", response_model=_MiniSchema
+        )
+        assert parsed2.amount == Decimal("56.78")
+
+        # 3. Fallback a PESETA_AI_BASE_URL si OPENAI_BASE_URL no está definido y override explícito
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.setenv("PESETA_AI_BASE_URL", "https://compat.example/openai/v1")
+        c3 = resolve_llm_client(provider="openai")
+        c3._http_client = http
+        parsed3 = c3.extract_structured(
+            system_prompt="s", user_prompt="u", response_model=_MiniSchema
+        )
+        assert parsed3.amount == Decimal("90.00")
+
+        # 4. Contenido vacío lanza LlmProviderError
+        c4 = HttpStructuredLlmClient(
+            provider="openai",
+            api_key="dummy-nim-unit-key",
+            base_url="https://override.example/v1",
+            http_client=http,
+        )
+        with pytest.raises(LlmProviderError, match="contenido vacío"):
+            c4.extract_structured(system_prompt="s", user_prompt="u", response_model=_MiniSchema)
+
+    assert seen_urls == [
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        "https://gateway.example/v1/chat/completions",
+        "https://compat.example/openai/v1/chat/completions",
+        "https://override.example/v1/chat/completions",
+    ]
+    assert seen_auth == ["Bearer dummy-nim-unit-key"] * 4
+
+
+def test_extractors_canonical_prompts_and_ascii_key_normalization() -> None:
+    """Los prompts incluyen taxonomía canónica y el extractor normaliza claves ASCII."""
+    from peseta_core.insurance.models import (
+        CoverageItem,
+        GroundedField,
+        InsurancePolicyExtracted,
+        PolicyParticularConditions,
+    )
+
+    sys_p, usr_p = build_policy_extraction_prompts({1: "Texto póliza"}, line_of_business="AUTO")
+    assert "responsabilidad_civil_voluntaria" in sys_p
+    assert "danos_propios" in sys_p
+    assert "--- PÁGINA 1 ---" in usr_p
+
+    raw = InsurancePolicyExtracted(
+        particular_conditions=PolicyParticularConditions(
+            insurer="Test",
+            product_name="Auto",
+            line_of_business="AUTO",
+            annual_premium_eur=GroundedField(
+                value=Decimal("500.00"), source_quote="500", page_number=1
+            ),
+            expiry_date=GroundedField(
+                value=date(2026, 9, 15), source_quote="15/09/2026", page_number=1
+            ),
+            insured_capitals={
+                "Responsabilidad Civil": GroundedField(
+                    value=Decimal("1000.00"), source_quote="1000", page_number=1
+                )
+            },
+            coverages=[
+                CoverageItem(
+                    coverage_key="Daños Propios",
+                    name="Daños propios",
+                    source_quote="Daños propios",
+                    page_number=1,
+                )
+            ],
+        )
+    )
+    norm = normalize_extracted_policy_keys(raw)
+    assert "responsabilidad_civil" in norm.particular_conditions.insured_capitals
+    assert norm.particular_conditions.coverages[0].coverage_key == "danos_propios"
+
+    inv_sys, _ = build_invoice_extraction_prompts({1: "Factura 2.0TD"})
+    assert "financiación del bono social" in inv_sys
+
+
+def test_extract_structured_normalizes_european_decimals_preserving_source_quote() -> None:
+    """Si un LLM emite comas españolas en 'value', se normalizan sin alterar 'source_quote'."""
+    from peseta_core.insurance.models import GroundedField
+
+    class _EuBox(BaseModel):
+        amount: GroundedField[Decimal]
+        cap: GroundedField[Decimal]
+        note: GroundedField[str]
+
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": (
+                        '{"amount": {"value": "4,60", "source_quote": "Potencia 4,60 kW", '
+                        '"page_number": 1}, "cap": {"value": "50.000.000,00", '
+                        '"source_quote": "50.000.000,00 EUR", "page_number": 2}, '
+                        '"note": {"value": "Hasta 450,00 EUR", '
+                        '"source_quote": "Hasta 450,00 EUR", "page_number": 3}}'
+                    )
+                }
+            }
+        ]
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=payload))
+    ) as http:
+        client = HttpStructuredLlmClient(provider="openai", api_key="k", http_client=http)
+        out = client.extract_structured(system_prompt="s", user_prompt="u", response_model=_EuBox)
+    assert out.amount.value == Decimal("4.60")
+    assert out.amount.source_quote == "Potencia 4,60 kW"
+    assert out.cap.value == Decimal("50000000.00")
+    assert out.note.value == "Hasta 450,00 EUR"
+
+
+def test_extract_structured_unwraps_overgrounded_plain_string_fields() -> None:
+    """Desempaqueta {'value': ...} únicamente donde el modelo Pydantic espera str plano."""
+
+    class _PolicySnippet(BaseModel):
+        insurer: str
+        product_name: str
+        amount: Decimal
+
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": (
+                        '{"insurer": {"value": "Ibérica Hogar S.A.", "page_number": 1}, '
+                        '"product_name": {"value": "Hogar Plus", "source_quote": "Hogar Plus", '
+                        '"page_number": 1}, "amount": "342.75"}'
+                    )
+                }
+            }
+        ]
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=payload))
+    ) as http:
+        client = HttpStructuredLlmClient(provider="openai", api_key="k", http_client=http)
+        out = client.extract_structured(
+            system_prompt="s", user_prompt="u", response_model=_PolicySnippet
+        )
+    assert out.insurer == "Ibérica Hogar S.A."
+    assert out.product_name == "Hogar Plus"
+    assert out.amount == Decimal("342.75")
+
+
+def test_ner_domain_term_filter_and_single_line_street_regex() -> None:
+    """Filtra falsos positivos léxicos del dominio sin ocultar nombres ni cruzar saltos de línea."""
+    assert _is_non_pii_domain_span("Prima") is True
+    assert _is_non_pii_domain_span("Salud Cuadro Médico Copago") is True
+    assert _is_non_pii_domain_span("Mateo Serrano Gil") is False
+    assert _is_non_pii_domain_span("Calle Prima 12") is False
+
+    sample = "Domicilio: Calle Colón 18, 46004 Valencia\r\nTeléfono: 600112233"
+    m = _STREET_HINT_RE.search(sample)
+    assert m is not None
+    assert "Teléfono" not in m.group(0)
+    assert PresidioSpacyNerRedactor is not None
 
 
 def test_services_insurance_non_demo_pdf_pipeline_end_to_end(
