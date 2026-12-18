@@ -47,6 +47,9 @@ src = ["packages/core/src", "packages/cli/src", "packages/server/src", "tests", 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["peseta_core", "peseta_cli", "peseta_server", "evals"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = true
