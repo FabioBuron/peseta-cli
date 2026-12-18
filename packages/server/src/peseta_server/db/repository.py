@@ -462,43 +462,63 @@ class PostgresServerRepository:
         base_distance_km: Decimal,
         limit: int = 30,
     ) -> tuple[list[CorridorStation], Decimal | None, datetime | None]:
-        """Filtra estaciones del corredor en PostGIS usando ::geometry en ST_LineLocatePoint."""
+        """Filtra estaciones del corredor en PostGIS usando ::geometry y plan custom."""
         sql = """
         WITH route AS (
-            SELECT ST_GeomFromText($1, 4326) AS geom,
-                   ST_GeomFromText($1, 4326)::geography AS geog
+            SELECT ST_Simplify(ST_GeomFromText($1, 4326), 0.0002) AS geom
+        ),
+        corridor AS (
+            SELECT
+                fs.station_id,
+                fs.rotulo,
+                fs.municipality,
+                fs.province,
+                fs.address,
+                COALESCE(fs.schedule, 'L-D: 24H') AS schedule,
+                fs.geog::geometry AS pt,
+                (fs.latest_prices ->> $2)::numeric AS price_eur_l,
+                fs.updated_at,
+                AVG((fs.latest_prices ->> $2)::numeric) OVER () AS corridor_avg_price
+            FROM fuel_stations fs, route
+            WHERE (fs.latest_prices ? $2)
+              AND (fs.latest_prices ->> $2)::numeric > 0
+              AND ST_DWithin(fs.geog, route.geom::geography, $3)
+            ORDER BY price_eur_l ASC
+            LIMIT $4
+        ),
+        located AS (
+            SELECT
+                c.*,
+                ST_LineLocatePoint(route.geom, c.pt) AS route_progress
+            FROM corridor c, route
         )
         SELECT
-            fs.station_id,
-            fs.rotulo,
-            fs.municipality,
-            fs.province,
-            fs.address,
-            COALESCE(fs.schedule, 'L-D: 24H') AS schedule,
-            ST_Y(fs.geog::geometry) AS lat,
-            ST_X(fs.geog::geometry) AS lon,
-            (fs.latest_prices ->> $2)::numeric AS price_eur_l,
-            ST_LineLocatePoint(route.geom, fs.geog::geometry) AS route_progress,
+            l.station_id,
+            l.rotulo,
+            l.municipality,
+            l.province,
+            l.address,
+            l.schedule,
+            ST_Y(l.pt) AS lat,
+            ST_X(l.pt) AS lon,
+            l.price_eur_l,
+            l.route_progress,
             DEGREES(
                 ST_Azimuth(
                     ST_LineInterpolatePoint(
                         route.geom,
-                        GREATEST(0.0, ST_LineLocatePoint(route.geom, fs.geog::geometry) - 0.005)
+                        GREATEST(0.0, l.route_progress - 0.005)
                     ),
                     ST_LineInterpolatePoint(
                         route.geom,
-                        LEAST(1.0, ST_LineLocatePoint(route.geom, fs.geog::geometry) + 0.005)
+                        LEAST(1.0, l.route_progress + 0.005)
                     )
                 )
             ) AS segment_azimuth_deg,
-            fs.updated_at,
-            AVG((fs.latest_prices ->> $2)::numeric) OVER () AS corridor_avg_price
-        FROM fuel_stations fs, route
-        WHERE (fs.latest_prices ? $2)
-          AND (fs.latest_prices ->> $2)::numeric > 0
-          AND ST_DWithin(fs.geog, route.geog, $3)
-        ORDER BY price_eur_l ASC, route_progress ASC
-        LIMIT $4
+            l.updated_at,
+            l.corridor_avg_price
+        FROM located l, route
+        ORDER BY l.price_eur_l ASC, l.route_progress ASC
         """
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(sql, route_linestring_wkt, fuel_type, corridor_radius_m, limit)
