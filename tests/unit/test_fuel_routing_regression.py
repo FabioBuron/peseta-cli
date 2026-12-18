@@ -332,4 +332,53 @@ def test_photon_sends_user_agent_omits_lang_es_and_prefers_spain() -> None:
         assert abs(res.point.lon - (-4.5443)) < 1e-4
         assert "España" in res.display_name
 
+        # Prioriza ciudad española ("city") frente a homónimos o centroides provinciales.
+        def city_handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params.get("bbox") == "-18.5,27.5,4.5,43.8"
+            return httpx.Response(
+                200,
+                json={
+                    "features": [
+                        {
+                            "geometry": {"coordinates": [-68.0004, 10.1700]},
+                            "properties": {
+                                "name": "Valencia",
+                                "type": "city",
+                                "osm_value": "city",
+                                "country": "Venezuela",
+                                "countrycode": "VE",
+                            },
+                        },
+                        {
+                            "geometry": {"coordinates": [-0.7973, 39.3342]},
+                            "properties": {
+                                "name": "València / Valencia",
+                                "type": "county",
+                                "osm_value": "province",
+                                "country": "España",
+                                "countrycode": "ES",
+                            },
+                        },
+                        {
+                            "geometry": {"coordinates": [-0.3763, 39.4697]},
+                            "properties": {
+                                "name": "València",
+                                "type": "city",
+                                "osm_value": "city",
+                                "country": "España",
+                                "countrycode": "ES",
+                            },
+                        },
+                    ]
+                },
+            )
+
+        geo_city = GeocoderService(
+            repo,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(city_handler)),
+        )
+        valencia = await geo_city.geocode("Valencia")
+        assert abs(valencia.point.lat - 39.4697) < 1e-4
+        assert abs(valencia.point.lon - (-0.3763)) < 1e-4
+
     asyncio.run(_run())

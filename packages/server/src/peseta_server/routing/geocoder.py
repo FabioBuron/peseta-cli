@@ -18,17 +18,33 @@ _DEFAULT_USER_AGENT = "peseta-server/0.2.0 (+https://github.com/FabioBuron/peset
 _NOMINATIM_FALLBACK_URL = "https://nominatim.openstreetmap.org/search"
 
 
+def _feature_priority(feat: dict[str, Any]) -> tuple[int, int]:
+    """Puntúa resultados de Photon priorizando ciudades españolas frente a homónimos extranjeros."""
+    props = feat.get("properties")
+    if not isinstance(props, dict):
+        return (0, 0)
+    code = str(props.get("countrycode") or "").strip().upper()
+    country = str(props.get("country") or "").strip().lower()
+    in_spain = 1 if (code == "ES" or country in {"españa", "spain"}) else 0
+
+    ftype = str(props.get("type") or "").strip().lower()
+    osm_value = str(props.get("osm_value") or "").strip().lower()
+    if osm_value == "city":
+        place_score = 4
+    elif ftype == "city" and osm_value == "administrative":
+        place_score = 3
+    elif ftype == "city":
+        place_score = 2
+    elif ftype in {"county", "state", "district", "locality"}:
+        place_score = 1
+    else:
+        place_score = 0
+    return (in_spain, place_score)
+
+
 def _select_spanish_feature(features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Prioriza resultados dentro de España frente a homónimos en otros países."""
-    for feat in features:
-        props = feat.get("properties")
-        if not isinstance(props, dict):
-            continue
-        code = str(props.get("countrycode") or "").strip().upper()
-        country = str(props.get("country") or "").strip().lower()
-        if code == "ES" or country in {"españa", "spain"}:
-            return feat
-    return features[0]
+    """Selecciona la mejor coincidencia dentro de España preservando orden de relevancia."""
+    return max(features, key=_feature_priority)
 
 
 class GeocodeResult(BaseModel):
@@ -147,11 +163,12 @@ class GeocoderService:
         self, client: httpx.AsyncClient, url: str, query: str
     ) -> tuple[float, float, str, str]:
         # Photon en producción da 403 sin User-Agent y 400 con lang=es (solo default/de/en/fr).
+        # BBox español (Península, Baleares, Canarias, Ceuta/Melilla) evita homónimos LatAm/EEUU.
         resp = await request_with_retry(
             client,
             "GET",
             url,
-            params={"q": query, "limit": 5},
+            params={"q": query, "limit": 10, "bbox": "-18.5,27.5,4.5,43.8"},
             headers={"User-Agent": _DEFAULT_USER_AGENT},
             max_retries=self.max_retries,
             retry_delay=self.retry_delay,
