@@ -15,6 +15,7 @@ from peseta_core.fuel.models import (
     GeoPoint,
 )
 from peseta_core.gas.models import GasTariff
+from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 
 
 class VpsUnavailableError(RuntimeError):
@@ -221,6 +222,28 @@ class VpsClient:
         warnings = [str(w) for w in (payload.get("warnings") or [])]
         snap_id = freshness.strftime("%Y%m%dT%H%M%SZ") if freshness else "vps"
         return snap_id, catalog_src, tariffs, freshness, warnings
+
+    def get_telco_catalog(
+        self,
+    ) -> tuple[str, TelcoCatalogSource, list[TelcoTariffOffer], datetime | None, list[str]]:
+        """Consulta GET /v1/telco/catalog en el VPS."""
+        payload = self._request_json("GET", "/v1/telco/catalog")
+        raw_offers = payload.get("offers")
+        if not isinstance(raw_offers, list):
+            raise VpsUnavailableError("Respuesta /v1/telco/catalog sin lista 'offers'.")
+
+        offers = [TelcoTariffOffer.model_validate(item) for item in raw_offers]
+        raw_fresh = payload.get("as_of")
+        freshness = datetime.fromisoformat(str(raw_fresh)).astimezone(UTC) if raw_fresh else None
+        raw_src = str(payload.get("catalog_source") or "curated_fallback")
+        catalog_src: TelcoCatalogSource = (
+            "cnmc_live"
+            if raw_src == "cnmc_live"
+            else ("vps_lkg" if raw_src == "vps_lkg" else "curated_fallback")
+        )
+        version = str(payload.get("version") or "vps")
+        warnings = [str(w) for w in (payload.get("warnings") or [])]
+        return version, catalog_src, offers, freshness, warnings
 
     def optimize_fuel_route(self, request: FuelRouteRequest) -> FuelRouteOptimizationResult:
         """Consulta POST /v1/fuel/optimize-route en el VPS."""

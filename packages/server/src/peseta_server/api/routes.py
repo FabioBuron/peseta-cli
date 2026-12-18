@@ -9,11 +9,13 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from peseta_core.data import load_curated_telco_catalog
 from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
 from peseta_core.electricity.simulator import CatalogSource, ElectricityTariff
 from peseta_core.fuel.models import FuelError, FuelRouteOptimizationResult, FuelRouteRequest
 from peseta_core.gas.models import GasError, GasTariff, normalize_gas_toll
 from peseta_core.privacy import redact_pii
+from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 from peseta_server import __version__
 from peseta_server.cache import TtlResponseCache, compute_etag, etag_matches
 from peseta_server.db.repository import CnmcOfferRecord, PvpcRow, ServerRepository
@@ -45,6 +47,7 @@ class HealthResponse(BaseModel):
     gas_tariffs_count: int = 0
     gas_lkg_age_seconds: int | None = None
     gas_catalog_source: CatalogSource | None = None
+    telco_offers_count: int = 0
     source: str = "peseta-server"
     data_freshness: datetime
     warnings: list[str] = Field(default_factory=list)
@@ -97,6 +100,18 @@ class GasTariffsApiResponse(BaseModel):
     offer_count: int
     tariffs: list[GasTariff]
     attribution: str = CNMC_ATTRIBUTION
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TelcoCatalogApiResponse(BaseModel):
+    """Catálogo curado de tarifas de fibra, móvil y convergente en España."""
+
+    catalog_source: TelcoCatalogSource
+    as_of: datetime
+    version: str
+    offer_count: int
+    offers: list[TelcoTariffOffer]
+    notes: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -245,6 +260,7 @@ def build_v1_router() -> APIRouter:
                 gas_tariffs_count=db_snap.gas_tariffs_count,
                 gas_lkg_age_seconds=_age_seconds(db_snap.gas_lkg_at, now),
                 gas_catalog_source=_normalize_catalog_source(db_snap.gas_source),
+                telco_offers_count=len(load_curated_telco_catalog().offers),
                 data_freshness=now,
                 warnings=warnings,
             )
@@ -503,6 +519,41 @@ def build_v1_router() -> APIRouter:
         return await _serve_cached_json(
             request,
             cache_key=f"v1:gas:tariffs:{norm_toll or 'all'}:{sin_permanencia}",
+            ttl_seconds=ttl_seconds,
+            build_model=_build,
+        )
+
+    @router.get(
+        "/telco/catalog",
+        response_model=TelcoCatalogApiResponse,
+        summary="Catálogo curado de tarifas de telecomunicaciones en España",
+        description="Devuelve ofertas de fibra, móvil y convergentes con ETag y fecha explícita.",
+        responses={304: {"description": "Sin cambios desde el último ETag."}},
+    )
+    async def get_telco_catalog(request: Request) -> Response:
+        ttl_seconds = _get_cache_ttl(request)
+
+        async def _build() -> TelcoCatalogApiResponse:
+            catalog = load_curated_telco_catalog()
+            as_of = datetime(
+                catalog.updated_at.year,
+                catalog.updated_at.month,
+                catalog.updated_at.day,
+                tzinfo=UTC,
+            )
+            return TelcoCatalogApiResponse(
+                catalog_source="curated_fallback",
+                as_of=as_of,
+                version=catalog.version,
+                offer_count=len(catalog.offers),
+                offers=catalog.offers,
+                notes=catalog.notes,
+                warnings=[],
+            )
+
+        return await _serve_cached_json(
+            request,
+            cache_key="v1:telco:catalog",
             ttl_seconds=ttl_seconds,
             build_model=_build,
         )

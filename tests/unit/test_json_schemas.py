@@ -40,6 +40,7 @@ def _load_schema(filename: str) -> dict[str, Any]:
         (["electricity", "simulate", "--demo", "--json"], "electricity.schema.json"),
         (["gas", "simulate", "--demo", "--json"], "gas.schema.json"),
         (["fuel", "optimize", "--demo", "--json"], "fuel.schema.json"),
+        (["telco", "--demo", "--json"], "telco.schema.json"),
         (["insurance", "audit", "--demo", "--json"], "insurance.schema.json"),
     ],
 )

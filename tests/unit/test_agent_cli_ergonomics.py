@@ -53,7 +53,7 @@ def test_root_help_progressive_disclosure_pointer_and_exit_codes() -> None:
         assert expected in out
 
 
-@pytest.mark.parametrize("cmd", ["luz", "gas", "ruta", "seguros"])
+@pytest.mark.parametrize("cmd", ["luz", "gas", "ruta", "telco", "seguros"])
 def test_command_help_and_ayuda_expose_deep_details_and_three_examples(cmd: str) -> None:
     """peseta COMANDO --help y peseta ayuda COMANDO incluyen formatos, perfil y 3 ejemplos."""
     runner = CliRunner(env={"COLUMNS": "140"})

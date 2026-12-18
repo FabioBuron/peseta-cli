@@ -31,11 +31,13 @@ from peseta_core.models.mcp import McpToolResponse
 from peseta_core.privacy import assert_no_pii
 from peseta_core.profile import ProfileSnapshot
 from peseta_core.reporting import ReportJsonOutput
+from peseta_core.telco import TelcoOptimizationOutput
 
 _OUTPUT_MODEL_BY_COMMAND: dict[str, type[BaseModel]] = {
     "luz": ElectricitySimulationOutput,
     "gas": GasSimulationOutput,
     "ruta": FuelRouteOptimizationResult,
+    "telco": TelcoOptimizationOutput,
     "seguros": InsuranceAuditResult,
     "perfil": ProfileSnapshot,
     "informe": ReportJsonOutput,

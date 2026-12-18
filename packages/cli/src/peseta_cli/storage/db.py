@@ -74,7 +74,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -207,6 +207,21 @@ class LocalDatabase:
                         catalog_source TEXT NOT NULL,
                         fetched_at TEXT NOT NULL,
                         payload_json TEXT NOT NULL
+                    )
+                    """
+                )
+
+            if current_version < 4:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS telco_optimizations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at TEXT NOT NULL,
+                        request_json TEXT NOT NULL,
+                        best_annual_eur TEXT NOT NULL,
+                        savings_annual_eur TEXT NOT NULL,
+                        strategy TEXT NOT NULL,
+                        catalog_source TEXT NOT NULL
                     )
                     """
                 )
@@ -833,3 +848,54 @@ class LocalDatabase:
         with self._connection() as conn:
             conn.execute("DELETE FROM user_profile WHERE id = 1")
         return factory_profile_snapshot()
+
+    def save_telco_optimization(
+        self,
+        *,
+        request_json: str,
+        best_annual_eur: Decimal,
+        savings_annual_eur: Decimal,
+        strategy: str,
+        catalog_source: str,
+    ) -> int:
+        """Guarda un resultado de optimización telco verificando ausencia de PII."""
+        assert_no_pii(request_json, context="sqlite:telco_request")
+        created_at = datetime.now(UTC).isoformat()
+        with self._connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO telco_optimizations (
+                    created_at,
+                    request_json,
+                    best_annual_eur,
+                    savings_annual_eur,
+                    strategy,
+                    catalog_source
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    created_at,
+                    request_json,
+                    str(best_annual_eur),
+                    str(savings_annual_eur),
+                    strategy,
+                    catalog_source,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_telco_optimizations(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Devuelve el historial reciente de optimizaciones telco ordenadas desc."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, request_json, best_annual_eur,
+                       savings_annual_eur, strategy, catalog_source
+                FROM telco_optimizations
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

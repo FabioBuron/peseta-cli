@@ -1988,6 +1988,239 @@ def _execute_insurance(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _print_telco_summary(out: Any) -> None:
+    """Renderiza en consola la comparativa de combinaciones fibra + móvil + fijo."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    console = Console()
+    best = out.best_overall
+    req = out.request
+    lines_txt = (
+        ", ".join(f"{ln.min_gb} GB" if ln.min_gb < 1000 else "Ilimitada" for ln in req.mobile_lines)
+        if req.mobile_lines
+        else "sin líneas móviles"
+    )
+    fijo_txt = "sí" if req.needs_landline else "no"
+    summary_lines = [
+        f"Requisitos: fibra >= {req.min_fiber_mbps} Mbps | líneas: {lines_txt} | fijo: {fijo_txt}",
+        f"Mejor combinación (#1): {best.strategy_label} ({', '.join(best.operators)})",
+        (
+            f"Coste definitivo: {best.definitive_monthly_eur:.2f} €/mes "
+            f"({best.definitive_annual_eur:.2f} €/año) | "
+            f"1er año (con promos): {best.first_year_total_eur:.2f} €/año | "
+            f"Permanencia máx.: {best.max_permanence_months} meses"
+        ),
+    ]
+    if out.best_single_operator is not None and out.best_split is not None:
+        delta = out.split_vs_single_annual_delta_eur or 0
+        if delta > 0:
+            summary_lines.append(
+                f"Operador único ({out.best_single_operator.primary_operator}): "
+                f"{out.best_single_operator.effective_rank_annual_eur:.2f} €/año vs "
+                f"Multioperador ({', '.join(out.best_split.operators)}): "
+                f"{out.best_split.effective_rank_annual_eur:.2f} €/año "
+                f"(ahorro combinando: {delta:.2f} €/año)"
+            )
+        else:
+            summary_lines.append(
+                f"Operador único ({out.best_single_operator.primary_operator}): "
+                f"{out.best_single_operator.effective_rank_annual_eur:.2f} €/año "
+                f"(iguala o mejora al multioperador por {abs(delta):.2f} €/año)"
+            )
+    if req.current_monthly_eur is not None:
+        summary_lines.append(
+            f"Ahorro frente a tu cuota actual ({req.current_monthly_eur:.2f} €/mes): "
+            f"{out.annual_savings_eur:.2f} €/año"
+        )
+    summary_lines.append(
+        f"Fuente: {out.catalog_source} | degradado: {'sí' if out.degraded_mode else 'no'} | "
+        f"candidatos evaluados: {out.candidate_count_evaluated}"
+    )
+    console.print(Panel("\n".join(summary_lines), title="Resumen Telco — peseta"))
+
+    table = Table(title=f"Top {len(out.top_combinations)} combinaciones (IVA incl.)")
+    table.add_column("#", justify="right")
+    table.add_column("Estrategia")
+    table.add_column("Operadores")
+    table.add_column("Fibra / Base")
+    table.add_column("1er año (€)", justify="right")
+    table.add_column("Def. €/mes", justify="right")
+    table.add_column("Def. €/año", justify="right")
+    table.add_column("Perm.", justify="right")
+
+    for idx, combo in enumerate(out.top_combinations, start=1):
+        base_txt = (
+            f"{combo.fiber_offer.operator} {combo.fiber_offer.tariff_name}"
+            if combo.fiber_offer is not None
+            else "Solo móvil"
+        )
+        if combo.landline_addon_eur_month > 0:
+            base_txt += f" (+fijo {combo.landline_addon_eur_month:.2f}€)"
+        table.add_row(
+            str(idx),
+            combo.strategy_label,
+            ", ".join(combo.operators),
+            base_txt,
+            f"{combo.first_year_total_eur:.2f}",
+            f"{combo.definitive_monthly_eur:.2f}",
+            f"{combo.definitive_annual_eur:.2f}",
+            f"{combo.max_permanence_months}m",
+        )
+    console.print(table)
+
+    if best.line_assignments:
+        lines_table = Table(title="Desglose de líneas móviles en la opción #1")
+        lines_table.add_column("Línea", justify="right")
+        lines_table.add_column("GB mín.", justify="right")
+        lines_table.add_column("Operador / Oferta")
+        lines_table.add_column("Tipo")
+        lines_table.add_column("€/mes", justify="right")
+        for item in best.line_assignments:
+            gb_txt = "Ilim." if item.required_gb >= 1000 else str(item.required_gb)
+            lines_table.add_row(
+                str(item.line_index + 1),
+                gb_txt,
+                f"{item.operator} — {item.tariff_name}",
+                item.allocation_kind,
+                f"{item.monthly_eur:.2f}",
+            )
+        console.print(lines_table)
+
+    for warn in out.warnings:
+        console.print(f"[yellow]Aviso:[/yellow] {warn}")
+
+
+@app.command("telco", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
+def telco_command(
+    fibra: Annotated[
+        int,
+        typer.Option("--fibra", help="Velocidad mínima de fibra en Mbps (0 = solo móvil)."),
+    ] = 600,
+    moviles: Annotated[
+        str,
+        typer.Option(
+            "--moviles",
+            help="GB mínimos por línea móvil separados por comas (ej. '50,100' o 'ilimitado,30').",
+        ),
+    ] = "50",
+    fijo: Annotated[
+        bool,
+        typer.Option("--fijo/--sin-fijo", help="Exigir teléfono fijo incluido o complemento."),
+    ] = False,
+    red_5g: Annotated[
+        bool,
+        typer.Option("--5g", help="Exigir cobertura 5G en todas las líneas."),
+    ] = False,
+    actual: Annotated[
+        str | None,
+        typer.Option("--actual", help="Cuota mensual actual en EUR (IVA incl.) para ahorro."),
+    ] = None,
+    sin_permanencia: Annotated[
+        bool,
+        typer.Option("--sin-permanencia", help="Excluir ofertas con permanencia (>0 meses)."),
+    ] = False,
+    incluir_promos: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-promos",
+            help="Ordenar por coste del 1er año con promociones temporales.",
+        ),
+    ] = False,
+    top: Annotated[
+        int,
+        typer.Option("--top", help="Número máximo de combinaciones mostradas (1..20)."),
+    ] = 5,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Escenario de demostración offline (600 Mbps + 2 líneas)."),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Desactivar VPS y usar caché SQLite o catálogo curado."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emitir TelcoOptimizationOutput en JSON estricto."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Modo no interactivo explícito."),
+    ] = False,
+) -> None:
+    """Optimiza combinaciones de fibra, fijo y líneas móviles entre 11 operadores."""
+    del no_input
+    from decimal import Decimal, InvalidOperation
+
+    from pydantic import ValidationError
+
+    from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.telco import TelcoError
+
+    parsed_actual: Decimal | None = None
+    if actual is not None:
+        try:
+            parsed_actual = Decimal(actual.strip().replace(",", "."))
+        except InvalidOperation as exc:
+            _fail(
+                f"Importe inválido para --actual: '{actual}'.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Usa un importe numérico positivo en euros, ej. --actual 59.90",
+                json_output=json_output,
+                cause=exc,
+            )
+        if parsed_actual <= 0:
+            _fail(
+                "El importe --actual debe ser estrictamente positivo.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Indica tu cuota mensual actual (> 0), ej. --actual 68",
+                json_output=json_output,
+            )
+
+    try:
+        line_reqs = parse_mobile_lines_spec(moviles) if not demo else None
+        result = run_telco_optimization(
+            demo=demo,
+            min_fiber_mbps=fibra,
+            mobile_lines=line_reqs,
+            needs_landline=fijo,
+            requires_5g=red_5g,
+            no_permanence_only=sin_permanencia,
+            include_promos=incluir_promos,
+            current_monthly_eur=parsed_actual,
+            top_n=top,
+            offline=offline,
+        )
+    except (TelcoError, ValidationError, ValueError) as exc:
+        _fail(
+            f"Error de validación en optimización telco: {exc}",
+            code=2,
+            error_code="TELCO_VALIDATION_ERROR",
+            hint="Prueba con 'peseta telco --demo' o revisa --fibra, --moviles y --top.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            f"Bloqueo de privacidad PII en telco: {exc}",
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Revisa que no haya identificadores personales en los parámetros o notas.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(result.model_dump_json(indent=2) + "\n")
+        return
+
+    _print_telco_summary(result)
+
+
 @app.command("seguros", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def seguros_command(
     pdf_actual: Annotated[
