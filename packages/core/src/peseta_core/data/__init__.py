@@ -8,6 +8,8 @@ from peseta_core.data.loader import (
     load_curated_gas_catalog,
     load_curated_gas_tariffs,
     load_curated_tariffs,
+    load_curated_telco_catalog,
+    load_curated_telco_offers,
     load_demo_profile,
 )
 
@@ -19,5 +21,7 @@ __all__ = [
     "load_curated_gas_catalog",
     "load_curated_gas_tariffs",
     "load_curated_tariffs",
+    "load_curated_telco_catalog",
+    "load_curated_telco_offers",
     "load_demo_profile",
 ]

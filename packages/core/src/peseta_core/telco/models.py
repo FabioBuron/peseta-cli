@@ -1,0 +1,183 @@
+"""Modelos Pydantic y errores para optimización combinatoria de telecomunicaciones en España."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+TelcoOfferKind = Literal["fiber_only", "mobile_only", "convergent"]
+TelcoStrategyKind = Literal["convergent_single", "unbundled_single", "multi_operator_split"]
+TelcoCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
+
+_MONEY_QUANT = Decimal("0.01")
+_TWELVE = Decimal("12")
+
+STRATEGY_LABELS: dict[TelcoStrategyKind, str] = {
+    "convergent_single": "Convergente único operador",
+    "unbundled_single": "Mismo operador sin paquete",
+    "multi_operator_split": "Combinación multioperador",
+}
+
+
+class TelcoError(ValueError):
+    """Error controlado de validación o factibilidad en optimización telco."""
+
+
+def round_telco_eur(value: Decimal) -> Decimal:
+    """Redondea importes monetarios a céntimos con ROUND_HALF_UP."""
+    return value.quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+
+
+class MobileLineRequirement(BaseModel):
+    """Requisito mínimo de una línea móvil del hogar."""
+
+    min_gb: int = Field(default=50, ge=0, le=2000)
+    needs_5g: bool = False
+    label: str = ""
+
+
+class TelcoTariffOffer(BaseModel):
+    """Oferta individual de fibra, móvil o paquete convergente (IVA incluido)."""
+
+    offer_id: str = Field(min_length=1)
+    operator: str = Field(min_length=1)
+    tariff_name: str = Field(min_length=1)
+    kind: TelcoOfferKind
+    fiber_mbps: int = Field(default=0, ge=0, le=10000)
+    included_mobile_lines: int = Field(default=0, ge=0, le=10)
+    mobile_gb: int | None = Field(default=None, ge=0, le=5000)
+    is_unlimited_gb: bool = False
+    extra_mobile_line_eur_month: Decimal | None = Field(default=None, ge=Decimal("0"))
+    extra_mobile_line_gb: int | None = Field(default=None, ge=0, le=5000)
+    extra_mobile_line_unlimited: bool = False
+    max_extra_lines: int = Field(default=0, ge=0, le=10)
+    includes_landline: bool = False
+    landline_addon_eur_month: Decimal | None = Field(default=None, ge=Decimal("0"))
+    monthly_eur: Decimal = Field(ge=Decimal("0"))
+    promo_monthly_eur: Decimal | None = Field(default=None, ge=Decimal("0"))
+    promo_months: int = Field(default=0, ge=0, le=24)
+    permanence_months: int = Field(default=0, ge=0, le=36)
+    has_5g: bool = True
+    notes: str = ""
+    valid_from: date | None = None
+
+    @model_validator(mode="after")
+    def _validate_consistency(self) -> TelcoTariffOffer:
+        if self.promo_monthly_eur is not None and self.promo_monthly_eur > self.monthly_eur:
+            raise ValueError(
+                f"promo_monthly_eur ({self.promo_monthly_eur}) no puede superar "
+                f"monthly_eur ({self.monthly_eur}) en '{self.offer_id}'."
+            )
+        if self.promo_months > 0 and self.promo_monthly_eur is None:
+            raise ValueError(f"promo_months > 0 requiere promo_monthly_eur en '{self.offer_id}'.")
+        if self.kind == "mobile_only" and self.included_mobile_lines == 0:
+            self.included_mobile_lines = 1
+        return self
+
+    def year1_base_eur(self) -> Decimal:
+        """Coste base de los primeros 12 meses aplicando promoción si existe."""
+        if self.promo_monthly_eur is None or self.promo_months <= 0:
+            return round_telco_eur(self.monthly_eur * _TWELVE)
+        promo_m = min(self.promo_months, 12)
+        regular_m = 12 - promo_m
+        return round_telco_eur(self.promo_monthly_eur * promo_m + self.monthly_eur * regular_m)
+
+    def definitive_annual_base_eur(self) -> Decimal:
+        """Coste anualizado definitivo (mes 13+, sin promociones)."""
+        return round_telco_eur(self.monthly_eur * _TWELVE)
+
+
+class TelcoCatalogData(BaseModel):
+    """Catálogo completo de tarifas de telecomunicaciones en España."""
+
+    version: str = Field(min_length=1)
+    updated_at: date
+    source: str = Field(min_length=1)
+    notes: str = ""
+    offers: list[TelcoTariffOffer] = Field(min_length=1)
+
+
+class TelcoOptimizationRequest(BaseModel):
+    """Parámetros de entrada para el optimizador combinatorio de telecomunicaciones."""
+
+    min_fiber_mbps: int = Field(default=600, ge=0, le=10000)
+    mobile_lines: list[MobileLineRequirement] = Field(
+        default_factory=lambda: [MobileLineRequirement(min_gb=50)]
+    )
+    needs_landline: bool = False
+    requires_5g: bool = False
+    no_permanence_only: bool = False
+    include_promos: bool = False
+    current_monthly_eur: Decimal | None = Field(default=None, gt=Decimal("0"))
+    max_combinations: int = Field(default=5, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _validate_line_count(self) -> TelcoOptimizationRequest:
+        if len(self.mobile_lines) > 10:
+            raise TelcoError("El optimizador exacto admite entre 0 y 10 líneas móviles.")
+        if self.min_fiber_mbps == 0 and not self.mobile_lines:
+            raise TelcoError("Indica velocidad de fibra (>0 Mbps) o al menos una línea móvil.")
+        return self
+
+
+class TelcoLineAssignment(BaseModel):
+    """Asignación óptima de una línea móvil del usuario a una oferta o línea adicional."""
+
+    line_index: int = Field(ge=0)
+    required_gb: int = Field(ge=0)
+    offer_id: str
+    operator: str
+    tariff_name: str
+    allocation_kind: Literal["included_in_bundle", "convergent_extra_line", "standalone_mobile"]
+    monthly_eur: Decimal
+    first_year_total_eur: Decimal
+    definitive_annual_eur: Decimal
+    offered_gb: int | None = None
+    is_unlimited_gb: bool = False
+
+
+class TelcoCombination(BaseModel):
+    """Combinación completa evaluada de fibra, fijo y líneas móviles."""
+
+    combo_id: str
+    strategy: TelcoStrategyKind
+    strategy_label: str
+    primary_operator: str
+    operators: list[str]
+    operator_count: int = Field(ge=1)
+    fiber_offer: TelcoTariffOffer | None = None
+    landline_addon_eur_month: Decimal = Decimal("0.00")
+    line_assignments: list[TelcoLineAssignment] = Field(default_factory=list)
+    first_year_monthly_avg_eur: Decimal
+    first_year_total_eur: Decimal
+    definitive_monthly_eur: Decimal
+    definitive_annual_eur: Decimal
+    promo_savings_year1_eur: Decimal
+    max_permanence_months: int = Field(ge=0)
+    effective_rank_annual_eur: Decimal
+    savings_vs_current_annual_eur: Decimal | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class TelcoOptimizationOutput(BaseModel):
+    """Salida JSON estructurada y versionada del optimizador `peseta telco`."""
+
+    schema_version: str = "1.0"
+    input_mode: Literal["demo", "manual"] = "manual"
+    catalog_source: TelcoCatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = None
+    degraded_mode: bool = False
+    source: str
+    request: TelcoOptimizationRequest
+    best_overall: TelcoCombination
+    best_single_operator: TelcoCombination | None = None
+    best_split: TelcoCombination | None = None
+    split_vs_single_annual_delta_eur: Decimal | None = None
+    annual_savings_eur: Decimal
+    top_combinations: list[TelcoCombination]
+    candidate_count_evaluated: int = Field(ge=1)
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
