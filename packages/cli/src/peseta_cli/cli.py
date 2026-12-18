@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from peseta_cli.services.fuel import FuelOptimizationBundle
     from peseta_cli.services.gas import GasSimulationBundle
     from peseta_cli.services.insurance import InsuranceAuditBundle
+    from peseta_core.profile import ProfileSnapshot
 
 McpTargetArg = Literal["claude", "cursor", "vscode", "opencode"]
 
@@ -51,10 +52,16 @@ mcp_app = typer.Typer(
     help="Servidor MCP stdio e instalador seguro de configuración.",
     no_args_is_help=True,
 )
+perfil_app = typer.Typer(
+    name="perfil",
+    help="Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
+    no_args_is_help=False,
+)
 app.add_typer(electricity_app, name="electricity")
 app.add_typer(gas_app, name="gas")
 app.add_typer(fuel_app, name="fuel")
 app.add_typer(insurance_app, name="insurance")
+app.add_typer(perfil_app, name="perfil")
 app.add_typer(mcp_app, name="mcp")
 
 
@@ -240,9 +247,9 @@ def simulate_electricity_command(
         typer.Option("--power-p2", help="Potencia contratada P2 (kW)."),
     ] = None,
     postal_code: Annotated[
-        str,
+        str | None,
         typer.Option("--postal-code", help="Código postal del suministro si no hay QR."),
-    ] = "28013",
+    ] = None,
     provider: Annotated[
         str | None,
         typer.Option(
@@ -345,17 +352,17 @@ def optimize_fuel_command(
         typer.Option("--url", help="URL de ruta de Google Maps o Apple Maps."),
     ] = None,
     fuel: Annotated[
-        str,
-        typer.Option("--fuel", help="Combustible: G95E5, G98E5, GOA, GOA_PLUS o GLP."),
-    ] = "G95E5",
+        str | None,
+        typer.Option("--fuel", help="Combustible: G95E5, G98E5, GOA, GOA+ o GLP."),
+    ] = None,
     liters: Annotated[
-        Decimal,
+        Decimal | None,
         typer.Option("--liters", help="Litros a repostar."),
-    ] = Decimal("40"),
+    ] = None,
     consumption: Annotated[
-        Decimal,
+        Decimal | None,
         typer.Option("--consumption", help="Consumo medio del vehículo (L/100km)."),
-    ] = Decimal("6.5"),
+    ] = None,
     range_km: Annotated[
         Decimal | None,
         typer.Option("--range-km", help="Autonomía restante opcional (km)."),
@@ -392,7 +399,9 @@ def optimize_fuel_command(
             err=True,
         )
         raise typer.Exit(code=2)
-    if liters <= Decimal("0") or consumption <= Decimal("0"):
+    if (liters is not None and liters <= Decimal("0")) or (
+        consumption is not None and consumption <= Decimal("0")
+    ):
         typer.echo(
             "Error: --liters y --consumption deben ser mayores que 0.",
             err=True,
@@ -412,18 +421,17 @@ def optimize_fuel_command(
         raise typer.Exit(code=2)
 
     from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_core.fuel import FuelError, normalize_fuel_type
+    from peseta_core.fuel import FuelError
     from peseta_core.privacy import PiiLeakError
 
     try:
-        normalized_fuel = normalize_fuel_type(fuel)
         bundle = run_fuel_optimization(
             demo=demo,
             origin=from_location,
             destination=to_location,
             waypoints=via,
             maps_url=maps_url,
-            fuel_type=normalized_fuel,
+            fuel_type=fuel,
             liters_to_refuel=liters,
             consumption_l_per_100km=consumption,
             remaining_range_km=range_km,
@@ -622,9 +630,9 @@ def simulate_gas_command(
         typer.Option("--current-eur", help="Importe actual de la factura del periodo (EUR)."),
     ] = None,
     cp: Annotated[
-        str,
+        str | None,
         typer.Option("--cp", "--postal-code", help="Código postal (territorio fiscal)."),
-    ] = "28013",
+    ] = None,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo RL.2 100% offline."),
@@ -896,3 +904,159 @@ def config_mcp_command(
     typer.echo(f"Configuración MCP actualizada para {res.target}: {res.config_path}")
     if res.backup_path is not None:
         typer.echo(f"Copia de seguridad creada en: {res.backup_path}")
+
+
+def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
+    """Renderiza el perfil local en una tabla Rich limpia."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    prof = snapshot.profile
+    state_label = "Guardado en SQLite local" if snapshot.persisted else "Valores de fábrica"
+    table = Table(title=f"Perfil local peseta ({state_label})")
+    table.add_column("Campo")
+    table.add_column("Valor efectivo")
+    table.add_column("Origen")
+
+    rows = (
+        ("territorio", prof.territorio),
+        ("bono_social", prof.bono_social),
+        ("carburante", prof.carburante),
+        ("consumo_l_100km", f"{prof.consumo_l_100km} L/100km"),
+        ("litros_repostaje", f"{prof.litros_repostaje} L"),
+        ("potencia_p1_kw", f"{prof.potencia_p1_kw} kW"),
+        ("potencia_p2_kw", f"{prof.potencia_p2_kw} kW"),
+    )
+    for field_name, formatted in rows:
+        src = snapshot.sources.get(field_name, "fabrica")
+        src_badge = "[bold green]perfil[/bold green]" if src == "perfil" else "[dim]fabrica[/dim]"
+        table.add_row(field_name, formatted, src_badge)
+    console.print(table)
+
+
+@perfil_app.callback(invoke_without_command=True)
+def perfil_root_callback(
+    ctx: typer.Context,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
+    ] = False,
+) -> None:
+    """Muestra o gestiona la configuración local de preferencias de peseta."""
+    if ctx.invoked_subcommand is not None:
+        return
+    from peseta_cli.services.profile import show_profile
+
+    snap = show_profile()
+    if json_output:
+        sys.stdout.write(snap.model_dump_json(indent=2) + "\n")
+        return
+    _print_profile_summary(snap)
+
+
+@perfil_app.command("mostrar")
+def mostrar_perfil_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
+    ] = False,
+) -> None:
+    """Muestra los valores activos del perfil local y si proceden de SQLite o fábrica."""
+    from peseta_cli.services.profile import show_profile
+
+    snap = show_profile()
+    if json_output:
+        sys.stdout.write(snap.model_dump_json(indent=2) + "\n")
+        return
+    _print_profile_summary(snap)
+
+
+@perfil_app.command("configurar")
+def configurar_perfil_command(
+    territorio: Annotated[
+        str | None,
+        typer.Option(
+            "--territorio",
+            help="Régimen fiscal: peninsula, baleares, canarias, ceuta o melilla.",
+        ),
+    ] = None,
+    bono_social: Annotated[
+        str | None,
+        typer.Option(
+            "--bono-social",
+            help="Nivel bono social: ninguno, vulnerable o vulnerable_severo.",
+        ),
+    ] = None,
+    carburante: Annotated[
+        str | None,
+        typer.Option(
+            "--carburante",
+            help="Combustible habitual: G95E5, G98E5, GOA, GOA+ o GLP.",
+        ),
+    ] = None,
+    consumo: Annotated[
+        Decimal | None,
+        typer.Option("--consumo", help="Consumo medio del vehículo (L/100km, > 0 y <= 40)."),
+    ] = None,
+    litros: Annotated[
+        Decimal | None,
+        typer.Option("--litros", help="Litros habituales por repostaje (> 0 y <= 200)."),
+    ] = None,
+    potencia_p1: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-p1", help="Potencia contratada P1 (kW, > 0 y <= 15)."),
+    ] = None,
+    potencia_p2: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-p2", help="Potencia contratada P2 (kW, > 0 y <= 15)."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve el perfil actualizado en JSON estricto."),
+    ] = False,
+) -> None:
+    """Guarda preferencias personales en SQLite local (actualización parcial segura)."""
+    from peseta_cli.services.profile import configure_profile
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.profile import ProfileValidationError
+
+    try:
+        snap = configure_profile(
+            territorio=territorio,
+            bono_social=bono_social,
+            carburante=carburante,
+            consumo_l_100km=consumo,
+            litros_repostaje=litros,
+            potencia_p1_kw=potencia_p1,
+            potencia_p2_kw=potencia_p2,
+        )
+    except ProfileValidationError as exc:
+        typer.echo(f"Error de validación en perfil: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (PiiLeakError, ValueError, OSError) as exc:
+        typer.echo(f"Error guardando perfil: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        sys.stdout.write(snap.model_dump_json(indent=2) + "\n")
+        return
+    _print_profile_summary(snap)
+
+
+@perfil_app.command("reset")
+def reset_perfil_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve los valores de fábrica restaurados en JSON."),
+    ] = False,
+) -> None:
+    """Elimina el perfil personalizado de SQLite y restaura los valores de fábrica."""
+    from peseta_cli.services.profile import reset_profile
+
+    snap = reset_profile()
+    if json_output:
+        sys.stdout.write(snap.model_dump_json(indent=2) + "\n")
+        return
+    typer.echo("Perfil restablecido a valores de fábrica.")
+    _print_profile_summary(snap)

@@ -8,6 +8,9 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
 
 from peseta_core.electricity.calendar import (
     MADRID_TZ,
@@ -23,6 +26,14 @@ from peseta_core.electricity.simulator import (
 from peseta_core.fiscal.rules import Territory
 from peseta_core.privacy import assert_no_pii
 from peseta_core.privacy.validators import normalize_identifier
+from peseta_core.profile import (
+    PROFILE_FIELDS,
+    ProfileFieldSource,
+    ProfileSnapshot,
+    ProfileValidationError,
+    UserProfile,
+    factory_profile_snapshot,
+)
 
 
 def resolve_db_path(explicit_path: Path | None = None) -> Path:
@@ -63,7 +74,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -83,90 +94,110 @@ class LocalDatabase:
             conn.close()
 
     def _init_schema(self) -> None:
-        """Crea las tablas privadas y de caché pública de forma idempotente con user_version."""
+        """Aplica migraciones idempotentes hasta SCHEMA_VERSION usando PRAGMA user_version."""
         with self._connection() as conn:
             row = conn.execute("PRAGMA user_version").fetchone()
             current_version = int(row[0]) if row is not None else 0
             if current_version >= self.SCHEMA_VERSION:
                 return
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS user_supplies (
-                    supply_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    cups_hash TEXT NOT NULL UNIQUE,
-                    cups_masked TEXT NOT NULL,
-                    postal_code TEXT NOT NULL,
-                    territory TEXT NOT NULL,
-                    contracted_p1_kw TEXT NOT NULL,
-                    contracted_p2_kw TEXT NOT NULL,
-                    current_marketer TEXT,
-                    created_at TEXT NOT NULL
-                );
 
-                CREATE TABLE IF NOT EXISTS hourly_consumption (
-                    supply_id INTEGER NOT NULL
-                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
-                    ts_utc TEXT NOT NULL,
-                    kwh TEXT NOT NULL,
-                    period TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    PRIMARY KEY (supply_id, ts_utc)
-                );
+            if current_version < 1:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_supplies (
+                        supply_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        cups_hash TEXT NOT NULL UNIQUE,
+                        cups_masked TEXT NOT NULL,
+                        postal_code TEXT NOT NULL,
+                        territory TEXT NOT NULL,
+                        contracted_p1_kw TEXT NOT NULL,
+                        contracted_p2_kw TEXT NOT NULL,
+                        current_marketer TEXT,
+                        created_at TEXT NOT NULL
+                    );
 
-                CREATE TABLE IF NOT EXISTS maximeter_peaks (
-                    supply_id INTEGER NOT NULL
-                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
-                    ts_utc TEXT NOT NULL,
-                    peak_kw TEXT NOT NULL,
-                    period TEXT NOT NULL,
-                    PRIMARY KEY (supply_id, ts_utc)
-                );
+                    CREATE TABLE IF NOT EXISTS hourly_consumption (
+                        supply_id INTEGER NOT NULL
+                            REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                        ts_utc TEXT NOT NULL,
+                        kwh TEXT NOT NULL,
+                        period TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        PRIMARY KEY (supply_id, ts_utc)
+                    );
 
-                CREATE TABLE IF NOT EXISTS invoices_parsed (
-                    invoice_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    supply_id INTEGER NOT NULL
-                        REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
-                    ini_date TEXT NOT NULL,
-                    fin_date TEXT NOT NULL,
-                    total_eur TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
+                    CREATE TABLE IF NOT EXISTS maximeter_peaks (
+                        supply_id INTEGER NOT NULL
+                            REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                        ts_utc TEXT NOT NULL,
+                        peak_kw TEXT NOT NULL,
+                        period TEXT NOT NULL,
+                        PRIMARY KEY (supply_id, ts_utc)
+                    );
 
-                CREATE TABLE IF NOT EXISTS cache_pvpc (
-                    geo_id INTEGER NOT NULL,
-                    ts_utc TEXT NOT NULL,
-                    price_eur_kwh TEXT NOT NULL,
-                    fetched_at TEXT NOT NULL,
-                    PRIMARY KEY (geo_id, ts_utc)
-                );
+                    CREATE TABLE IF NOT EXISTS invoices_parsed (
+                        invoice_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        supply_id INTEGER NOT NULL
+                            REFERENCES user_supplies(supply_id) ON DELETE CASCADE,
+                        ini_date TEXT NOT NULL,
+                        fin_date TEXT NOT NULL,
+                        total_eur TEXT NOT NULL,
+                        source_type TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
 
-                CREATE TABLE IF NOT EXISTS cache_cnmc_lkg (
-                    snapshot_id TEXT PRIMARY KEY,
-                    fetched_at TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    is_active INTEGER NOT NULL DEFAULT 0
-                );
+                    CREATE TABLE IF NOT EXISTS cache_pvpc (
+                        geo_id INTEGER NOT NULL,
+                        ts_utc TEXT NOT NULL,
+                        price_eur_kwh TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL,
+                        PRIMARY KEY (geo_id, ts_utc)
+                    );
 
-                CREATE TABLE IF NOT EXISTS cache_miteco (
-                    cache_key TEXT PRIMARY KEY,
-                    fetched_at TEXT NOT NULL,
-                    payload_json TEXT NOT NULL
-                );
+                    CREATE TABLE IF NOT EXISTS cache_cnmc_lkg (
+                        snapshot_id TEXT PRIMARY KEY,
+                        fetched_at TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        is_active INTEGER NOT NULL DEFAULT 0
+                    );
 
-                CREATE TABLE IF NOT EXISTS policy_audits (
-                    policy_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    line_of_business TEXT NOT NULL,
-                    insurer TEXT NOT NULL,
-                    annual_premium_eur TEXT NOT NULL,
-                    expiry_date TEXT NOT NULL,
-                    cancellation_deadline TEXT NOT NULL,
-                    audit_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
+                    CREATE TABLE IF NOT EXISTS cache_miteco (
+                        cache_key TEXT PRIMARY KEY,
+                        fetched_at TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS policy_audits (
+                        policy_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        line_of_business TEXT NOT NULL,
+                        insurer TEXT NOT NULL,
+                        annual_premium_eur TEXT NOT NULL,
+                        expiry_date TEXT NOT NULL,
+                        cancellation_deadline TEXT NOT NULL,
+                        audit_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+
+            if current_version < 2:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_profile (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        territorio TEXT,
+                        bono_social TEXT,
+                        carburante TEXT,
+                        consumo_l_100km TEXT,
+                        litros_repostaje TEXT,
+                        potencia_p1_kw TEXT,
+                        potencia_p2_kw TEXT,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     def get_schema_version(self) -> int:
@@ -605,3 +636,110 @@ class LocalDatabase:
             }
             for row in rows
         ]
+
+    def get_user_profile(self) -> ProfileSnapshot:
+        """Devuelve el perfil singleton guardado o los valores de fábrica si no existe."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT territorio, bono_social, carburante, consumo_l_100km,
+                       litros_repostaje, potencia_p1_kw, potencia_p2_kw, updated_at
+                FROM user_profile
+                WHERE id = 1
+                """
+            ).fetchone()
+        if row is None:
+            return factory_profile_snapshot()
+
+        raw_values: dict[str, Any] = {}
+        sources: dict[str, ProfileFieldSource] = {}
+        for field in PROFILE_FIELDS:
+            val = row[field]
+            if val is not None:
+                raw_values[field] = str(val)
+                sources[field] = "perfil"
+            else:
+                sources[field] = "fabrica"
+
+        profile = UserProfile(**raw_values)
+        updated_raw = str(row["updated_at"])
+        return ProfileSnapshot(
+            profile=profile,
+            persisted=True,
+            updated_at=datetime.fromisoformat(updated_raw).astimezone(UTC),
+            sources=sources,
+        )
+
+    def upsert_user_profile(self, updates: dict[str, Any]) -> ProfileSnapshot:
+        """Valida y persiste parcialmente campos en el perfil singleton (id = 1)."""
+        unknown = set(updates) - set(PROFILE_FIELDS)
+        if unknown:
+            raise ProfileValidationError(f"Campos de perfil desconocidos: {sorted(unknown)}")
+
+        with self._connection() as conn:
+            existing = conn.execute(
+                """
+                SELECT territorio, bono_social, carburante, consumo_l_100km,
+                       litros_repostaje, potencia_p1_kw, potencia_p2_kw
+                FROM user_profile
+                WHERE id = 1
+                """
+            ).fetchone()
+            merged: dict[str, Any] = {}
+            if existing is not None:
+                for field in PROFILE_FIELDS:
+                    if existing[field] is not None:
+                        merged[field] = str(existing[field])
+
+            for field, val in updates.items():
+                if val is not None:
+                    merged[field] = val
+
+            try:
+                validated = UserProfile(**merged)
+            except ValidationError as exc:
+                raise ProfileValidationError(
+                    f"Valores de perfil inválidos: {exc.errors()[0]['msg']}"
+                ) from exc
+
+            validated_dump = validated.model_dump()
+            stored_cols = {
+                field: (str(validated_dump[field]) if field in merged else None)
+                for field in PROFILE_FIELDS
+            }
+            now_iso = datetime.now(UTC).isoformat()
+            conn.execute(
+                """
+                INSERT INTO user_profile (
+                    id, territorio, bono_social, carburante, consumo_l_100km,
+                    litros_repostaje, potencia_p1_kw, potencia_p2_kw, updated_at
+                )
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    territorio = excluded.territorio,
+                    bono_social = excluded.bono_social,
+                    carburante = excluded.carburante,
+                    consumo_l_100km = excluded.consumo_l_100km,
+                    litros_repostaje = excluded.litros_repostaje,
+                    potencia_p1_kw = excluded.potencia_p1_kw,
+                    potencia_p2_kw = excluded.potencia_p2_kw,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    stored_cols["territorio"],
+                    stored_cols["bono_social"],
+                    stored_cols["carburante"],
+                    stored_cols["consumo_l_100km"],
+                    stored_cols["litros_repostaje"],
+                    stored_cols["potencia_p1_kw"],
+                    stored_cols["potencia_p2_kw"],
+                    now_iso,
+                ),
+            )
+        return self.get_user_profile()
+
+    def reset_user_profile(self) -> ProfileSnapshot:
+        """Elimina el perfil guardado devolviendo los valores por defecto de fábrica."""
+        with self._connection() as conn:
+            conn.execute("DELETE FROM user_profile WHERE id = 1")
+        return factory_profile_snapshot()
