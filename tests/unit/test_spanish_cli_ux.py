@@ -143,10 +143,15 @@ def test_gas_flat_spanish_ux_and_legacy_simulate_alias(
     assert out_kwh.input_mode == "kwh"
     assert out_kwh.total_kwh == Decimal("450.00")
 
-    # Punto de entrada posicional reservado para futuro QR oficial de gas -> código 2
-    res_qr_hook = runner.invoke(app, ["gas", "https://ejemplo.gob.es/qr-gas"])
-    assert res_qr_hook.exit_code == 2
-    assert "--kwh" in res_qr_hook.output
+    # URL no CNMC -> error de validación QR código 1 sin traceback; extensión desconocida -> 2
+    res_qr_spoof = runner.invoke(app, ["gas", "https://ejemplo.gob.es/qr-gas", "--json"])
+    assert res_qr_spoof.exit_code == 1
+    assert "Traceback" not in res_qr_spoof.stderr
+    assert res_qr_spoof.stdout == ""
+
+    bad_gas_arg = runner.invoke(app, ["gas", "no_existe_gas.xyz"])
+    assert bad_gas_arg.exit_code == 2
+    assert "--kwh" in bad_gas_arg.stderr
 
 
 def test_ruta_positional_pairs_maps_urls_profile_cascade_and_ssrf_block(

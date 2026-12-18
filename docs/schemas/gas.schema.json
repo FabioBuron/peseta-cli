@@ -329,12 +329,48 @@
       "title": "Billing Days",
       "type": "integer"
     },
+    "catalog_source": {
+      "default": "curated_fallback",
+      "enum": [
+        "cnmc_live",
+        "vps_lkg",
+        "curated_fallback",
+        "demo"
+      ],
+      "title": "Catalog Source",
+      "type": "string"
+    },
+    "catalog_updated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Catalog Updated At"
+    },
     "comparisons": {
       "items": {
         "$ref": "#/$defs/GasTariffComparisonItem"
       },
       "title": "Comparisons",
       "type": "array"
+    },
+    "cups_masked": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cups Masked"
     },
     "current_toll": {
       "enum": [
@@ -381,7 +417,9 @@
       "enum": [
         "demo",
         "kwh",
-        "m3"
+        "m3",
+        "qr",
+        "pdf_ai"
       ],
       "title": "Input Mode",
       "type": "string"

@@ -373,8 +373,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         legacy_aliases=("gas simulate",),
         autodetected_formats=(
+            "URL QR oficial CNMC de gas (https://comparador.cnmc.gob.es/...) pasada en ENTRADA.",
+            "Archivo .txt con la URL del QR CNMC de gas natural.",
+            "Factura .pdf sin QR (extraída con peseta[ai] + redacción 2 capas + grounding).",
             "Entrada en energía directa (--kwh) o volumen (--m3 * --pcs, por defecto 11,70).",
-            "Argumento posicional ENTRADA reservado para el futuro QR oficial CNMC de gas.",
             "Inferencia automática de peaje doméstico RL1 (<=5.000 kWh), RL2 (<=15.000) o RL3.",
         ),
         profile_integration=(
@@ -382,24 +384,25 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "contador en Canarias) o IPSI (Ceuta/Melilla) si no se pasa --cp ni --territorio."
         ),
         privacy_and_fallback=(
-            "Cálculo 100% determinista offline sin envío de datos personales a servidores.",
+            "CUPS validado y enmascarado (ES00...XXXX); jamás se imprimen datos personales.",
+            "En PDF sin QR exige peseta[ai] con redacción PII en 2 capas y grounding literal.",
             "El alias oculto `peseta gas simulate` sigue operativo para automatizaciones v0.2.0.",
         ),
         examples=(
             ("Simular escenario demo de gas RL.2 en JSON", "peseta gas --demo --json"),
             (
-                "Simular consumo de 450 kWh en 60 días y comprobar peaje RL",
-                "peseta gas --kwh 450 --dias 60 --json",
+                "Parsear factura desde URL QR oficial CNMC de gas natural",
+                'peseta gas "https://comparador.cnmc.gob.es/comparador/QRG?..." --json',
             ),
             (
-                "Simular consumo en m3 (PCS 11,70) comparando frente a factura de 120 EUR",
-                "peseta gas --m3 95 --dias 60 --importe-actual 120.00 --json",
+                "Simular consumo de 450 kWh en 60 días y comprobar peaje RL",
+                "peseta gas --kwh 450 --dias 60 --json",
             ),
         ),
         exit_codes=(
             (0, "Simulación completada; JSON válido en stdout si --json está activo."),
-            (1, "Error de dominio en peaje, fechas o rango fiscal."),
-            (2, "Faltan --kwh/--m3/--demo, entrada posicional reservada o --tui sin TTY."),
+            (1, "Error parseando QR/PDF, fallo de dominio en peaje o rango fiscal."),
+            (2, "Faltan ENTRADA/--kwh/--m3/--demo, entrada no reconocida o --tui sin TTY."),
         ),
         params=(
             ParamHelpSpec(
@@ -411,7 +414,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=None,
                 profile_field=None,
-                description="Punto de entrada posicional reservado para futuro QR oficial de gas.",
+                description="URL QR CNMC de gas, archivo .txt o factura .pdf sin QR.",
             ),
             ParamHelpSpec(
                 name="kwh",

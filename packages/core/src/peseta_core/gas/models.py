@@ -10,6 +10,8 @@ from peseta_core.fiscal.gas_rules import GasToll
 from peseta_core.fiscal.rules import Territory
 
 GasTariffType = Literal["TUR", "FREE_MARKET"]
+GasPricingMode = Literal["tur", "fija", "indexada"]
+GasCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 
 DEFAULT_PCS_KWH_PER_M3 = Decimal("11.70")
 _DECIMAL_ZERO = Decimal("0")
@@ -175,10 +177,13 @@ class GasSimulationOutput(BaseModel):
     """Contrato completo validado para la salida CLI --json y MCP de Gas Natural."""
 
     schema_version: str = "1.0"
-    input_mode: Literal["demo", "kwh", "m3"]
+    input_mode: Literal["demo", "kwh", "m3", "qr", "pdf_ai"]
     source: str
+    catalog_source: GasCatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = None
     degraded_mode: bool = False
     data_freshness: datetime | None = None
+    cups_masked: str | None = None
     territory: Territory
     start_date: date
     end_date: date

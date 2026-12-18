@@ -6,6 +6,8 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
+from peseta_core.fiscal.gas_rules import GasToll
+
 PolicyLineOfBusiness = Literal["AUTO", "HOME", "HEALTH"]
 NoticeWindowStatus = Literal["SAFE", "URGENT", "WINDOW_CLOSED"]
 ExclusionSeverity = Literal["high", "medium", "low"]
@@ -204,4 +206,17 @@ class InvoicePdfExtracted(BaseModel):
     billed_total_eur: GroundedField[Decimal]
     meter_rental_eur: GroundedField[Decimal] | None = None
     bono_social_active: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class GasInvoicePdfExtracted(BaseModel):
+    """Extracción estructurada de factura de gas natural sin QR (con grounding, sin PII)."""
+
+    postal_code: GroundedField[str] | None = None
+    start_date: GroundedField[date]
+    end_date: GroundedField[date]
+    consumption_kwh: GroundedField[Decimal]
+    billed_total_eur: GroundedField[Decimal] | None = None
+    meter_rental_eur: GroundedField[Decimal] | None = None
+    declared_toll: GasToll | None = None
     warnings: list[str] = Field(default_factory=list)
