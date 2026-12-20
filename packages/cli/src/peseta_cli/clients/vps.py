@@ -1,8 +1,10 @@
 """Cliente HTTP síncrono para conectar peseta-cli con el backend VPS FastAPI."""
 
+import math
 import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -20,6 +22,55 @@ from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 
 class VpsUnavailableError(RuntimeError):
     """Error lanzado cuando el VPS no responde o devuelve fallo de servidor."""
+
+
+class VpsRateLimitedError(VpsUnavailableError):
+    """Error lanzado cuando el VPS responde HTTP 429 (límite de peticiones)."""
+
+    status_code: int = 429
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        retry_after_seconds: int | None = None,
+        path: str = "",
+        detail: str | None = None,
+    ) -> None:
+        self.status_code = 429
+        self.retry_after_seconds = retry_after_seconds
+        self.path = path
+        self.detail = detail
+        if message is None:
+            if retry_after_seconds is not None:
+                message = (
+                    f"Límite de peticiones alcanzado (HTTP 429). "
+                    f"Reintenta en {retry_after_seconds} segundos."
+                )
+            else:
+                message = "Límite de peticiones alcanzado (HTTP 429)."
+        super().__init__(message)
+
+
+def _parse_retry_after_header(raw: str | None) -> int | None:
+    """Parsea Retry-After como segundos enteros o fecha HTTP RFC 7231."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        seconds = int(cleaned)
+    except ValueError:
+        pass
+    else:
+        return max(1, seconds)
+    try:
+        dt = parsedate_to_datetime(cleaned)
+    except (TypeError, ValueError, IndexError):
+        return None
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return max(1, math.ceil((dt - datetime.now(UTC)).total_seconds()))
 
 
 class VpsClient:
@@ -61,6 +112,45 @@ class VpsClient:
                 params=params,
                 json=json_body,
             )
+            if resp.status_code == 429:
+                retry_after = _parse_retry_after_header(resp.headers.get("retry-after"))
+                rate_detail: str | None = None
+                try:
+                    err_data = resp.json()
+                except ValueError:
+                    err_data = None
+                if isinstance(err_data, dict):
+                    raw_detail = err_data.get("detail")
+                    if raw_detail:
+                        rate_detail = str(raw_detail)
+                    if retry_after is None:
+                        for key in ("retry_after_seconds", "retry_after"):
+                            raw_val = err_data.get(key)
+                            if raw_val is None or isinstance(raw_val, bool):
+                                continue
+                            if isinstance(raw_val, int):
+                                retry_after = max(1, raw_val)
+                                break
+                            if isinstance(raw_val, float):
+                                retry_after = max(1, math.ceil(raw_val))
+                                break
+                            if isinstance(raw_val, str):
+                                retry_after = _parse_retry_after_header(raw_val)
+                                if retry_after is not None:
+                                    break
+                if retry_after is not None:
+                    message = (
+                        f"Límite de peticiones alcanzado en {path} (HTTP 429). "
+                        f"Reintenta en {retry_after} segundos."
+                    )
+                else:
+                    message = f"Límite de peticiones alcanzado en {path} (HTTP 429)."
+                raise VpsRateLimitedError(
+                    message,
+                    retry_after_seconds=retry_after,
+                    path=path,
+                    detail=rate_detail,
+                )
             if resp.status_code == 422:
                 detail = "Petición inválida al servidor."
                 try:
@@ -76,7 +166,7 @@ class VpsClient:
                 raise VpsUnavailableError("Respuesta inesperada del VPS (raíz no es objeto).")
             return data
         except (httpx.HTTPError, ValueError) as exc:
-            if isinstance(exc, FuelError):
+            if isinstance(exc, (FuelError, VpsRateLimitedError)):
                 raise
             raise VpsUnavailableError(f"VPS inaccesible en {self.base_url}{path}: {exc}") from exc
         finally:
@@ -165,6 +255,8 @@ class VpsClient:
         params: dict[str, str] | None = {"sin_permanencia": "true"} if sin_permanencia else None
         try:
             payload = self._request_json("GET", "/v1/electricity/tariffs", params=params)
+        except VpsRateLimitedError:
+            raise
         except VpsUnavailableError as exc:
             if "404" in str(exc):
                 snap_id, old_tariffs, fresh, warns = self.get_cnmc_tariffs()

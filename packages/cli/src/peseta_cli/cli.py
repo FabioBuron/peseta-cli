@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     from typer._click.core import Context as ClickContext
 
+    from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.electricity import ElectricitySimulationBundle
     from peseta_cli.services.fuel import FuelOptimizationBundle
     from peseta_cli.services.gas import GasSimulationBundle
@@ -248,6 +249,29 @@ def _fail(
     if cause is not None:
         raise typer.Exit(code=code) from cause
     raise typer.Exit(code=code)
+
+
+def _fail_rate_limited(
+    exc: VpsRateLimitedError,
+    *,
+    service_label: str,
+    json_output: bool,
+) -> NoReturn:
+    """Emite error HTTP 429 estructurado con Retry-After sin duplicar redacción."""
+    message = f"Límite de peticiones alcanzado en {service_label} (HTTP 429)."
+    hint = (
+        f"Reintenta en {exc.retry_after_seconds} segundos."
+        if exc.retry_after_seconds is not None
+        else "Espera unos segundos antes de reintentar."
+    )
+    _fail(
+        message,
+        code=1,
+        error_code="rate_limited",
+        hint=hint,
+        json_output=json_output,
+        cause=exc,
+    )
 
 
 @app.callback(invoke_without_command=True)
@@ -614,6 +638,7 @@ def _execute_electricity(
             )
 
     from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.electricity import run_electricity_simulation
     from peseta_core.electricity import ElectricityError
     from peseta_core.privacy import PiiLeakError
@@ -647,6 +672,12 @@ def _execute_electricity(
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(electricity=bundle.output))
+    except VpsRateLimitedError as exc:
+        _fail_rate_limited(
+            exc,
+            service_label="el servidor eléctrico",
+            json_output=json_output,
+        )
     except (
         ElectricityError,
         AiPipelineError,
@@ -1124,6 +1155,7 @@ def _execute_fuel(
             json_output=json_output,
         )
 
+    from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.fuel import run_fuel_optimization
     from peseta_core.fuel import FuelError
     from peseta_core.privacy import PiiLeakError
@@ -1147,6 +1179,12 @@ def _execute_fuel(
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(fuel=bundle.result))
+    except VpsRateLimitedError as exc:
+        _fail_rate_limited(
+            exc,
+            service_label="el servidor de rutas",
+            json_output=json_output,
+        )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
         _fail(
             f"Error optimizando carburante en ruta: {exc}",
@@ -1636,6 +1674,7 @@ def _execute_gas(
         )
 
     from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.gas import run_gas_simulation
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -1667,6 +1706,12 @@ def _execute_gas(
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(gas=bundle.output))
+    except VpsRateLimitedError as exc:
+        _fail_rate_limited(
+            exc,
+            service_label="el servidor de gas",
+            json_output=json_output,
+        )
     except (
         GasError,
         AiPipelineError,
@@ -2184,6 +2229,7 @@ def telco_command(
 
     from pydantic import ValidationError
 
+    from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
     from peseta_core.telco import TelcoError
@@ -2223,6 +2269,12 @@ def telco_command(
             current_monthly_eur=parsed_actual,
             top_n=top,
             offline=offline,
+        )
+    except VpsRateLimitedError as exc:
+        _fail_rate_limited(
+            exc,
+            service_label="el servidor de telecomunicaciones",
+            json_output=json_output,
         )
     except (TelcoError, ValidationError, ValueError) as exc:
         _fail(

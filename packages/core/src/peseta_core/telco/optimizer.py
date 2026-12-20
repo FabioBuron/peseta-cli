@@ -249,31 +249,8 @@ def _solve_lines_for_base(
         for req in lines
     ]
 
-    # Exact assignment for N <= 10 using recursive branch-and-bound over slot choices.
-    # For each line i we can choose: included (cost 0), extra (cost ext_annual), or standalone.
-    best_total: Decimal | None = None
-    best_choice: list[str] | None = None
-    choice_buf = [""] * n
-
-    # Precompute optimistic lower bound per suffix to keep search instantaneous.
-    min_line_cost: list[Decimal] = []
-    for i in range(n):
-        opts: list[Decimal] = []
-        if inc_eligible[i]:
-            opts.append(_ZERO)
-        if ext_eligible[i] and ext_annual is not None:
-            opts.append(ext_annual)
-        if standalone_cost[i] is not None:
-            opts.append(standalone_cost[i])  # type: ignore[arg-type]
-        if not opts:
-            return None
-        min_line_cost.append(min(opts))
-
-    suffix_lb = [_ZERO] * (n + 1)
-    for i in range(n - 1, -1, -1):
-        suffix_lb[i] = suffix_lb[i + 1] + min_line_cost[i]
-
-    # Order lines preferring those without standalone option or highest standalone cost first.
+    # Exact assignment for N <= 10 using memoized DP over (pos, inc_left, ext_left).
+    # Complexity: O(N * included * extra) instead of 3^N exponential DFS.
     def _neg_standalone(i: int) -> Decimal:
         val = standalone_cost[i]
         return -(val if val is not None else Decimal("99999"))
@@ -283,34 +260,50 @@ def _solve_lines_for_base(
         key=lambda i: (0 if standalone_cost[i] is None else 1, _neg_standalone(i), i),
     )
 
-    def _dfs(pos: int, inc_left: int, ext_left: int, acc_cost: Decimal) -> None:
-        nonlocal best_total, best_choice
-        if best_total is not None and acc_cost + suffix_lb[pos] >= best_total:
-            return
+    memo: dict[tuple[int, int, int], tuple[Decimal, tuple[str, ...]] | None] = {}
+
+    def _dp(pos: int, inc_left: int, ext_left: int) -> tuple[Decimal, tuple[str, ...]] | None:
         if pos == n:
-            if best_total is None or acc_cost < best_total:
-                best_total = acc_cost
-                best_choice = choice_buf.copy()
-            return
+            return (_ZERO, ())
+        state = (pos, inc_left, ext_left)
+        if state in memo:
+            return memo[state]
+
         idx = order[pos]
+        best: tuple[Decimal, tuple[str, ...]] | None = None
+
         if inc_left > 0 and inc_eligible[idx]:
-            choice_buf[idx] = "inc"
-            _dfs(pos + 1, inc_left - 1, ext_left, acc_cost)
+            sub = _dp(pos + 1, inc_left - 1, ext_left)
+            if sub is not None:
+                cand_cost = sub[0]
+                if best is None or cand_cost < best[0]:
+                    best = (cand_cost, ("inc", *sub[1]))
+
         if ext_left > 0 and ext_eligible[idx] and ext_annual is not None:
-            choice_buf[idx] = "ext"
-            _dfs(pos + 1, inc_left, ext_left - 1, acc_cost + ext_annual)
+            sub = _dp(pos + 1, inc_left, ext_left - 1)
+            if sub is not None:
+                cand_cost = ext_annual + sub[0]
+                if best is None or cand_cost < best[0]:
+                    best = (cand_cost, ("ext", *sub[1]))
+
         st_cost = standalone_cost[idx]
         if st_cost is not None:
-            choice_buf[idx] = "std"
-            _dfs(pos + 1, inc_left, ext_left, acc_cost + st_cost)
+            sub = _dp(pos + 1, inc_left, ext_left)
+            if sub is not None:
+                cand_cost = st_cost + sub[0]
+                if best is None or cand_cost < best[0]:
+                    best = (cand_cost, ("std", *sub[1]))
 
-    # Recompute suffix lower bound in traversal order for exact pruning.
-    for p in range(n - 1, -1, -1):
-        suffix_lb[p] = suffix_lb[p + 1] + min_line_cost[order[p]]
+        memo[state] = best
+        return best
 
-    _dfs(0, base_offer.included_mobile_lines, base_offer.max_extra_lines, _ZERO)
-    if best_choice is None:
+    solved = _dp(0, base_offer.included_mobile_lines, base_offer.max_extra_lines)
+    if solved is None:
         return None
+    _, ordered_tags = solved
+    best_choice = [""] * n
+    for pos, tag in enumerate(ordered_tags):
+        best_choice[order[pos]] = tag
 
     assignments: list[TelcoLineAssignment] = []
     max_perm = base_offer.permanence_months

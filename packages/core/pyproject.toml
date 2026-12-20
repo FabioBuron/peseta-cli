@@ -4,13 +4,37 @@ build-backend = "hatchling.build"
 
 [project]
 name = "peseta-core"
-version = "0.3.0"
+version = "0.3.1"
 description = "Motores deterministas, contratos Pydantic y redacción PII base para peseta"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "Fabio Salgado" }]
+keywords = ["spain", "energy", "pvpc", "cnmc", "gas", "fuel", "telco", "insurance", "decimal"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Spanish",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial",
+    "Typing :: Typed",
+]
 dependencies = [
     "pydantic>=2.10,<3",
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/FabioBuron/peseta-cli"
+Repository = "https://github.com/FabioBuron/peseta-cli"
+Issues = "https://github.com/FabioBuron/peseta-cli/issues"
+Changelog = "https://github.com/FabioBuron/peseta-cli/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/peseta_core"]

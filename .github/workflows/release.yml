@@ -4,20 +4,30 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Destino de publicación manual OIDC"
+        required: true
+        type: choice
+        default: testpypi
+        options:
+          - testpypi
+          - pypi
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build & Draft GitHub Release
+  build:
+    name: Build, Audit Metadata & Smoke Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -34,19 +44,92 @@ jobs:
           uv run mypy packages/core/src packages/cli/src packages/server/src
           uv run pytest -m "not evals and not integration"
 
-      - name: Build sdist and wheels + SHA256SUMS
+      - name: Build sdist and wheels (separated core/cli) + SHA256SUMS
         run: |
           rm -rf dist
-          uv build --package peseta-core
-          uv build --package peseta
-          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
-          ls -lh dist
+          mkdir -p dist/core dist/cli dist/release
+          uv build --package peseta-core --out-dir dist/core
+          uv build --package peseta --out-dir dist/cli
+          cp dist/core/* dist/cli/* dist/release/
+          (cd dist/release && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/core dist/cli dist/release
 
-      - name: Smoke test built wheel in isolated uvx
+      - name: Audit wheel METADATA (no workspace leaks or forbidden deps)
         run: |
-          peseta_whl=(dist/peseta-*.whl)
-          core_whl=(dist/peseta_core-*.whl)
+          python3 - <<'PY'
+          import glob, re, zipfile
+
+          forbidden = re.compile(
+              r"^Requires-Dist:\s*(fastapi|asyncpg|psycopg|torch|spacy|presidio|"
+              r"pypdfium2|langfuse|fpdf2|reportlab|hypothesis|pytest-cov|bandit|"
+              r"pip-audit)\b",
+              re.IGNORECASE | re.MULTILINE,
+          )
+          for whl in sorted(glob.glob("dist/core/*.whl") + glob.glob("dist/cli/*.whl")):
+              with zipfile.ZipFile(whl) as zf:
+                  meta_name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+                  meta = zf.read(meta_name).decode("utf-8")
+              print(f"=== {whl} ({meta_name}) ===")
+              assert "file://" not in meta, f"Ruta local file:// detectada en {whl}"
+              for line in meta.splitlines():
+                  if line.startswith("Requires-Dist:") and " @ " in line:
+                      raise AssertionError(f"Referencia directa local en {whl}: {line}")
+              bad = forbidden.findall(meta)
+              # pypdfium2/presidio/spacy se permiten solo bajo extra == 'ai'
+              for line in meta.splitlines():
+                  if forbidden.match(line) and "extra == \"ai\"" not in line and "extra == 'ai'" not in line:
+                      raise AssertionError(f"Dependencia prohibida en {whl}: {line}")
+              if whl.startswith("dist/cli/"):
+                  assert any(
+                      l.startswith("Requires-Dist: peseta-core") and ">=" in l
+                      for l in meta.splitlines()
+                  ), f"peseta wheel sin pin de versión de peseta-core:\n{meta}"
+          print("METADATA_AUDIT_OK=True")
+          PY
+
+      - name: Smoke test built wheels in isolated uvx
+        run: |
+          peseta_whl=(dist/cli/peseta-*.whl)
+          core_whl=(dist/core/peseta_core-*.whl)
           uvx --no-cache --from "${peseta_whl[0]}" --with "${core_whl[0]}" peseta --version
+
+      - name: Upload core artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-core
+          path: dist/core/*
+          if-no-files-found: error
+
+      - name: Upload cli artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-cli
+          path: dist/cli/*
+          if-no-files-found: error
+
+      - name: Upload combined release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-release
+          path: dist/release/*
+          if-no-files-found: error
+
+  github-release:
+    name: Create Draft GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-release
+          path: dist/release
 
       - name: Create draft GitHub Release
         env:
@@ -54,7 +137,79 @@ jobs:
         run: |
           notes_file="docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md"
           if [ -f "$notes_file" ]; then
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --title "peseta $GITHUB_REF_NAME" --notes-file "$notes_file"
+            gh release create "$GITHUB_REF_NAME" dist/release/* --draft --title "peseta $GITHUB_REF_NAME" --notes-file "$notes_file"
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --title "peseta $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" dist/release/* --draft --title "peseta $GITHUB_REF_NAME" --generate-notes
           fi
+
+  publish-testpypi:
+    name: Publish to TestPyPI (OIDC)
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/peseta
+    permissions:
+      id-token: write
+    steps:
+      - name: Download core artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-core
+          path: dist/core
+
+      - name: Download cli artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-cli
+          path: dist/cli
+
+      - name: Publish peseta-core to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/core/
+          skip-existing: true
+
+      - name: Publish peseta to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/cli/
+          skip-existing: true
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC)
+    needs: build
+    if: (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/peseta
+    permissions:
+      id-token: write
+    steps:
+      - name: Download core artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-core
+          path: dist/core
+
+      - name: Download cli artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-cli
+          path: dist/cli
+
+      - name: Publish peseta-core to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/core/
+          skip-existing: true
+
+      - name: Publish peseta to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/cli/
+          skip-existing: true
