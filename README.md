@@ -106,10 +106,10 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout`, vali
 | :--- | :--- | :--- |
 | `peseta luz` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | QR CNMC, PDF (`peseta[ai]`), CSV Datadis, `--kwh-p1/--kwh-p2/--kwh-p3`, `--cp`, `--territorio`, `--bono-social`, `--demo` |
 | `peseta gas` | Compara TUR BOE (`RL.1`/`RL.2`/`RL.3`) vs mercado libre con IEH, contador e IVA | QR CNMC gas, `--kwh` o `--m3` (`--pcs`), `--dias`, `--peaje`, `--importe-actual`, `--cp`, `--demo` |
-| `peseta ruta` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia-km`, `--demo` |
-| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--lineas`, `--fijo`, `--sin-permanencia`, `--importe-actual`, `--demo` |
-| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar`, `baja` art. 22 LCS) | `--actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar` / `baja`, `--demo` |
-| `peseta perfil` | Gestiona preferencias locales (territorio, código postal, bono social, vehículo y potencia) | `ver`, `configurar`, `reset` |
+| `peseta ruta` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia`, `--demo` |
+| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--moviles`, `--fijo`, `--5g`, `--sin-permanencia`, `--actual`, `--demo` |
+| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar`, `baja` art. 22 LCS) | `--poliza-actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar` / `baja`, `--demo` |
+| `peseta perfil` | Gestiona preferencias locales (territorio, código postal, bono social, vehículo y potencia) | `mostrar`, `configurar`, `reset` |
 | `peseta informe` | Consolida el ahorro estimado en un único informe ejecutivo Markdown/JSON sin PII | `--demo`, `--salida <ruta.md>`, `--json` |
 | `peseta describe` | Inspecciona comandos, flags, defaults de perfil y los 11 JSON Schemas embebidos | `[COMANDO]`, `--json` |
 | `peseta ayuda` | Muestra ayuda progresiva de raíz o detalle extendido de un comando concreto | `[COMANDO]`, `--json` |
