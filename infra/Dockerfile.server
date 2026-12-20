@@ -9,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1
 
 COPY pyproject.toml uv.lock ./
-COPY packages/core/pyproject.toml packages/core/pyproject.toml
-COPY packages/cli/pyproject.toml packages/cli/pyproject.toml
+COPY packages/core/pyproject.toml packages/core/README.md packages/core/LICENSE packages/core/
+COPY packages/cli/pyproject.toml packages/cli/README.md packages/cli/LICENSE packages/cli/
 COPY packages/server/pyproject.toml packages/server/pyproject.toml
 
 COPY packages/core/src packages/core/src

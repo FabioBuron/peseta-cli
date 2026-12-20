@@ -70,13 +70,31 @@ def _normalize_host(host: str | None) -> str:
     return (host or "").strip().lower().rstrip(".")
 
 
+def _is_obfuscated_ipv4(candidate: str) -> bool:
+    """Detecta representaciones IPv4 hex, octales o abreviadas (0x7f000001, 0177.0.0.1, 127.1)."""
+    parts = candidate.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for part in parts:
+        if not part:
+            return False
+        low = part.lower()
+        if low.startswith("0x"):
+            hex_digits = low[2:]
+            if not hex_digits or not all(ch in "0123456789abcdef" for ch in hex_digits):
+                return False
+        elif not part.isdigit():
+            return False
+    return True
+
+
 def _is_ip_literal(host: str) -> bool:
     candidate = host.strip("[]")
     if "%" in candidate:
         candidate = candidate.split("%", maxsplit=1)[0]
     if not candidate:
         return False
-    if candidate.isdigit():
+    if candidate.isdigit() or _is_obfuscated_ipv4(candidate):
         return True
     try:
         ipaddress.ip_address(candidate)
