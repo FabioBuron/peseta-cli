@@ -1,9 +1,9 @@
 # `peseta` — Auditor y Optimizador Local-First de Gastos Fijos, Suministros y Rutas en España
 
-[![CI](.github/workflows/ci.yml)](.github/workflows/ci.yml)
-[![Security Audit](.github/workflows/security.yml)](.github/workflows/security.yml)
-[![Evals](.github/workflows/evals.yml)](.github/workflows/evals.yml)
-[![Release](.github/workflows/release.yml)](.github/workflows/release.yml)
+[![CI](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml)
+[![Security Audit](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml)
+[![Evals](https://github.com/FabioBuron/peseta-cli/actions/workflows/evals.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/evals.yml)
+[![Release](https://github.com/FabioBuron/peseta-cli/actions/workflows/release.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/release.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -65,8 +65,8 @@ Si el VPS (`PESETA_API_URL`) no está configurado o cae, la CLI degrada automát
 # Desde el repositorio con uv
 uv run peseta --demo
 
-# O sin clonar/instalar manualmente en tu entorno (pre-PyPI local)
-uvx --from ./packages/cli --with ./packages/core peseta --demo
+# Una vez publicado en PyPI (o con --from local antes de publicar)
+uvx peseta --demo
 ```
 
 Atajos dentro de la TUI (`Textual`):
@@ -90,24 +90,29 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 
 ---
 
-## Novedades `v0.3.0`
+## Novedades `v0.3.1`
 
-- **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
-- **Comparador diario CNMC en vivo (`peseta-server`):** worker programado (`07:00 Europe/Madrid`) sobre la API pública OpenAPI 3.0.1 de la CNMC con *circuit breaker* y preservación LKG (`128` ofertas eléctricas 2.0TD y `193` ofertas de gas en el VPS vivo), servido vía `/v1/electricity/tariffs`, `/v1/gas/tariffs?peaje=...` y `/v1/telco/catalog` con `ETag`/`304`.
+- **Hardening integral y auditoría CNMC en vivo:** correcciones de rutas largas en Valhalla (`> 350 km`), fallback Nominatim, selección de periodo vigente y recargos de gestión ocultos en ofertas CNMC, validación de *symlinks* en cartas de baja, `pcs=0` explícito en QR de gas, cálculo legal de fechas año 0 y endurecimiento SQLite WAL (`busy_timeout=10000`). Detalle completo en [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
+- **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto DP memoizado entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
+- **Comparador diario CNMC en vivo (`peseta-server`):** worker programado (`07:00 Europe/Madrid`) sobre la API pública OpenAPI 3.0.1 de la CNMC con *circuit breaker* y preservación LKG, servido vía `/v1/electricity/tariffs`, `/v1/gas/tariffs?peaje=...` y `/v1/telco/catalog` con `ETag`/`304`, rate limiting, límite de cuerpo (`64 KiB`) y cabeceras de seguridad.
 - **6 tools MCP sobre `stdio`:** `simulate_electricity_20td`, `simulate_gas_tur`, `optimize_fuel_route`, `optimize_telco_bundle`, `audit_insurance_policies` y `compare_insurance_renewals`.
-- **11 JSON Schemas versionados sin *drift*** en `docs/schemas/` y notas de lanzamiento en [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md).
+- **11 JSON Schemas versionados sin *drift*** en [`docs/schemas/`](docs/schemas/), guías de despliegue HTTPS en Coolify ([`docs/DEPLOY_COOLIFY_HTTPS.md`](docs/DEPLOY_COOLIFY_HTTPS.md)) y publicación OIDC en PyPI ([`docs/PYPI_TRUSTED_PUBLISHING.md`](docs/PYPI_TRUSTED_PUBLISHING.md)), y notas en [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) (previo: [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md)).
 
-## Referencia CLI (4 verticales + Informe + MCP)
+## Referencia CLI (5 verticales + Perfil + Informe + MCP)
 
-Todos los comandos analíticos aceptan `--json` (validado con Pydantic v2 y verificado contra PII) y `--report-md <ruta.md>`.
+Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout`, validado con Pydantic v2 y verificado contra PII) y `--no-input`. Los alias en inglés de `v0.2.0` (`electricity simulate`, `gas simulate`, `fuel optimize`, `insurance audit`, `report`) permanecen disponibles de forma oculta (`hidden=True`).
 
 | Comando | Qué resuelve | Entradas principales |
 | :--- | :--- | :--- |
-| `peseta electricity simulate` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | `--qr`, `--datadis-hourly`, `--datadis-maximeter`, `--pdf` (`peseta[ai]`), `--demo`, `--offline` |
-| `peseta gas simulate` | Compara TUR BOE (`RL1`/`RL2`/`RL3`) vs mercado libre con IEH, contador e IVA | `--kwh` o `--m3` (`--pcs`), `--days`, `--toll`, `--current-eur`, `--cp`, `--demo` |
-| `peseta fuel optimize` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `--from`/`--to`/`--via`, `--url`, `--fuel`, `--liters`, `--consumption`, `--range-km`, `--demo` |
-| `peseta insurance audit` | Audita póliza vs 1–3 presupuestos PDF con citas por página y preaviso art. 22 LCS | `--current`, `--quote`, `--line <auto\|home\|health>`, `--provider`, `--model`, `--demo` |
-| `peseta report` | Consolida las 4 verticales en un único informe ejecutivo Markdown sin PII | `--demo`, `--output / -o <ruta.md>` |
+| `peseta luz` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | QR CNMC, PDF (`peseta[ai]`), CSV Datadis, `--kwh-p1/--kwh-p2/--kwh-p3`, `--cp`, `--territorio`, `--bono-social`, `--demo` |
+| `peseta gas` | Compara TUR BOE (`RL.1`/`RL.2`/`RL.3`) vs mercado libre con IEH, contador e IVA | QR CNMC gas, `--kwh` o `--m3` (`--pcs`), `--dias`, `--peaje`, `--importe-actual`, `--cp`, `--demo` |
+| `peseta ruta` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia`, `--demo` |
+| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--moviles`, `--fijo`, `--5g`, `--sin-permanencia`, `--actual`, `--demo` |
+| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar`, `baja` art. 22 LCS) | `--poliza-actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar` / `baja`, `--demo` |
+| `peseta perfil` | Gestiona preferencias locales (territorio, código postal, bono social, vehículo y potencia) | `mostrar`, `configurar`, `reset` |
+| `peseta informe` | Consolida el ahorro estimado en un único informe ejecutivo Markdown/JSON sin PII | `--demo`, `--salida <ruta.md>`, `--json` |
+| `peseta describe` | Inspecciona comandos, flags, defaults de perfil y los 11 JSON Schemas embebidos | `[COMANDO]`, `--json` |
+| `peseta ayuda` | Muestra ayuda progresiva de raíz o detalle extendido de un comando concreto | `[COMANDO]`, `--json` |
 | `peseta mcp serve` | Arranca el servidor MCP sobre transporte `stdio` estricto (logs a `stderr`) | — |
 | `peseta mcp config` | Instala el servidor MCP haciendo *merge* JSON seguro y copia `.bak` | `--target <claude\|cursor\|vscode\|opencode>`, `--dry-run`, `--config-path` |
 
@@ -122,11 +127,13 @@ uv run peseta mcp config --target cursor --dry-run
 uv run peseta mcp config --target claude
 ```
 
-Expone **4 *tools*** tipadas sobre `FastMCP` (`stdio`):
+Expone **6 *tools*** tipadas sobre `FastMCP` (`stdio`):
 1. `simulate_electricity_20td`
 2. `simulate_gas_tur`
 3. `optimize_fuel_route`
-4. `audit_insurance_policies`
+4. `optimize_telco_bundle`
+5. `audit_insurance_policies`
+6. `compare_insurance_renewals`
 
 Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`, `source`, `degraded_mode`, `taxes_included`, `assumptions`, `warnings`) y pasa la puerta *fail-closed* `assert_no_pii`, bloqueando DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos.
 
@@ -166,14 +173,16 @@ uv run pytest -m integration -v
 uv run --all-packages --extra ai --group evals --with https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl pytest -m evals -v
 ```
 
-- **Documentación y métricas técnicas verificadas (`v0.2.0`):**
-  - [evals/RESULTS.md](evals/RESULTS.md): informe real de Evals sobre los 6 PDFs del Golden Dataset con NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`: **`6/6` (`100%`)** en `numeric_exactness`, `date_exactness`, `grounding_rate` y `pii_zero_leak`).
-  - [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md): resumen ejecutivo del lanzamiento `v0.2.0` e instalación aislada con `uvx`.
+- **Documentación y métricas técnicas:**
+  - [docs/HARD_EVAL_REPORT_v0.3.1.md](docs/HARD_EVAL_REPORT_v0.3.1.md): informe técnico de hardening `v0.3.1`, auditoría forense del catálogo CNMC en vivo, estado HTTPS en Coolify y PyPI Trusted Publishing.
+  - [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md) (previos: [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
+  - [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md): override Compose y guía para exponer `peseta-server` tras HTTPS en Coolify.
+  - [docs/PYPI_TRUSTED_PUBLISHING.md](docs/PYPI_TRUSTED_PUBLISHING.md): configuración exacta de Trusted Publishing (OIDC) para `peseta-core` y `peseta`.
+  - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, `bandit -ll` y `pip-audit`.
   - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid (arquitectura híbrida, doble pasada PostGIS+Valhalla y pipeline PII *fail-closed* de 2 capas).
-  - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py` y `scripts/bench_server.py`): arranque CLI en `~170 ms`, throughput determinista (`3.477 ops/s` 2.0TD, `68.416 ops/s` Gas TUR, `4.462 ops/s` PII, `7.475 ops/s` Grounding) y carga live en `peseta-server` + Valhalla (`521,97 RPS` `/v1/health`, `524,42 ms` p50 `Palencia → Madrid`, `628 MiB` RAM Valhalla).
-  - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, **`0 High / 0 Medium` en `bandit -ll`** y **`0 CVEs` en `pip-audit`**.
-  - [docs/schemas/](docs/schemas/): 6 contratos JSON Schema versionados sin *drift* (`electricity`, `gas`, `fuel`, `insurance`, `report`, `mcp`).
-  - **Calidad y cobertura verificada:** **`175` tests unitarios/propiedades/TUI Pilot** + **`9` tests E2E de integración** + **`6` evals reales**, **`96,65%` cobertura en `peseta-core`** (`93,44%` global), `mypy --strict` (`0` errores) y `ruff` en verde.
+  - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py` y `scripts/bench_server.py`): benchmarks reproducibles deterministas y de carga live.
+  - [evals/RESULTS.md](evals/RESULTS.md): informe real de Evals sobre los 6 PDFs del Golden Dataset (`numeric_exactness`, `date_exactness`, `grounding_rate` y `pii_zero_leak`).
+  - [docs/schemas/](docs/schemas/): **11 contratos JSON Schema** versionados sin *drift* (`cancellation`, `describe`, `electricity`, `fuel`, `gas`, `insurance`, `insurance_renewal`, `mcp`, `profile`, `report`, `telco`).
 
 ---
 
@@ -187,14 +196,19 @@ peseta-cli/
 │   └── server/        # peseta-server: FastAPI, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
 ├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
 ├── docs/
-│   ├── schemas/           # 6 JSON Schemas oficiales generados desde scripts/export_schemas.py
-│   ├── screenshots/       # 5 capturas SVG TUI generadas vía scripts/generate_screenshots.py
+│   ├── schemas/           # 11 JSON Schemas oficiales generados desde scripts/export_schemas.py
+│   ├── screenshots/       # 6 capturas SVG TUI generadas vía scripts/generate_screenshots.py
 │   ├── ARCHITECTURE_DEEP_DIVE.md
 │   ├── BENCHMARKS.md
+│   ├── DEPLOY_COOLIFY_HTTPS.md
+│   ├── HARD_EVAL_REPORT_v0.3.1.md
+│   ├── PYPI_TRUSTED_PUBLISHING.md
 │   ├── RELEASE_NOTES_v0.2.0.md
+│   ├── RELEASE_NOTES_v0.3.0.md
+│   ├── RELEASE_NOTES_v0.3.1.md
 │   └── SECURITY_AUDIT.md
-├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md (6/6 PASS)
-├── tests/                 # 175 unitarios/propiedades/Pilot + 9 integración live + 6 evals
+├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md
+├── tests/                 # Suite unitaria/propiedades/Pilot, integración live y evals
 ├── CONTRIBUTING.md        # Guía de contribución, gates locales y política de privacidad
 ├── ARCHITECTURE.md        # Diseño técnico inicial y decisiones de arquitectura
 ├── ROADMAP.md             # Plan por vertical slices y criterios Definition of Done

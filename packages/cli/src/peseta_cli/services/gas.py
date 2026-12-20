@@ -196,7 +196,7 @@ def run_gas_simulation(
             "Debes indicar una URL QR CNMC de gas, archivo .txt/.pdf, --kwh, --m3 o --demo."
         )
 
-    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
 
@@ -328,6 +328,7 @@ def run_gas_simulation(
         vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
     )
     if active_vps is not None and not offline:
+        load_local_catalog = False
         try:
             snap_id, vps_src, vps_tariffs, vps_fresh, vps_warns = active_vps.get_gas_tariffs()
             if vps_tariffs:
@@ -344,12 +345,26 @@ def run_gas_simulation(
                 catalog_source = vps_src
                 updated_dt = vps_fresh or updated_dt
             extra_warnings.extend(vps_warns)
+        except VpsRateLimitedError as exc:
+            degraded_mode = True
+            load_local_catalog = True
+            retry_txt = (
+                f" Reintenta en {exc.retry_after_seconds} s."
+                if exc.retry_after_seconds is not None
+                else ""
+            )
+            extra_warnings.append(
+                f"Límite de peticiones en VPS para tarifas de gas (HTTP 429).{retry_txt} "
+                "Usando caché local o catálogo curado."
+            )
         except VpsUnavailableError as exc:
             degraded_mode = True
+            load_local_catalog = True
             extra_warnings.append(
                 f"VPS no disponible para tarifas de gas ({exc}); "
                 "usando caché local o catálogo curado."
             )
+        if load_local_catalog:
             cached = database.get_stale_catalog_cache("gas")
             if cached is not None:
                 snap_id, _, cached_at, raw_json = cached

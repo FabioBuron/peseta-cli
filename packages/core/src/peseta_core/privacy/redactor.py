@@ -92,7 +92,7 @@ _PROVINCE_ALT = "|".join(
 _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None], ...] = (
     (
         "IBAN",
-        re.compile(r"(?<![A-Z0-9])ES(?:[\s.-]{0,4}\d){22}(?![A-Z0-9])", re.IGNORECASE),
+        re.compile(r"(?<![A-Z0-9])ES(?:[\s.-]{0,8}\d){22}(?![A-Z0-9])", re.IGNORECASE),
         is_valid_spanish_iban,
     ),
     (

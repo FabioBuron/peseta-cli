@@ -43,3 +43,20 @@ Resultados actuales (`v0.3-dev`):
 - `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`21.938` líneas escaneadas — `0 High`, `0 Medium`, `26 Low`, `0 #nosec`**.
 - `uv run pip-audit --desc`: **`No known vulnerabilities found` (`0 CVEs`)**.
 - `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`**.
+
+---
+
+## 5. Re-auditoría `v0.3.1` (Endurecimiento HTTPS, SSRF, SQLite WAL, Fuzzing y HE-14)
+
+| Superficie endurecida en `v0.3.1` | Control verificado | Evidencia |
+| :--- | :--- | :--- |
+| **FastAPI / Reverse Proxy (`peseta_server/security.py`)** | `PESETA_FORWARDED_ALLOW_IPS` acotado (`127.0.0.1,::1,10.0.1.0/24,172.16.0.0/12`), *sliding-window rate limiter* por coste (`fuel`: 15/min, `geocode`: 30/min, `read`: 120/min, cota 10.000 claves → `429` + `Retry-After`), `BodySizeLimitMiddleware` ASGI puro `64 KiB` (`413`), cabeceras `nosniff`/`DENY`/`no-referrer`/`permissions-policy`, timeout de ruta `25s` (`504`), CORS/TrustedHost opt-in; **HE-14 resuelto en `v0.3.1`** (`VpsRateLimitedError` + `Retry-After` + `CliErrorEnvelope` `rate_limited`) | `test_server_security.py` + `test_hard_eval_live_chaos.py` + verificación en vivo `413`/`429` en `127.0.0.1:8010` |
+| **Anti-SSRF Maps (`maps_url.py`)** | `_is_obfuscated_ipv4` bloquea explícitamente IPv4 hex (`0x7f000001`), octal (`0177.0.0.1`) y abreviadas (`127.1`) con error anti-SSRF explícito; 14 vectores adversariales + bucle 6 saltos + redirect a `http://127.0.0.1:8010` bloqueados | `test_hard_eval_cnmc_and_ssrf.py` + `scripts/hard_eval_live.py` |
+| **Grounding, PII y Carta Art. 22 LCS** | Unión de saltos de línea a mitad de cifra sin perder rechazo exacto al céntimo (`492,00` vs `492,01`); IBAN partido en 3 líneas indentadas (`{0,8}`); rechazo explícito de *symlinks* (`is_symlink()`) y *path traversal* en `validate_safe_output_path` | `test_hard_eval_edge_cases.py` (Hypothesis `max_examples=500`) |
+| **SQLite WAL y Contratos CLI/MCP** | `timeout=30.0`, `busy_timeout=10000`, `synchronous=NORMAL`, `WAL` en `_init_schema`, descarte automático de JSON corrupto en `cache_catalogs`; 20 hilos concurrentes sin `database is locked` e `integrity_check == ok`; 0-drift Click/`describe`/JSON Schema Draft 2020-12; 15/15 errores CLI `--json` en `stderr` limpio; fuzzing MCP `stdio` (6 tools, 0 PII) | `test_hard_eval_systems.py` |
+
+Resultados finales verificados (`v0.3.1`):
+- `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`22.781` líneas escaneadas — `0 High`, `0 Medium`, `27 Low`, `0 #nosec`**.
+- `uv run pip-audit --desc`: **`No known vulnerabilities found` (`0 CVEs`)**.
+- `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`** (`TREE_CLEAN=True`; *(nota: `jsonschema` y `pyyaml` aparecen únicamente como dependencias transitivas de `fastmcp`/`mcp`, sin deps prohibidas de servidor, ML/NLP/PDF, Langfuse ni dev).*).
+- Cobertura (`375 passed, 36 deselected` unitarios + `30/30` integración live): **`peseta_core`: `97,53%`** (`3.239/3.321`), `peseta_cli`: `92,35%` (`3.776/4.089`), `peseta_server`: `93,26%` (`1.994/2.138`), **global: `94,35%`** (`9.009/9.548` stmts).

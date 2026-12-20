@@ -14,7 +14,7 @@ from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
-_DEFAULT_USER_AGENT = "peseta-server/0.3.0 (+https://github.com/FabioBuron/peseta-cli)"
+_DEFAULT_USER_AGENT = "peseta-server/0.3.1 (+https://github.com/FabioBuron/peseta-cli)"
 _NOMINATIM_FALLBACK_URL = "https://nominatim.openstreetmap.org/search"
 
 
@@ -69,6 +69,7 @@ class GeocoderService:
         ttl_days: int = 30,
         max_retries: int = 2,
         retry_delay: float = 0.2,
+        enable_nominatim_fallback: bool = True,
     ) -> None:
         self.repo = repo
         self._http_client = http_client
@@ -76,6 +77,7 @@ class GeocoderService:
         self.ttl_days = ttl_days
         self.max_retries = max_retries
         self.retry_delay = retry_delay
+        self.enable_nominatim_fallback = enable_nominatim_fallback
 
     async def geocode(
         self,
@@ -138,17 +140,21 @@ class GeocoderService:
     async def _fetch_nominatim(
         self, client: httpx.AsyncClient, url: str, query: str
     ) -> tuple[float, float, str, str]:
-        resp = await request_with_retry(
-            client,
-            "GET",
-            url,
-            params={"q": query, "format": "json", "limit": 1, "countrycodes": "es"},
-            headers={"User-Agent": _DEFAULT_USER_AGENT},
-            max_retries=self.max_retries,
-            retry_delay=self.retry_delay,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data: Any = []
+        for countrycodes in ("es", "es,pt,ad,fr"):
+            resp = await request_with_retry(
+                client,
+                "GET",
+                url,
+                params={"q": query, "format": "json", "limit": 1, "countrycodes": countrycodes},
+                headers={"User-Agent": _DEFAULT_USER_AGENT},
+                max_retries=self.max_retries,
+                retry_delay=self.retry_delay,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, list) and data:
+                break
         if not isinstance(data, list) or not data:
             raise FuelError(f"No se encontraron coordenadas para {query!r}.")
         first = data[0]
@@ -197,7 +203,9 @@ class GeocoderService:
             try:
                 return await self._fetch_photon(client, self.base_url, query)
             except (httpx.HTTPError, FuelError):
-                if owns_client and self.base_url.startswith("https://photon.komoot.io"):
+                if self.enable_nominatim_fallback and self.base_url.startswith(
+                    "https://photon.komoot.io"
+                ):
                     return await self._fetch_nominatim(client, _NOMINATIM_FALLBACK_URL, query)
                 raise
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:

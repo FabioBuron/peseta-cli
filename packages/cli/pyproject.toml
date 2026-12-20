@@ -4,11 +4,29 @@ build-backend = "hatchling.build"
 
 [project]
 name = "peseta"
-version = "0.3.0"
+version = "0.3.1"
 description = "Auditor y optimizador local-first de gastos fijos, suministros y rutas en España"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "Fabio Salgado" }]
+keywords = ["spain", "cli", "tui", "mcp", "energy", "pvpc", "cnmc", "gas", "fuel", "telco", "insurance"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Spanish",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Utilities",
+]
 dependencies = [
-    "peseta-core",
+    "peseta-core>=0.3.1,<0.4.0",
     "textual>=1.0",
     "typer>=0.15",
     "fastmcp>=2.0",
@@ -17,8 +35,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# En Bloque 2A se habilita extracción PDF, NER local y cliente LLM BYOK/Ollama.
-# Langfuse queda para Bloque 2B (Evals); el entorno base sigue libre de ML/PDF/servidor.
+# Extra opcional peseta[ai]: extracción PDF, NER local y cliente LLM BYOK/Ollama.
+# El entorno base permanece libre de deps de servidor, ML/NLP/PDF y Langfuse.
 ai = [
     "pypdfium2>=4.30",
     "presidio-analyzer>=2.2.355",
@@ -27,6 +45,12 @@ ai = [
 
 [project.scripts]
 peseta = "peseta_cli:main"
+
+[project.urls]
+Homepage = "https://github.com/FabioBuron/peseta-cli"
+Repository = "https://github.com/FabioBuron/peseta-cli"
+Issues = "https://github.com/FabioBuron/peseta-cli/issues"
+Changelog = "https://github.com/FabioBuron/peseta-cli/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/peseta_cli"]

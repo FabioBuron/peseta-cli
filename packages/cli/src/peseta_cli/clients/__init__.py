@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         chunk_date_range_monthly,
         resolve_ree_geo,
     )
-    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
 _EXPORTS: dict[str, str] = {
     "resolve_short_maps_url": "peseta_cli.clients.maps_resolver",
@@ -38,6 +38,7 @@ _EXPORTS: dict[str, str] = {
     "chunk_date_range_monthly": "peseta_cli.clients.ree",
     "resolve_ree_geo": "peseta_cli.clients.ree",
     "VpsClient": "peseta_cli.clients.vps",
+    "VpsRateLimitedError": "peseta_cli.clients.vps",
     "VpsUnavailableError": "peseta_cli.clients.vps",
 }
 
@@ -51,6 +52,7 @@ __all__ = [
     "PvpcFetchResult",
     "ReePvpcClient",
     "VpsClient",
+    "VpsRateLimitedError",
     "VpsUnavailableError",
     "chunk_date_range_monthly",
     "parse_miteco_stations",

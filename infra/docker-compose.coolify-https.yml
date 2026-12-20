@@ -1,0 +1,47 @@
+# Override Compose para exponer ÚNICAMENTE `api` por HTTPS mediante coolify-proxy (Traefik).
+# `postgres`, `valhalla` y `worker` permanecen aislados en la red interna `default`.
+#
+# Uso (tras configurar el registro DNS A hacia el VPS y PESETA_PUBLIC_DOMAIN en infra/.env):
+#   docker compose --env-file infra/.env \
+#     -f infra/docker-compose.yml \
+#     -f infra/docker-compose.coolify-https.yml \
+#     up -d api
+
+services:
+  api:
+    networks:
+      - default
+      - coolify
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=coolify"
+      # Redirección HTTP -> HTTPS
+      - "traefik.http.routers.peseta-http.rule=Host(`${PESETA_PUBLIC_DOMAIN:?Configura PESETA_PUBLIC_DOMAIN en infra/.env}`)"
+      - "traefik.http.routers.peseta-http.entrypoints=http"
+      - "traefik.http.routers.peseta-http.middlewares=peseta-https-redirect"
+      - "traefik.http.middlewares.peseta-https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.peseta-https-redirect.redirectscheme.permanent=true"
+      # Router HTTPS con Let's Encrypt (HTTP-01 gestionado por coolify-proxy)
+      - "traefik.http.routers.peseta-https.rule=Host(`${PESETA_PUBLIC_DOMAIN:?Configura PESETA_PUBLIC_DOMAIN en infra/.env}`)"
+      - "traefik.http.routers.peseta-https.entrypoints=https"
+      - "traefik.http.routers.peseta-https.tls=true"
+      - "traefik.http.routers.peseta-https.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.peseta-https.service=peseta-api"
+      - "traefik.http.routers.peseta-https.middlewares=peseta-ratelimit,peseta-security-headers"
+      # Servicio interno en puerto 8000 del contenedor
+      - "traefik.http.services.peseta-api.loadbalancer.server.port=8000"
+      # Rate limit perimetral en Traefik (complementa el sliding window por ruta de FastAPI)
+      - "traefik.http.middlewares.peseta-ratelimit.ratelimit.average=60"
+      - "traefik.http.middlewares.peseta-ratelimit.ratelimit.burst=30"
+      - "traefik.http.middlewares.peseta-ratelimit.ratelimit.period=1m"
+      # Cabeceras de seguridad perimetrales + HSTS
+      - "traefik.http.middlewares.peseta-security-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.peseta-security-headers.headers.stsIncludeSubdomains=false"
+      - "traefik.http.middlewares.peseta-security-headers.headers.stsPreload=false"
+      - "traefik.http.middlewares.peseta-security-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.peseta-security-headers.headers.frameDeny=true"
+      - "traefik.http.middlewares.peseta-security-headers.headers.referrerPolicy=no-referrer"
+
+networks:
+  coolify:
+    external: true

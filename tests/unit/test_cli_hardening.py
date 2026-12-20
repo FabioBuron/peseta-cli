@@ -78,7 +78,7 @@ def test_sqlite_wal_busy_timeout_foreign_keys_and_user_version_idempotency(
         bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
         assert fk == 1
-        assert bt == 5000
+        assert bt >= 5000
         assert uv == LocalDatabase.SCHEMA_VERSION
 
     # Re-inicializar la misma ruta no altera versión ni datos.

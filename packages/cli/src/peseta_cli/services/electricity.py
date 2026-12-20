@@ -566,7 +566,7 @@ def run_electricity_simulation(
     )
 
     from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient, resolve_ree_geo
-    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
     geo_id, _ = resolve_ree_geo(territory=territory, postal_code=resolved_cp)
     active_vps = (
@@ -591,6 +591,17 @@ def run_electricity_simulation(
                 )
             else:
                 warnings.extend(vps_warnings)
+        except VpsRateLimitedError as exc:
+            degraded_mode = True
+            retry_txt = (
+                f" Reintenta en {exc.retry_after_seconds} s."
+                if exc.retry_after_seconds is not None
+                else ""
+            )
+            warnings.append(
+                f"Límite de peticiones en VPS para PVPC (HTTP 429).{retry_txt} "
+                "Degradando a apidatos.ree.es / caché SQLite."
+            )
         except VpsUnavailableError as exc:
             degraded_mode = True
             warnings.append(
@@ -622,6 +633,7 @@ def run_electricity_simulation(
     )
 
     if active_vps is not None and not offline:
+        load_local_catalog = False
         try:
             snap_id, vps_cat_src, vps_tariffs, cnmc_fresh, cnmc_warnings = (
                 active_vps.get_electricity_tariffs()
@@ -645,12 +657,26 @@ def run_electricity_simulation(
                 catalog_source = vps_cat_src
                 catalog_updated_at = cnmc_fresh or catalog_updated_at
             warnings.extend(cnmc_warnings)
+        except VpsRateLimitedError as exc:
+            degraded_mode = True
+            load_local_catalog = True
+            retry_txt = (
+                f" Reintenta en {exc.retry_after_seconds} s."
+                if exc.retry_after_seconds is not None
+                else ""
+            )
+            warnings.append(
+                f"Límite de peticiones en VPS para tarifas CNMC (HTTP 429).{retry_txt} "
+                "Usando caché local o catálogo curado."
+            )
         except VpsUnavailableError as exc:
             degraded_mode = True
+            load_local_catalog = True
             warnings.append(
                 f"VPS no disponible para tarifas CNMC ({exc}); "
                 "usando caché local o catálogo curado."
             )
+        if load_local_catalog:
             cached_cat = database.get_stale_catalog_cache("electricity")
             if cached_cat is not None:
                 snap_id, _, cached_at, raw_lkg_json = cached_cat
