@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "LegalNoticeDeadlines": {
+      "description": "Plazos legales deterministas de preaviso (art. 22 Ley 50/1980).",
+      "properties": {
+        "days_until_cancel_deadline": {
+          "title": "Days Until Cancel Deadline",
+          "type": "integer"
+        },
+        "days_until_insurer_notice_deadline": {
+          "title": "Days Until Insurer Notice Deadline",
+          "type": "integer"
+        },
+        "expiry_date": {
+          "format": "date",
+          "title": "Expiry Date",
+          "type": "string"
+        },
+        "insurer_notice_deadline": {
+          "format": "date",
+          "title": "Insurer Notice Deadline",
+          "type": "string"
+        },
+        "legal_reference": {
+          "default": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro",
+          "title": "Legal Reference",
+          "type": "string"
+        },
+        "policyholder_cancel_deadline": {
+          "format": "date",
+          "title": "Policyholder Cancel Deadline",
+          "type": "string"
+        },
+        "reference_date": {
+          "format": "date",
+          "title": "Reference Date",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "SAFE",
+            "URGENT",
+            "WINDOW_CLOSED"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiry_date",
+        "reference_date",
+        "policyholder_cancel_deadline",
+        "insurer_notice_deadline",
+        "days_until_cancel_deadline",
+        "days_until_insurer_notice_deadline",
+        "status"
+      ],
+      "title": "LegalNoticeDeadlines",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Carta formal Markdown + metadatos legales de preaviso + checklist de envío.",
+  "properties": {
+    "checklist": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Checklist",
+      "type": "array"
+    },
+    "delivery_channel": {
+      "enum": [
+        "burofax",
+        "correo_electronico_certificado",
+        "ambos"
+      ],
+      "title": "Delivery Channel",
+      "type": "string"
+    },
+    "insurer": {
+      "title": "Insurer",
+      "type": "string"
+    },
+    "legal_deadlines": {
+      "$ref": "#/$defs/LegalNoticeDeadlines"
+    },
+    "letter_markdown": {
+      "title": "Letter Markdown",
+      "type": "string"
+    },
+    "ramo": {
+      "enum": [
+        "AUTO",
+        "HOME",
+        "HEALTH"
+      ],
+      "title": "Ramo",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "window_status": {
+      "enum": [
+        "en_plazo",
+        "urgente",
+        "fuera_de_plazo"
+      ],
+      "title": "Window Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "insurer",
+    "ramo",
+    "window_status",
+    "legal_deadlines",
+    "delivery_channel",
+    "letter_markdown",
+    "checklist"
+  ],
+  "title": "CancellationLetterResult",
+  "type": "object"
+}

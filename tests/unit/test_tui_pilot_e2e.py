@@ -68,6 +68,16 @@ def test_tui_pilot_full_navigation_detail_toggle_help_modal_and_quit() -> None:
             await pilot.press("down")
             await pilot.pause()
 
+            # 5. Pestaña Telco + cursor
+            await pilot.press("5")
+            await pilot.pause()
+            assert tabs.active == "tab-telco"
+            assert tui.query_one("#telco-table", DataTable).row_count >= 1
+            telco_detail = str(tui.query_one("#telco-detail-panel", Static).render())
+            assert "EUR" in telco_detail
+            await pilot.press("down")
+            await pilot.pause()
+
             # Modal de ayuda '?' y cierre con 'Escape'
             await pilot.press("question_mark")
             await pilot.pause()
@@ -100,6 +110,7 @@ def test_tui_pilot_responsive_terminal_sizes(size: tuple[int, int]) -> None:
                 ("2", "tab-fuel", "#fuel-kpi-route"),
                 ("3", "tab-insurance", "#ins-kpi-current"),
                 ("4", "tab-gas", "#gas-kpi-spend"),
+                ("5", "tab-telco", "#telco-kpi-best"),
             ):
                 await pilot.press(key)
                 await pilot.pause()
@@ -128,6 +139,7 @@ def test_tui_pilot_empty_and_degraded_offline_states_without_tracebacks() -> Non
                 ("2", "tab-fuel"),
                 ("3", "tab-insurance"),
                 ("4", "tab-gas"),
+                ("5", "tab-telco"),
             ):
                 await pilot.press(key)
                 await pilot.pause()

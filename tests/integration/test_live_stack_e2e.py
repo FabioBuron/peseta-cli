@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from peseta_core.fuel.models import FuelError, GeoPoint
+from peseta_core.privacy import assert_no_pii
 from peseta_server.db.memory import InMemoryServerRepository
 from peseta_server.main import create_app
 from peseta_server.routing.geocoder import GeocoderService
@@ -345,3 +346,169 @@ def test_live_edge_cases_validation_headers_and_controlled_fallback() -> None:
         err_body = fail_resp.json()
         assert "detail" in err_body
         assert "Traceback" not in fail_resp.text
+
+
+def test_live_cli_peseta_ruta_text_and_google_maps_url(tmp_path: Path) -> None:
+    """peseta ruta con ORIGEN DESTINO y con URL de Google Maps contra 127.0.0.1:8010."""
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PESETA_API_URL": API_URL,
+        "PESETA_DB_PATH": str(tmp_path / "live_cli.db"),
+    }
+    bin_path = str(ROOT_DIR / ".venv" / "bin" / "peseta")
+
+    for args in (
+        ["ruta", "Palencia", "Madrid", "--carburante", "G95E5", "--litros", "45", "--json"],
+        ["ruta", "https://www.google.com/maps/dir/Palencia/Madrid", "--json"],
+    ):
+        proc = subprocess.run(
+            [bin_path, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
+        assert proc.returncode == 0, f"{args}: {proc.stderr}"
+        assert proc.stderr == ""
+        data = json.loads(proc.stdout)
+        assert data["degraded_mode"] is False
+        assert data["source"] == "postgis+valhalla"
+        assert data["best_stop"] is not None
+
+
+def test_live_tariffs_endpoints_and_cli_luz_gas(tmp_path: Path) -> None:
+    """Verifica /v1/health, /v1/electricity/tariffs, /v1/gas/tariffs y CLI luz/gas reales."""
+    with httpx.Client(base_url=API_URL, timeout=15.0) as client:
+        r_health = client.get("/v1/health")
+        assert r_health.status_code == 200
+        h = r_health.json()
+        assert h["electricity_tariffs_count"] >= 10
+        assert h["gas_tariffs_count"] >= 10
+        assert h["electricity_catalog_source"] in {"cnmc_live", "vps_lkg", "curated_fallback"}
+        assert h["gas_catalog_source"] in {"cnmc_live", "vps_lkg", "curated_fallback"}
+        assert "postgres://" not in r_health.text and "password" not in r_health.text.lower()
+
+        r_elec = client.get("/v1/electricity/tariffs")
+        assert r_elec.status_code == 200
+        elec_body = r_elec.json()
+        assert elec_body["offer_count"] == len(elec_body["tariffs"]) >= 10
+        etag_e = r_elec.headers.get("ETag")
+        assert etag_e
+        assert (
+            client.get("/v1/electricity/tariffs", headers={"If-None-Match": etag_e}).status_code
+            == 304
+        )
+
+        r_gas = client.get("/v1/gas/tariffs", params={"peaje": "RL.2"})
+        assert r_gas.status_code == 200
+        gas_body = r_gas.json()
+        assert gas_body["toll_filter"] == "RL2"
+        assert gas_body["offer_count"] == len(gas_body["tariffs"]) >= 3
+        etag_g = r_gas.headers.get("ETag")
+        assert etag_g
+        assert (
+            client.get(
+                "/v1/gas/tariffs",
+                params={"peaje": "RL.2"},
+                headers={"If-None-Match": etag_g},
+            ).status_code
+            == 304
+        )
+
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PESETA_API_URL": API_URL,
+        "PESETA_DB_PATH": str(tmp_path / "live_tariffs_cli.db"),
+    }
+    bin_path = str(ROOT_DIR / ".venv" / "bin" / "peseta")
+
+    proc_luz = subprocess.run(
+        [
+            bin_path,
+            "luz",
+            "--kwh-p1",
+            "100",
+            "--kwh-p2",
+            "100",
+            "--kwh-p3",
+            "150",
+            "--dias",
+            "30",
+            "--top",
+            "5",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc_luz.returncode == 0, proc_luz.stderr
+    assert proc_luz.stderr == ""
+    assert_no_pii(proc_luz.stdout, context="live luz cli")
+    luz_data = json.loads(proc_luz.stdout)
+    assert luz_data["catalog_source"] in {"cnmc_live", "vps_lkg"}
+    assert len(luz_data["report"]["comparisons"]) <= 5
+
+    proc_gas = subprocess.run(
+        [bin_path, "gas", "--kwh", "1850", "--dias", "60", "--top", "5", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc_gas.returncode == 0, proc_gas.stderr
+    assert proc_gas.stderr == ""
+    assert_no_pii(proc_gas.stdout, context="live gas cli")
+    gas_data = json.loads(proc_gas.stdout)
+    assert gas_data["degraded_mode"] is False
+    assert gas_data["catalog_source"] in {"cnmc_live", "vps_lkg"}
+    assert len(gas_data["comparisons"]) <= 5
+
+
+def test_live_telco_catalog_endpoint_and_cli(tmp_path: Path) -> None:
+    """Verifica /v1/telco/catalog (ETag/304), /v1/health y `peseta telco` contra el VPS."""
+    with httpx.Client(base_url=API_URL, timeout=15.0) as client:
+        r_health = client.get("/v1/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["telco_offers_count"] >= 40
+
+        r_cat = client.get("/v1/telco/catalog")
+        assert r_cat.status_code == 200
+        body = r_cat.json()
+        assert body["offer_count"] == len(body["offers"]) >= 40
+        assert body["catalog_source"] == "curated_fallback"
+        etag = r_cat.headers.get("ETag")
+        assert etag
+        assert client.get("/v1/telco/catalog", headers={"If-None-Match": etag}).status_code == 304
+
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PESETA_API_URL": API_URL,
+        "PESETA_DB_PATH": str(tmp_path / "live_telco_cli.db"),
+    }
+    bin_path = str(ROOT_DIR / ".venv" / "bin" / "peseta")
+    proc = subprocess.run(
+        [
+            bin_path,
+            "telco",
+            "--fibra",
+            "600",
+            "--moviles",
+            "50,100",
+            "--actual",
+            "68",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert_no_pii(proc.stdout, context="live telco cli")
+    data = json.loads(proc.stdout)
+    assert data["degraded_mode"] is False
+    assert data["source"].startswith("vps:/v1/telco/catalog")
+    assert Decimal(str(data["annual_savings_eur"])) > Decimal("0")

@@ -67,7 +67,7 @@ def test_sqlite_wal_busy_timeout_foreign_keys_and_user_version_idempotency(
     """SQLite configura WAL, foreign_keys=ON, busy_timeout=5000 e idempotencia user_version."""
     db_file = tmp_path / "hardened.db"
     db = LocalDatabase(db_file)
-    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION == 1
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION >= 2
 
     with sqlite3.connect(db_file) as raw_conn:
         jm = raw_conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -79,12 +79,12 @@ def test_sqlite_wal_busy_timeout_foreign_keys_and_user_version_idempotency(
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
         assert fk == 1
         assert bt == 5000
-        assert uv == 1
+        assert uv == LocalDatabase.SCHEMA_VERSION
 
     # Re-inicializar la misma ruta no altera versión ni datos.
     db2 = LocalDatabase(db_file)
-    assert db2.get_schema_version() == 1
-    assert "policy_audits" in db2.list_tables()
+    assert db2.get_schema_version() == LocalDatabase.SCHEMA_VERSION
+    assert {"policy_audits", "user_profile", "cache_catalogs"}.issubset(db2.list_tables())
 
 
 def test_cli_validation_and_error_exit_codes_without_raw_tracebacks(

@@ -27,3 +27,19 @@ Este documento resume el modelo de amenazas, los controles fail-closed y los res
 | `uv run pip-audit --desc` | Dependencias resueltas en `uv.lock` | **0 vulnerabilidades conocidas (CVEs)** |
 | `tests/unit/test_security_and_adversarial_pii.py` | 19 casos adversariales + SQLi + QR + PDF + MCP | Todos verificados en CI local junto con idempotencia de `redact_pii` |
 | `uv export --package peseta --no-dev --no-hashes --no-header` | Árbol de instalación del cliente base | **0 dependencias prohibidas** (`fastapi`, `asyncpg`, `psycopg`, `torch`, `spacy`, `presidio`, `pypdfium2`, `fpdf2`, `langfuse`, `bandit`, `pip-audit`, `hypothesis`, `pytest-cov`) |
+
+---
+
+## 4. Re-auditoría `v0.3.0-dev` (Bloques 1–4)
+
+| Superficie nueva `v0.3.0-dev` | Control aplicado | Verificación |
+| :--- | :--- | :--- |
+| **Parser QR Gas CNMC (`gas/qr.py`)** | `https` obligatorio, dominio exacto `.cnmc.gob.es`, rechazo de credenciales/`@`/control chars y enmascarado de CUPS/CIF en errores y JSON saliente | `test_gas_qr_and_properties.py` + `test_security_and_adversarial_pii.py` |
+| **URLs Google Maps / Apple Maps (`maps_url.py`)** | *Allowlist* estricta anti-SSRF en cada salto de redirección (`follow_redirects=False`, máx. 5 saltos), rechazo de `http`/`file`/`localhost`/IPs privadas | `test_maps_url_security.py` |
+| **Optimizador `peseta telco` y `/v1/telco/catalog`** | Sin CUPS ni identificadores personales; validación estricta `0..10` líneas y `assert_no_pii` antes de persistir o emitir JSON | `test_telco_cli_and_api.py` + `test_security_and_adversarial_pii.py` |
+| **Cartas de baja art. 22 LCS (`seguros baja`)** | Marcadores seguros entre corchetes (`[DNI/NIE]`), `validate_safe_output_path` (bloquea `..`, rutas `/etc`..`/sbin`, extensiones no `.md`/`.txt` y *symlinks* relativos salientes), `PiiLeakError` priorizado con código `1` | `test_insurance_renewal_and_cancellation.py` + `test_security_and_adversarial_pii.py` |
+
+Resultados actuales (`v0.3-dev`):
+- `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`21.938` líneas escaneadas — `0 High`, `0 Medium`, `26 Low`, `0 #nosec`**.
+- `uv run pip-audit --desc`: **`No known vulnerabilities found` (`0 CVEs`)**.
+- `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`**.

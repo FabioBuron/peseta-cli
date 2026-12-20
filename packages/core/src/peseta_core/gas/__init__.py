@@ -5,8 +5,10 @@ from peseta_core.gas.models import (
     DEFAULT_PCS_KWH_PER_M3,
     DemoGasScenario,
     GasBillSimulationResult,
+    GasCatalogSource,
     GasConsumptionInput,
     GasError,
+    GasPricingMode,
     GasSimulationOutput,
     GasSubperiodBreakdown,
     GasTariff,
@@ -15,14 +17,19 @@ from peseta_core.gas.models import (
     infer_gas_toll,
     normalize_gas_toll,
 )
+from peseta_core.gas.qr import CnmcGasQrInvoice, GasQrParseError, parse_cnmc_gas_qr
 from peseta_core.gas.simulator import compare_gas_tariffs, simulate_gas_bill
 
 __all__ = [
     "DEFAULT_PCS_KWH_PER_M3",
+    "CnmcGasQrInvoice",
     "DemoGasScenario",
     "GasBillSimulationResult",
+    "GasCatalogSource",
     "GasConsumptionInput",
     "GasError",
+    "GasPricingMode",
+    "GasQrParseError",
     "GasSimulationOutput",
     "GasSubperiodBreakdown",
     "GasTariff",
@@ -32,5 +39,6 @@ __all__ = [
     "compare_gas_tariffs",
     "infer_gas_toll",
     "normalize_gas_toll",
+    "parse_cnmc_gas_qr",
     "simulate_gas_bill",
 ]

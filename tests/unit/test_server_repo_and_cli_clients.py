@@ -469,6 +469,10 @@ def test_vps_client_endpoints_errors_workers_and_optimizer_branches(
         async def _boom_pvpc(_repo: Any, _s: Any, _e: Any) -> int:
             raise TimeoutError("REE offline mock")
 
+        async def _boom_cnmc(_repo: Any, **_kw: Any) -> Any:
+            raise OSError("CNMC offline mock")
+
+        monkeypatch.setattr("peseta_server.workers.runner.fetch_and_ingest_cnmc_live", _boom_cnmc)
         monkeypatch.setattr("peseta_server.workers.runner.ingest_miteco", _boom_miteco)
         monkeypatch.setattr("peseta_server.workers.runner.ingest_pvpc_range", _boom_pvpc)
         await run_worker_cycle(repo)

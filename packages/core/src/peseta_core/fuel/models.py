@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from peseta_core.fuel_errors import FuelError, MapUrlParseError
+
 FuelType = Literal["G95E5", "G98E5", "GOA", "GOA_PLUS", "GLP"]
 
 _FUEL_ALIASES: dict[str, FuelType] = {
@@ -38,14 +40,6 @@ _FUEL_ALIASES: dict[str, FuelType] = {
     "autogas": "GLP",
     "lpg": "GLP",
 }
-
-
-class FuelError(ValueError):
-    """Error base del dominio de carburantes y optimización de rutas."""
-
-
-class MapUrlParseError(FuelError):
-    """Error tipado y accionable al interpretar una URL de Google Maps o Apple Maps."""
 
 
 def normalize_fuel_type(raw: str) -> FuelType:
@@ -175,3 +169,17 @@ class DemoFuelScenario(BaseModel):
     consumption_l_per_100km: Decimal
     remaining_range_km: Decimal | None = None
     candidates: list[StationCandidate]
+
+
+__all__ = [
+    "DemoFuelScenario",
+    "FuelError",
+    "FuelRouteOptimizationResult",
+    "FuelRouteRequest",
+    "FuelType",
+    "GeoPoint",
+    "MapUrlParseError",
+    "RankedFuelStop",
+    "StationCandidate",
+    "normalize_fuel_type",
+]

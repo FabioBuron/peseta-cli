@@ -13,11 +13,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from peseta_core.data import load_demo_profile
+from peseta_core.data import load_curated_telco_offers, load_demo_profile
 from peseta_core.electricity import parse_cnmc_qr, simulate_bill
-from peseta_core.gas import simulate_gas_bill
+from peseta_core.gas import parse_cnmc_gas_qr, simulate_gas_bill
 from peseta_core.insurance import verify_policy_grounding
 from peseta_core.privacy import DNI_LETTERS, assert_no_pii, redact_pii
+from peseta_core.telco import (
+    MobileLineRequirement,
+    TelcoOptimizationRequest,
+    optimize_telco_bundle,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -62,20 +67,11 @@ def bench_cli_cold_start(cli_runs: int) -> list[CliBenchResult]:
 
     commands: list[tuple[str, list[str]]] = [
         ("venv: peseta --version", [*prefix, "--version"]),
-        (
-            "venv: electricity --demo --json",
-            [*prefix, "electricity", "simulate", "--demo", "--json"],
-        ),
-        ("venv: gas --demo --json", [*prefix, "gas", "simulate", "--demo", "--json"]),
-        ("uv run: peseta --version", ["uv", "run", "peseta", "--version"]),
-        (
-            "uv run: electricity --demo --json",
-            ["uv", "run", "peseta", "electricity", "simulate", "--demo", "--json"],
-        ),
-        (
-            "uv run: gas --demo --json",
-            ["uv", "run", "peseta", "gas", "simulate", "--demo", "--json"],
-        ),
+        ("venv: peseta --help", [*prefix, "--help"]),
+        ("venv: peseta describe --json", [*prefix, "describe", "--json"]),
+        ("venv: luz --demo --json", [*prefix, "luz", "--demo", "--json"]),
+        ("venv: telco --demo --json", [*prefix, "telco", "--demo", "--json"]),
+        ("venv: gas --demo --json", [*prefix, "gas", "--demo", "--json"]),
     ]
 
     results: list[CliBenchResult] = []
@@ -130,8 +126,9 @@ def bench_core_throughput(iterations: int) -> list[CoreBenchResult]:
         "Factura resumen Iberia Energía. Consumo 1850.00 kWh. Importe 140.81 EUR. "
         "CP 28013 Madrid. Sin identificadores personales."
     )
-    cups_rem = 210000000000101 % 529
-    valid_cups = f"ES0021000000000101{DNI_LETTERS[cups_rem // 23]}{DNI_LETTERS[cups_rem % 23]}"
+    cups_digits = "0021000000000101"
+    cups_rem = int(cups_digits) % 529
+    valid_cups = f"ES{cups_digits}{DNI_LETTERS[cups_rem // 23]}{DNI_LETTERS[cups_rem % 23]}0F"
     dirty_payload = (
         f"Titular {valid_cups} · DNI 12345678Z · IBAN ES9121000418450200051332 · "
         "Tel 612345678 · cliente@ejemplo.es · Consumo 120 kWh."
@@ -165,9 +162,28 @@ def bench_core_throughput(iterations: int) -> list[CoreBenchResult]:
     def _run_grounding() -> None:
         verify_policy_grounding(ins_scen.current_policy, ins_scen.current_pages)
 
+    gas_qr_url = (
+        f"https://comparador.cnmc.gob.es/comparador/QRG?cups={valid_cups}"
+        "&cp=28013&p=RL2&iniF=01/11/2026&finF=31/12/2026&cf=1850&ca=8500&imp=140.81"
+    )
+    telco_offers = load_curated_telco_offers()
+    telco_req = TelcoOptimizationRequest(
+        min_fiber_mbps=600,
+        mobile_lines=[MobileLineRequirement(min_gb=50), MobileLineRequirement(min_gb=100)],
+        current_monthly_eur=Decimal("68.00"),
+    )
+
+    def _run_gas_qr() -> None:
+        parse_cnmc_gas_qr(gas_qr_url)
+
+    def _run_telco() -> None:
+        optimize_telco_bundle(telco_req, telco_offers)
+
     workloads = [
         ("Electricidad 2.0TD (simulate_bill, 168h)", _run_elec),
         ("Gas Natural TUR (simulate_gas_bill, 60d)", _run_gas),
+        ("Gas QR CNMC (parse_cnmc_gas_qr)", _run_gas_qr),
+        ("Telco combinatorio (optimize_telco_bundle)", _run_telco),
         ("PII 2-pasos (redact_pii + assert_no_pii)", _run_pii),
         ("Grounding literal (verify_policy_grounding)", _run_grounding),
     ]

@@ -9,6 +9,7 @@ from peseta_core.fiscal.gas_rules import split_gas_fiscal_subperiods
 from peseta_core.fiscal.rules import Territory, round_eur, territory_from_postal_code
 from peseta_core.gas.models import (
     GasBillSimulationResult,
+    GasCatalogSource,
     GasConsumptionInput,
     GasError,
     GasSimulationOutput,
@@ -158,8 +159,11 @@ def compare_gas_tariffs(
     *,
     consumption: GasConsumptionInput,
     tariffs: Sequence[GasTariff],
-    input_mode: Literal["demo", "kwh", "m3"],
+    input_mode: Literal["demo", "kwh", "m3", "qr", "pdf_ai"],
     source: str,
+    catalog_source: GasCatalogSource = "curated_fallback",
+    catalog_updated_at: datetime | None = None,
+    cups_masked: str | None = None,
     baseline_tariff: GasTariff | None = None,
     degraded_mode: bool = False,
     data_freshness: datetime | None = None,
@@ -289,8 +293,11 @@ def compare_gas_tariffs(
     output = GasSimulationOutput(
         input_mode=input_mode,
         source=source,
+        catalog_source=catalog_source,
+        catalog_updated_at=catalog_updated_at,
         degraded_mode=degraded_mode,
         data_freshness=data_freshness,
+        cups_masked=cups_masked,
         territory=territory,
         start_date=consumption.start_date,
         end_date=consumption.end_date,
