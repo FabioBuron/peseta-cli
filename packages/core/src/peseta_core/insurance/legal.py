@@ -21,7 +21,7 @@ def subtract_calendar_months(target: date, months: int) -> date:
         return target
 
     total_months = target.year * 12 + (target.month - 1) - months
-    if total_months < 0:
+    if total_months < 12:
         raise InsuranceError("La fecha resultante queda fuera del rango de calendario válido.")
     new_year, zero_month = divmod(total_months, 12)
     new_month = zero_month + 1

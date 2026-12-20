@@ -273,10 +273,8 @@ def parse_cnmc_gas_qr(url: str) -> CnmcGasQrInvoice:
         )
         if m3_val is None:
             raise GasQrParseError("Falta el consumo facturado ('cf' o 'm3') en el QR CNMC de gas.")
-        pcs_val = (
-            _parse_decimal_aliases(params, ("pcs", "PCS"), required=False, warnings=warnings)
-            or DEFAULT_PCS_KWH_PER_M3
-        )
+        raw_pcs = _parse_decimal_aliases(params, ("pcs", "PCS"), required=False, warnings=warnings)
+        pcs_val = DEFAULT_PCS_KWH_PER_M3 if raw_pcs is None else raw_pcs
         if pcs_val <= Decimal("0"):
             raise GasQrParseError("El parámetro 'pcs' del QR de gas debe ser mayor que 0.")
         cf_kwh = (m3_val * pcs_val).quantize(_CENT)

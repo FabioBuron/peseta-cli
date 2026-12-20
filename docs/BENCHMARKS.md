@@ -124,6 +124,46 @@ Mediciones reales tras incorporar `peseta gas` QR, worker CNMC en vivo, `peseta 
 | `POST /v1/fuel/optimize-route` | 25 | 25 | `3,20` | `5.781,32` | `7.706,82` | `7.796,01` |
 
 RAM tras la prueba de carga: `infra-api-1` `69,01 MiB / 512 MiB`, `infra-worker-1` `35,86 MiB / 512 MiB`, `infra-valhalla-1` `624,2 MiB / 2 GiB` (`30,48%`), `infra-postgres-1` `136,6 MiB / 1,5 GiB`.
-| `infra-worker-1` | `34,01 MiB / 512 MiB` | `6,64%` |
-| `infra-valhalla-1` | **`574,4 MiB / 2 GiB`** | `28,05%` |
-| `infra-postgres-1` | `135,6 MiB / 1,5 GiB` | `8,83%` |
+
+---
+
+## 5. Re-Benchmark `v0.3.1-hardening` (DP exacto `telco`, Hardening HTTP y VPS vivo)
+
+### Cold-Start CLI (media de 5 ejecuciones `.venv/bin/peseta`, `scripts/bench_core.py`)
+
+| Comando | Media (ms) | Mediana (ms) | Mín (ms) | Máx (ms) | Objetivo |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `.venv/bin/peseta --version` | **`12,5`** | `12,4` | `11,8` | `13,0` | `< 50 ms` (OK) |
+| `.venv/bin/peseta --help` | **`194,6`** | `193,6` | `191,2` | `199,0` | `< 250 ms` (OK) |
+| `.venv/bin/peseta describe --json` | **`286,9`** | `284,9` | `282,0` | `298,0` | Agente compacto |
+| `.venv/bin/peseta luz --demo --json` | **`305,9`** | `310,5` | `287,5` | `322,5` | — |
+| `.venv/bin/peseta gas --demo --json` | **`279,3`** | `277,7` | `273,4` | `288,6` | — |
+| `.venv/bin/peseta telco --demo --json` | **`290,1`** | `287,4` | `279,7` | `301,7` | — |
+
+### Throughput en Memoria de `peseta-core` (`1.000` iteraciones)
+
+| Carga | `ops/s` | `p50` (ms) | `p95` (ms) | Total (ms) |
+| :--- | ---: | ---: | ---: | ---: |
+| Electricidad 2.0TD (`simulate_bill`, 168h) | **`3.453,5`** | `0,2839` | `0,3181` | `289,6` |
+| Gas Natural TUR (`simulate_gas_bill`, 60d) | **`67.289,5`** | `0,0144` | `0,0160` | `14,9` |
+| Gas QR CNMC (`parse_cnmc_gas_qr`) | **`12.924,9`** | `0,0740` | `0,0913` | `77,4` |
+| Telco combinatorio (`optimize_telco_bundle`, 60 ofertas, 2 líneas) | **`298,8`** | `3,2200` | `3,8944` | `3.346,5` |
+| **Telco peor caso (10 líneas heterogéneas + 1000 Mbps + fijo, DP exacto)** | **`552,5`** | **`1,81`** (media) | `2,65` (máx) | `1,50` (mín) |
+| PII 2-pasos (`redact_pii` + `assert_no_pii`) | **`4.292,5`** | `0,2219` | `0,3015` | `233,0` |
+| Grounding literal (`verify_policy_grounding`) | **`6.722,8`** | `0,1371` | `0,2129` | `148,7` |
+
+### Carga `peseta-server` `v0.3.1-hardening` (tras activar rate limiter y headers ASGI)
+
+| Escenario | Req | Conc | RPS | `p50` (ms) | `p95` (ms) | `p99` (ms) | Err % |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /v1/health` | 25 | 1 | **`534,66`** | **`1,84`** | `1,93` | `1,98` | `0,00%` |
+| `GET /v1/health` | 60 | 10 | **`520,41`** | **`16,24`** | `31,74` | `32,53` | `0,00%` |
+| `POST /v1/fuel/optimize-route` | 10 | 1 | **`1,97`** | **`507,12`** | `512,57` | `512,57` | `0,00%` |
+
+*(Nota de endurecimiento: las ráfagas concurrentes de `25+` peticiones desde el gateway NAT de `infra_default` `10.0.5.1` activaron correctamente el rate limiter `429 Too Many Requests` + `Retry-After` porque `10.0.5.0/24` no se incluye por defecto en `PESETA_FORWARDED_ALLOW_IPS`, evitando spoofing desde redes Docker ajenas a `coolify` `10.0.1.0/24`.)*
+
+RAM Docker tras la prueba de carga (`v0.3.1-hardening`):
+- `infra-api-1`: `62,68 MiB / 512 MiB` (`12,24%`)
+- `infra-worker-1`: `65,32 MiB / 512 MiB` (`12,76%`)
+- `infra-valhalla-1`: `623,1 MiB / 2 GiB` (`30,42%`)
+- `infra-postgres-1`: `80,93 MiB / 1,5 GiB` (`5,27%`)
