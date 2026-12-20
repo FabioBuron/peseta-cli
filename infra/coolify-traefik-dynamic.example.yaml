@@ -1,0 +1,55 @@
+# Alternativa file-provider para Coolify Traefik (/data/coolify/proxy/dynamic/peseta-api.yaml).
+# Úsala SOLO si prefieres NO recrear la red Docker del contenedor `infra-api-1`.
+# Sustituye `api-peseta.tu-dominio.es` por tu subdominio real con registro DNS A al VPS.
+#
+# NOTA: Desde dentro del contenedor `coolify-proxy` (bridge `10.0.1.0/24`), `127.0.0.1:8010`
+# NO alcanza el host; usa el gateway del bridge Docker (`10.0.1.1:8010`) si el firewall lo permite,
+# o preferiblemente el override `infra/docker-compose.coolify-https.yml` que conecta `api`
+# a la red `coolify` por nombre de servicio.
+
+http:
+  routers:
+    peseta-http:
+      rule: "Host(`api-peseta.tu-dominio.es`)"
+      entryPoints:
+        - http
+      middlewares:
+        - peseta-https-redirect
+      service: peseta-api
+
+    peseta-https:
+      rule: "Host(`api-peseta.tu-dominio.es`)"
+      entryPoints:
+        - https
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - peseta-ratelimit
+        - peseta-security-headers
+      service: peseta-api
+
+  middlewares:
+    peseta-https-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+
+    peseta-ratelimit:
+      rateLimit:
+        average: 60
+        burst: 30
+        period: 1m
+
+    peseta-security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "no-referrer"
+
+  services:
+    peseta-api:
+      loadBalancer:
+        servers:
+          - url: "http://10.0.1.1:8010"

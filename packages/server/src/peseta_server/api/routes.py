@@ -1,5 +1,6 @@
 """Rutas HTTP FastAPI de solo lectura y optimización de carburantes."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -566,13 +567,19 @@ def build_v1_router() -> APIRouter:
             "Filtra corredor MITECO en PostGIS, calcula matriz /sources_to_targets "
             "y evalúa desvíos reales /route evitando sentido contrario en autovía."
         ),
-        responses={422: {"description": "Petición, URL de mapas o geocodificación inválida."}},
+        responses={
+            413: {"description": "Cuerpo de petición superior al límite permitido."},
+            422: {"description": "Petición, URL de mapas o geocodificación inválida."},
+            429: {"description": "Límite de peticiones por IP excedido."},
+            504: {"description": "Timeout agotado al calcular ruta."},
+        },
     )
     async def optimize_fuel_route(
         request: Request,
         body: FuelRouteRequest,
     ) -> FuelRouteOptimizationResult:
         http_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
+        route_timeout = float(getattr(request.app.state, "route_timeout_sec", 25.0))
         orchestrator = FuelRouteOrchestrator(
             repo=_get_repo(request),
             valhalla=_get_valhalla(request),
@@ -580,7 +587,12 @@ def build_v1_router() -> APIRouter:
             http_client=http_client,
         )
         try:
-            return await orchestrator.optimize(body)
+            return await asyncio.wait_for(orchestrator.optimize(body), timeout=route_timeout)
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Tiempo límite agotado ({route_timeout:.0f}s) calculando la ruta.",
+            ) from exc
         except FuelError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -589,11 +601,16 @@ def build_v1_router() -> APIRouter:
         response_model=GeocodeApiResponse,
         summary="Geocodificación cacheada en PostGIS",
         description="Resuelve direcciones o coordenadas con caché TTL en geocode_cache.",
-        responses={422: {"description": "Ubicación no encontrada o inválida."}},
+        responses={
+            422: {"description": "Ubicación no encontrada o inválida."},
+            429: {"description": "Límite de peticiones por IP excedido."},
+        },
     )
     async def geocode_query(
         request: Request,
-        q: Annotated[str, Query(min_length=1, description="Ubicación o coordenadas lat,lon.")],
+        q: Annotated[
+            str, Query(min_length=1, max_length=256, description="Ubicación o coordenadas lat,lon.")
+        ],
     ) -> GeocodeApiResponse:
         geocoder = _get_geocoder(request)
         try:

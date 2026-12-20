@@ -67,10 +67,10 @@ class GeoPoint(BaseModel):
 class FuelRouteRequest(BaseModel):
     """Petición de optimización de repostaje sobre una ruta en España."""
 
-    origin: str | None = None
-    destination: str | None = None
-    waypoints: list[str] = Field(default_factory=list)
-    maps_url: str | None = None
+    origin: str | None = Field(default=None, max_length=256)
+    destination: str | None = Field(default=None, max_length=256)
+    waypoints: list[str] = Field(default_factory=list, max_length=5)
+    maps_url: str | None = Field(default=None, max_length=4096)
     fuel_type: FuelType = "G95E5"
     liters_to_refuel: Decimal = Field(default=Decimal("40"), gt=Decimal("0"))
     consumption_l_per_100km: Decimal = Field(default=Decimal("6.5"), gt=Decimal("0"))
