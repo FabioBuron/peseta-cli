@@ -1,6 +1,8 @@
 """Repositorio SQLite local para datos privados anonimizados y cachés públicas con TTL."""
 
 import hashlib
+import json
+import logging
 import os
 import sqlite3
 from collections.abc import Iterator, Sequence
@@ -34,6 +36,8 @@ from peseta_core.profile import (
     UserProfile,
     factory_profile_snapshot,
 )
+
+logger = logging.getLogger("peseta_cli.storage.db")
 
 
 def resolve_db_path(explicit_path: Path | None = None) -> Path:
@@ -82,11 +86,11 @@ class LocalDatabase:
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = NORMAL")
         try:
             with conn:
                 yield conn
@@ -96,6 +100,7 @@ class LocalDatabase:
     def _init_schema(self) -> None:
         """Aplica migraciones idempotentes hasta SCHEMA_VERSION usando PRAGMA user_version."""
         with self._connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             row = conn.execute("PRAGMA user_version").fetchone()
             current_version = int(row[0]) if row is not None else 0
             if current_version >= self.SCHEMA_VERSION:
@@ -561,6 +566,16 @@ class LocalDatabase:
                 (kind, snapshot_id, catalog_source, ts_fetched, payload_json),
             )
 
+    def _validate_or_evict_catalog_json(self, kind: str, payload_json: str) -> str | None:
+        try:
+            json.loads(payload_json)
+            return payload_json
+        except json.JSONDecodeError:
+            logger.warning("Caché corrupta detectada en cache_catalogs (%s); se descarta.", kind)
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_catalogs WHERE kind = ?", (kind,))
+            return None
+
     def get_cached_catalog(
         self,
         kind: str,
@@ -581,14 +596,22 @@ class LocalDatabase:
             ).fetchone()
         if row is None:
             return None
-        fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        except ValueError:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_catalogs WHERE kind = ?", (kind,))
+            return None
         if current_now - fetched > timedelta(hours=ttl_hours):
+            return None
+        valid_payload = self._validate_or_evict_catalog_json(kind, str(row["payload_json"]))
+        if valid_payload is None:
             return None
         return (
             str(row["snapshot_id"]),
             str(row["catalog_source"]),
             fetched,
-            str(row["payload_json"]),
+            valid_payload,
         )
 
     def get_stale_catalog_cache(self, kind: str) -> tuple[str, str, datetime, str] | None:
@@ -604,11 +627,20 @@ class LocalDatabase:
             ).fetchone()
         if row is None:
             return None
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        except ValueError:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_catalogs WHERE kind = ?", (kind,))
+            return None
+        valid_payload = self._validate_or_evict_catalog_json(kind, str(row["payload_json"]))
+        if valid_payload is None:
+            return None
         return (
             str(row["snapshot_id"]),
             str(row["catalog_source"]),
-            datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
-            str(row["payload_json"]),
+            fetched,
+            valid_payload,
         )
 
     def save_miteco_cache(
