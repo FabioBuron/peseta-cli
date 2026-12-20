@@ -1,0 +1,332 @@
+{
+  "$defs": {
+    "CommandExample": {
+      "description": "Ejemplo ejecutable y listo para copiar de un comando.",
+      "properties": {
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "command"
+      ],
+      "title": "CommandExample",
+      "type": "object"
+    },
+    "CommandIndexEntry": {
+      "description": "Entrada ligera de un comando dentro del índice `peseta describe --json`.",
+      "properties": {
+        "legacy_aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Legacy Aliases",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "panel": {
+          "title": "Panel",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "supports_json": {
+          "default": true,
+          "title": "Supports Json",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "panel",
+        "summary"
+      ],
+      "title": "CommandIndexEntry",
+      "type": "object"
+    },
+    "CommandParameterSpec": {
+      "description": "Especificación completa de argumento posicional o flag de un comando.",
+      "properties": {
+        "allowed_values": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowed Values"
+        },
+        "default": {
+          "default": null,
+          "title": "Default"
+        },
+        "default_source": {
+          "default": "ninguno",
+          "enum": [
+            "perfil",
+            "fabrica",
+            "ninguno"
+          ],
+          "title": "Default Source",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "argument",
+            "option"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "type",
+        "description"
+      ],
+      "title": "CommandParameterSpec",
+      "type": "object"
+    },
+    "DescribeCommandResponse": {
+      "description": "Especificación exhaustiva de un comando único (`peseta describe COMANDO --json`).",
+      "properties": {
+        "autodetected_formats": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Autodetected Formats",
+          "type": "array"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "error_schema": {
+          "additionalProperties": true,
+          "title": "Error Schema",
+          "type": "object"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/CommandExample"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "exit_codes": {
+          "items": {
+            "$ref": "#/$defs/ExitCodeSpec"
+          },
+          "title": "Exit Codes",
+          "type": "array"
+        },
+        "legacy_aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Legacy Aliases",
+          "type": "array"
+        },
+        "mode": {
+          "const": "command",
+          "default": "command",
+          "title": "Mode",
+          "type": "string"
+        },
+        "output_schema": {
+          "additionalProperties": true,
+          "title": "Output Schema",
+          "type": "object"
+        },
+        "panel": {
+          "title": "Panel",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "$ref": "#/$defs/CommandParameterSpec"
+          },
+          "title": "Parameters",
+          "type": "array"
+        },
+        "privacy_and_fallback": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Privacy And Fallback",
+          "type": "array"
+        },
+        "profile_integration": {
+          "title": "Profile Integration",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "command",
+        "panel",
+        "summary",
+        "description",
+        "profile_integration",
+        "exit_codes",
+        "output_schema",
+        "error_schema"
+      ],
+      "title": "DescribeCommandResponse",
+      "type": "object"
+    },
+    "DescribeIndexResponse": {
+      "description": "Contrato ligero de índice (`peseta describe --json`) con baja densidad de tokens.",
+      "properties": {
+        "active_profile": {
+          "additionalProperties": true,
+          "title": "Active Profile",
+          "type": "object"
+        },
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/CommandIndexEntry"
+          },
+          "title": "Commands",
+          "type": "array"
+        },
+        "exit_codes": {
+          "items": {
+            "$ref": "#/$defs/ExitCodeSpec"
+          },
+          "title": "Exit Codes",
+          "type": "array"
+        },
+        "mode": {
+          "const": "index",
+          "default": "index",
+          "title": "Mode",
+          "type": "string"
+        },
+        "profile_persisted": {
+          "default": false,
+          "title": "Profile Persisted",
+          "type": "boolean"
+        },
+        "recommended_inspect_command": {
+          "default": "peseta describe COMANDO --json",
+          "title": "Recommended Inspect Command",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "commands",
+        "exit_codes",
+        "active_profile"
+      ],
+      "title": "DescribeIndexResponse",
+      "type": "object"
+    },
+    "ExitCodeSpec": {
+      "description": "Definición de código de salida CLI y su significado operativo.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "integer"
+        },
+        "meaning": {
+          "title": "Meaning",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "meaning"
+      ],
+      "title": "ExitCodeSpec",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Esquema unificado (índice o detalle de comando) para `peseta describe --json`.",
+  "discriminator": {
+    "mapping": {
+      "command": "#/$defs/DescribeCommandResponse",
+      "index": "#/$defs/DescribeIndexResponse"
+    },
+    "propertyName": "mode"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/DescribeIndexResponse"
+    },
+    {
+      "$ref": "#/$defs/DescribeCommandResponse"
+    }
+  ],
+  "title": "DescribeDocument"
+}

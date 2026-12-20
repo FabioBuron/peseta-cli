@@ -12,6 +12,7 @@ power_p2_eur_kw_year = "9.855000"
 energy_p1_eur_kwh = "0.122000"
 energy_p2_eur_kwh = "0.122000"
 energy_p3_eur_kwh = "0.122000"
+permanence_months = 0
 notes = "Precio único 24h sin permanencia (tarifa curada de referencia 2.0TD)."
 
 [[tariffs]]
@@ -24,6 +25,7 @@ power_p2_eur_kw_year = "12.400000"
 energy_p1_eur_kwh = "0.129500"
 energy_p2_eur_kwh = "0.129500"
 energy_p3_eur_kwh = "0.129500"
+permanence_months = 12
 notes = "Precio fijo 24h sin discriminación horaria."
 
 [[tariffs]]
@@ -36,6 +38,7 @@ power_p2_eur_kw_year = "7.200000"
 energy_p1_eur_kwh = "0.118000"
 energy_p2_eur_kwh = "0.118000"
 energy_p3_eur_kwh = "0.118000"
+permanence_months = 0
 notes = "Precio plano competitivo para consumos repartidos."
 
 [[tariffs]]
@@ -48,6 +51,7 @@ power_p2_eur_kw_year = "14.120000"
 energy_p1_eur_kwh = "0.184000"
 energy_p2_eur_kwh = "0.132000"
 energy_p3_eur_kwh = "0.092000"
+permanence_months = 0
 notes = "Discriminación horaria estándar P1/P2/P3."
 
 [[tariffs]]
@@ -60,6 +64,7 @@ power_p2_eur_kw_year = "11.500000"
 energy_p1_eur_kwh = "0.195000"
 energy_p2_eur_kwh = "0.138000"
 energy_p3_eur_kwh = "0.098000"
+permanence_months = 12
 notes = "Tarifa digital 3 tramos."
 
 [[tariffs]]
@@ -72,6 +77,7 @@ power_p2_eur_kw_year = "5.200000"
 energy_p1_eur_kwh = "0.172000"
 energy_p2_eur_kwh = "0.126000"
 energy_p3_eur_kwh = "0.088000"
+permanence_months = 0
 notes = "Potencia competitiva con discriminación horaria."
 
 [[tariffs]]
@@ -85,6 +91,7 @@ energy_p1_eur_kwh = "0.168000"
 energy_p2_eur_kwh = "0.124000"
 energy_p3_eur_kwh = "0.089000"
 indexed_fee_eur_month = "3.90"
+permanence_months = 0
 notes = "Coste regulado OMIE + peajes/cargos + cuota fija mensual de gestión."
 
 [[tariffs]]
@@ -98,4 +105,5 @@ energy_p1_eur_kwh = "0.165000"
 energy_p2_eur_kwh = "0.121000"
 energy_p3_eur_kwh = "0.086000"
 indexed_fee_eur_month = "4.00"
+permanence_months = 0
 notes = "Precio de coste horario más cuota mensual de 4,00 EUR."

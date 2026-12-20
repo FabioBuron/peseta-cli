@@ -2,21 +2,30 @@
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from peseta_core.data import load_curated_telco_catalog
 from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
+from peseta_core.electricity.simulator import CatalogSource, ElectricityTariff
 from peseta_core.fuel.models import FuelError, FuelRouteOptimizationResult, FuelRouteRequest
+from peseta_core.gas.models import GasError, GasTariff, normalize_gas_toll
 from peseta_core.privacy import redact_pii
+from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 from peseta_server import __version__
 from peseta_server.cache import TtlResponseCache, compute_etag, etag_matches
 from peseta_server.db.repository import CnmcOfferRecord, PvpcRow, ServerRepository
 from peseta_server.routing.geocoder import GeocoderService
 from peseta_server.routing.optimizer import FuelRouteOrchestrator
 from peseta_server.routing.valhalla import ValhallaClient
+from peseta_server.workers.cnmc import CNMC_ATTRIBUTION
+
+_DAYS_365 = Decimal("365")
+_YEAR_QUANT = Decimal("0.000001")
 
 
 class HealthResponse(BaseModel):
@@ -31,6 +40,14 @@ class HealthResponse(BaseModel):
     cnmc_lkg_at: datetime | None = None
     cnmc_lkg_available: bool = False
     cnmc_last_status: Literal["valid", "rejected"] | None = None
+    electricity_tariffs_count: int = 0
+    electricity_lkg_age_seconds: int | None = None
+    electricity_catalog_source: CatalogSource | None = None
+    gas_lkg_at: datetime | None = None
+    gas_tariffs_count: int = 0
+    gas_lkg_age_seconds: int | None = None
+    gas_catalog_source: CatalogSource | None = None
+    telco_offers_count: int = 0
     source: str = "peseta-server"
     data_freshness: datetime
     warnings: list[str] = Field(default_factory=list)
@@ -60,6 +77,41 @@ class CnmcTariffsResponse(BaseModel):
     last_attempt_status: Literal["valid", "rejected"]
     data_freshness: datetime
     source: str = "postgresql:cnmc_lkg"
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ElectricityTariffsApiResponse(BaseModel):
+    """Catálogo normalizado de ofertas eléctricas 2.0TD servido desde el VPS."""
+
+    catalog_source: CatalogSource
+    as_of: datetime
+    offer_count: int
+    tariffs: list[ElectricityTariff]
+    attribution: str = CNMC_ATTRIBUTION
+    warnings: list[str] = Field(default_factory=list)
+
+
+class GasTariffsApiResponse(BaseModel):
+    """Catálogo normalizado de ofertas de Gas Natural (TUR + mercado libre) en el VPS."""
+
+    catalog_source: CatalogSource
+    as_of: datetime
+    toll_filter: str | None = None
+    offer_count: int
+    tariffs: list[GasTariff]
+    attribution: str = CNMC_ATTRIBUTION
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TelcoCatalogApiResponse(BaseModel):
+    """Catálogo curado de tarifas de fibra, móvil y convergente en España."""
+
+    catalog_source: TelcoCatalogSource
+    as_of: datetime
+    version: str
+    offer_count: int
+    offers: list[TelcoTariffOffer]
+    notes: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -136,6 +188,20 @@ async def _serve_cached_json(
     )
 
 
+def _normalize_catalog_source(raw: str | None) -> CatalogSource | None:
+    if raw is None:
+        return None
+    if raw == "cnmc_live":
+        return "cnmc_live"
+    return "curated_fallback"
+
+
+def _age_seconds(ts: datetime | None, now: datetime) -> int | None:
+    if ts is None:
+        return None
+    return max(0, int((now - ts.astimezone(UTC)).total_seconds()))
+
+
 def build_v1_router() -> APIRouter:
     """Construye el router /v1 de FastAPI."""
     router = APIRouter(prefix="/v1", tags=["v1"])
@@ -159,6 +225,7 @@ def build_v1_router() -> APIRouter:
         health_ttl = min(_get_cache_ttl(request), 5.0)
 
         async def _build() -> HealthResponse:
+            now = datetime.now(UTC)
             db_snap = await repo.get_health()
             valhalla_ok = await valhalla.health()
             warnings: list[str] = []
@@ -170,6 +237,12 @@ def build_v1_router() -> APIRouter:
                     "Última ingesta CNMC rechazada "
                     f"({safe_err}); se mantiene el snapshot LKG anterior."
                 )
+            if db_snap.gas_last_status == "rejected":
+                safe_gas_err = redact_pii(db_snap.gas_last_error or "").redacted_text
+                warnings.append(
+                    "Última ingesta CNMC gas rechazada "
+                    f"({safe_gas_err}); se mantiene el snapshot LKG anterior."
+                )
             return HealthResponse(
                 status="ok" if (db_snap.db_ok and valhalla_ok) else "degraded",
                 version=__version__,
@@ -180,7 +253,15 @@ def build_v1_router() -> APIRouter:
                 cnmc_lkg_at=db_snap.cnmc_lkg_at,
                 cnmc_lkg_available=db_snap.cnmc_lkg_at is not None,
                 cnmc_last_status=db_snap.cnmc_last_status,
-                data_freshness=datetime.now(UTC),
+                electricity_tariffs_count=db_snap.electricity_tariffs_count,
+                electricity_lkg_age_seconds=_age_seconds(db_snap.cnmc_lkg_at, now),
+                electricity_catalog_source=_normalize_catalog_source(db_snap.electricity_source),
+                gas_lkg_at=db_snap.gas_lkg_at,
+                gas_tariffs_count=db_snap.gas_tariffs_count,
+                gas_lkg_age_seconds=_age_seconds(db_snap.gas_lkg_at, now),
+                gas_catalog_source=_normalize_catalog_source(db_snap.gas_source),
+                telco_offers_count=len(load_curated_telco_catalog().offers),
+                data_freshness=now,
                 warnings=warnings,
             )
 
@@ -282,6 +363,197 @@ def build_v1_router() -> APIRouter:
         return await _serve_cached_json(
             request,
             cache_key="v1:tariffs:cnmc",
+            ttl_seconds=ttl_seconds,
+            build_model=_build,
+        )
+
+    @router.get(
+        "/electricity/tariffs",
+        response_model=ElectricityTariffsApiResponse,
+        summary="Catálogo de tarifas eléctricas 2.0TD (CNMC LKG)",
+        description="Devuelve ofertas 2.0TD normalizadas en formato anualizado con ETag y fuente.",
+        responses={
+            304: {"description": "Sin cambios desde el último ETag."},
+            503: {"description": "Todavía no existe ningún snapshot LKG válido."},
+        },
+    )
+    async def get_electricity_tariffs(
+        request: Request,
+        sin_permanencia: Annotated[
+            bool, Query(description="Si true, filtra ofertas con permanence_months == 0.")
+        ] = False,
+        mode: Annotated[
+            Literal["fixed_24h", "three_periods", "indexed"] | None,
+            Query(description="Filtro opcional por modalidad."),
+        ] = None,
+    ) -> Response:
+        repo = _get_repo(request)
+        ttl_seconds = _get_cache_ttl(request)
+
+        async def _build() -> ElectricityTariffsApiResponse:
+            snapshot = await repo.get_active_cnmc_lkg()
+            if snapshot is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="No hay ningún snapshot de tarifas eléctricas disponible todavía.",
+                )
+            warnings: list[str] = []
+            if snapshot.last_attempt_status == "rejected":
+                warnings.append(
+                    f"Última ingesta CNMC rechazada ({snapshot.last_attempt_error}); "
+                    "sirviendo catálogo Last-Known-Good previo."
+                )
+            tariffs: list[ElectricityTariff] = []
+            for o in snapshot.offers:
+                if sin_permanencia and o.permanence_months > 0:
+                    continue
+                if mode is not None and o.mode != mode:
+                    continue
+                tariffs.append(
+                    ElectricityTariff(
+                        offer_id=o.offer_id,
+                        marketer=o.marketer,
+                        tariff_name=o.tariff_name,
+                        mode=o.mode,
+                        power_p1_eur_kw_year=(o.power_p1_day * _DAYS_365).quantize(_YEAR_QUANT),
+                        power_p2_eur_kw_year=(o.power_p2_day * _DAYS_365).quantize(_YEAR_QUANT),
+                        energy_p1_eur_kwh=o.energy_p1,
+                        energy_p2_eur_kwh=o.energy_p2,
+                        energy_p3_eur_kwh=o.energy_p3,
+                        indexed_fee_eur_month=o.indexed_fee_eur_month,
+                        permanence_months=o.permanence_months,
+                        valid_from=o.valid_from,
+                        notes=str((o.conditions_json or {}).get("notes") or ""),
+                    )
+                )
+            src = _normalize_catalog_source(snapshot.source) or "curated_fallback"
+            return ElectricityTariffsApiResponse(
+                catalog_source=src,
+                as_of=snapshot.fetched_at,
+                offer_count=len(tariffs),
+                tariffs=tariffs,
+                warnings=warnings,
+            )
+
+        return await _serve_cached_json(
+            request,
+            cache_key=f"v1:electricity:tariffs:{sin_permanencia}:{mode or 'all'}",
+            ttl_seconds=ttl_seconds,
+            build_model=_build,
+        )
+
+    @router.get(
+        "/gas/tariffs",
+        response_model=GasTariffsApiResponse,
+        summary="Catálogo de tarifas de Gas Natural (TUR BOE + mercado libre)",
+        description="Devuelve ofertas de gas natural filtrables por peaje RL.1/RL.2/RL.3 con ETag.",
+        responses={
+            304: {"description": "Sin cambios desde el último ETag."},
+            422: {"description": "Peaje de gas no válido."},
+            503: {"description": "Todavía no existe ningún snapshot LKG de gas."},
+        },
+    )
+    async def get_gas_tariffs(
+        request: Request,
+        peaje: Annotated[
+            str | None,
+            Query(description="Filtro de peaje opcional: RL.1, RL.2 o RL.3."),
+        ] = None,
+        sin_permanencia: Annotated[
+            bool, Query(description="Si true, filtra ofertas con permanence_months == 0.")
+        ] = False,
+    ) -> Response:
+        norm_toll = None
+        if peaje is not None:
+            try:
+                norm_toll = normalize_gas_toll(peaje)
+            except GasError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        repo = _get_repo(request)
+        ttl_seconds = _get_cache_ttl(request)
+
+        async def _build() -> GasTariffsApiResponse:
+            snapshot = await repo.get_active_gas_lkg(toll=norm_toll)
+            if snapshot is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="No hay ningún snapshot de tarifas de gas disponible todavía.",
+                )
+            warnings: list[str] = []
+            if snapshot.last_attempt_status == "rejected":
+                warnings.append(
+                    f"Última ingesta CNMC gas rechazada ({snapshot.last_attempt_error}); "
+                    "sirviendo catálogo Last-Known-Good previo."
+                )
+            tariffs: list[GasTariff] = []
+            for o in snapshot.offers:
+                if sin_permanencia and o.permanence_months > 0:
+                    continue
+                tariffs.append(
+                    GasTariff(
+                        offer_id=o.offer_id,
+                        marketer=o.marketer,
+                        tariff_name=o.tariff_name,
+                        tariff_type=o.tariff_type,
+                        pricing_mode=o.pricing_mode,
+                        toll=o.toll,
+                        fixed_eur_month=o.fixed_eur_month,
+                        fixed_eur_day=o.fixed_eur_day,
+                        variable_eur_kwh=o.variable_eur_kwh,
+                        permanence_months=o.permanence_months,
+                        valid_from=o.valid_from,
+                        notes=str((o.conditions_json or {}).get("notes") or ""),
+                    )
+                )
+            src = _normalize_catalog_source(snapshot.source) or "curated_fallback"
+            return GasTariffsApiResponse(
+                catalog_source=src,
+                as_of=snapshot.fetched_at,
+                toll_filter=norm_toll,
+                offer_count=len(tariffs),
+                tariffs=tariffs,
+                warnings=warnings,
+            )
+
+        return await _serve_cached_json(
+            request,
+            cache_key=f"v1:gas:tariffs:{norm_toll or 'all'}:{sin_permanencia}",
+            ttl_seconds=ttl_seconds,
+            build_model=_build,
+        )
+
+    @router.get(
+        "/telco/catalog",
+        response_model=TelcoCatalogApiResponse,
+        summary="Catálogo curado de tarifas de telecomunicaciones en España",
+        description="Devuelve ofertas de fibra, móvil y convergentes con ETag y fecha explícita.",
+        responses={304: {"description": "Sin cambios desde el último ETag."}},
+    )
+    async def get_telco_catalog(request: Request) -> Response:
+        ttl_seconds = _get_cache_ttl(request)
+
+        async def _build() -> TelcoCatalogApiResponse:
+            catalog = load_curated_telco_catalog()
+            as_of = datetime(
+                catalog.updated_at.year,
+                catalog.updated_at.month,
+                catalog.updated_at.day,
+                tzinfo=UTC,
+            )
+            return TelcoCatalogApiResponse(
+                catalog_source="curated_fallback",
+                as_of=as_of,
+                version=catalog.version,
+                offer_count=len(catalog.offers),
+                offers=catalog.offers,
+                notes=catalog.notes,
+                warnings=[],
+            )
+
+        return await _serve_cached_json(
+            request,
+            cache_key="v1:telco:catalog",
             ttl_seconds=ttl_seconds,
             build_model=_build,
         )

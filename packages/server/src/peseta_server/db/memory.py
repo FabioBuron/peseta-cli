@@ -6,12 +6,15 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
+from peseta_core.fiscal.gas_rules import GasToll
 from peseta_core.fuel.models import FuelType
 from peseta_server.db.repository import (
     CnmcLkgSnapshot,
     CnmcOfferRecord,
     CorridorStation,
     DbHealthSnapshot,
+    GasLkgSnapshot,
+    GasOfferRecord,
     GeocodeCacheEntry,
     MitecoStationRecord,
     PvpcRow,
@@ -96,10 +99,15 @@ class InMemoryServerRepository:
     def __init__(self) -> None:
         self._pvpc: dict[tuple[datetime, int], PvpcRow] = {}
         self._snapshots: list[
-            tuple[int, datetime, Literal["valid", "rejected"], int, bool, str | None]
+            tuple[int, datetime, Literal["valid", "rejected"], str, int, bool, str | None]
         ] = []
         self._offers_by_snapshot: dict[int, list[CnmcOfferRecord]] = {}
         self._next_snapshot_id = 1
+        self._gas_snapshots: list[
+            tuple[int, datetime, Literal["valid", "rejected"], str, int, bool, str | None]
+        ] = []
+        self._gas_offers_by_snapshot: dict[int, list[GasOfferRecord]] = {}
+        self._next_gas_snapshot_id = 1
         self._stations: dict[str, MitecoStationRecord] = {}
         self._price_history: dict[tuple[str, date, str], Decimal] = {}
         self._geocode_cache: dict[str, GeocodeCacheEntry] = {}
@@ -112,15 +120,24 @@ class InMemoryServerRepository:
         """Devuelve frescura agregada del estado en memoria."""
         last_pvpc = max((row.ts_utc for row in self._pvpc.values()), default=None)
         last_miteco = max((s.updated_at for s in self._stations.values()), default=None)
-        lkg_row = next((s for s in self._snapshots if s[4]), None)
+        lkg_row = next((s for s in self._snapshots if s[5]), None)
         last_row = self._snapshots[-1] if self._snapshots else None
+        gas_lkg = next((s for s in self._gas_snapshots if s[5]), None)
+        gas_last = self._gas_snapshots[-1] if self._gas_snapshots else None
         return DbHealthSnapshot(
             db_ok=True,
             last_pvpc_at=last_pvpc,
             last_miteco_at=last_miteco,
             cnmc_lkg_at=lkg_row[1] if lkg_row else None,
             cnmc_last_status=last_row[2] if last_row else None,
-            cnmc_last_error=last_row[5] if last_row else None,
+            cnmc_last_error=last_row[6] if last_row else None,
+            electricity_tariffs_count=lkg_row[4] if lkg_row else 0,
+            electricity_source=lkg_row[3] if lkg_row else None,
+            gas_lkg_at=gas_lkg[1] if gas_lkg else None,
+            gas_last_status=gas_last[2] if gas_last else None,
+            gas_last_error=gas_last[6] if gas_last else None,
+            gas_tariffs_count=gas_lkg[4] if gas_lkg else 0,
+            gas_source=gas_lkg[3] if gas_lkg else None,
         )
 
     async def upsert_pvpc_rows(self, rows: Sequence[PvpcRow]) -> int:
@@ -151,15 +168,17 @@ class InMemoryServerRepository:
         offers: Sequence[CnmcOfferRecord],
         *,
         fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
     ) -> int:
         """Promociona un nuevo snapshot LKG desactivando el anterior."""
         ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         snap_id = self._next_snapshot_id
         self._next_snapshot_id += 1
         self._snapshots = [
-            (sid, f_at, st, cnt, False, err) for sid, f_at, st, cnt, _, err in self._snapshots
+            (sid, f_at, st, src, cnt, False, err)
+            for sid, f_at, st, src, cnt, _, err in self._snapshots
         ]
-        self._snapshots.append((snap_id, ts, "valid", len(offers), True, None))
+        self._snapshots.append((snap_id, ts, "valid", source, len(offers), True, None))
         self._offers_by_snapshot[snap_id] = list(offers)
         return snap_id
 
@@ -174,22 +193,79 @@ class InMemoryServerRepository:
         ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         snap_id = self._next_snapshot_id
         self._next_snapshot_id += 1
-        self._snapshots.append((snap_id, ts, "rejected", offer_count, False, error_detail))
+        self._snapshots.append(
+            (snap_id, ts, "rejected", "cnmc_live", offer_count, False, error_detail)
+        )
         return snap_id
 
     async def get_active_cnmc_lkg(self) -> CnmcLkgSnapshot | None:
         """Devuelve el snapshot LKG activo junto con el estado del último intento."""
-        lkg = next((s for s in self._snapshots if s[4]), None)
+        lkg = next((s for s in self._snapshots if s[5]), None)
         if lkg is None:
             return None
         last_row = self._snapshots[-1]
         return CnmcLkgSnapshot(
             snapshot_id=lkg[0],
             fetched_at=lkg[1],
-            offer_count=lkg[3],
+            source=lkg[3],
+            offer_count=lkg[4],
             offers=list(self._offers_by_snapshot.get(lkg[0], [])),
             last_attempt_status=last_row[2],
-            last_attempt_error=last_row[5],
+            last_attempt_error=last_row[6],
+        )
+
+    async def record_gas_valid_snapshot(
+        self,
+        offers: Sequence[GasOfferRecord],
+        *,
+        fetched_at: datetime | None = None,
+        source: str = "curated_fallback",
+    ) -> int:
+        """Promociona un nuevo snapshot LKG de gas desactivando el anterior."""
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        snap_id = self._next_gas_snapshot_id
+        self._next_gas_snapshot_id += 1
+        self._gas_snapshots = [
+            (sid, f_at, st, src, cnt, False, err)
+            for sid, f_at, st, src, cnt, _, err in self._gas_snapshots
+        ]
+        self._gas_snapshots.append((snap_id, ts, "valid", source, len(offers), True, None))
+        self._gas_offers_by_snapshot[snap_id] = list(offers)
+        return snap_id
+
+    async def record_gas_rejected_snapshot(
+        self,
+        error_detail: str,
+        *,
+        offer_count: int = 0,
+        fetched_at: datetime | None = None,
+    ) -> int:
+        """Registra snapshot de gas rechazado preservando intacto is_lkg = TRUE."""
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        snap_id = self._next_gas_snapshot_id
+        self._next_gas_snapshot_id += 1
+        self._gas_snapshots.append(
+            (snap_id, ts, "rejected", "cnmc_live", offer_count, False, error_detail)
+        )
+        return snap_id
+
+    async def get_active_gas_lkg(self, *, toll: GasToll | None = None) -> GasLkgSnapshot | None:
+        """Devuelve el snapshot LKG activo de gas filtrado opcionalmente por peaje."""
+        lkg = next((s for s in self._gas_snapshots if s[5]), None)
+        if lkg is None:
+            return None
+        last_row = self._gas_snapshots[-1]
+        offers = list(self._gas_offers_by_snapshot.get(lkg[0], []))
+        if toll is not None:
+            offers = [o for o in offers if o.toll == toll]
+        return GasLkgSnapshot(
+            snapshot_id=lkg[0],
+            fetched_at=lkg[1],
+            source=lkg[3],
+            offer_count=len(offers) if toll is not None else lkg[4],
+            offers=offers,
+            last_attempt_status=last_row[2],
+            last_attempt_error=last_row[6],
         )
 
     async def upsert_miteco_stations(

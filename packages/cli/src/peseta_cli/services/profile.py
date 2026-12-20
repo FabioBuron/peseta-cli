@@ -1,0 +1,103 @@
+"""Orquestación de lectura, configuración y reseteo del perfil de usuario local."""
+
+from __future__ import annotations
+
+import os
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import (
+    ProfileSnapshot,
+    ProfileValidationError,
+    factory_profile_snapshot,
+    normalize_bono_social,
+    normalize_profile_fuel,
+    normalize_profile_territory,
+)
+
+if TYPE_CHECKING:
+    from peseta_cli.storage.db import LocalDatabase
+
+
+def _candidate_db_path(explicit_path: Path | None = None) -> Path:
+    if explicit_path is not None:
+        return explicit_path
+    if env_path := os.environ.get("PESETA_DB_PATH"):
+        return Path(env_path)
+    xdg_base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+    return xdg_base / "peseta" / "peseta.db"
+
+
+def load_profile_readonly(db_path: Path | None = None) -> ProfileSnapshot:
+    """Lee el perfil guardado si la base SQLite existe; si no, devuelve defaults de fábrica."""
+    target = _candidate_db_path(db_path)
+    if not target.is_file():
+        return factory_profile_snapshot()
+
+    from peseta_cli.storage.db import LocalDatabase
+
+    return LocalDatabase(target).get_user_profile()
+
+
+def show_profile(*, db: LocalDatabase | None = None) -> ProfileSnapshot:
+    """Devuelve el estado actual del perfil local (persistido o fábrica)."""
+    if db is not None:
+        return db.get_user_profile()
+    return load_profile_readonly()
+
+
+def configure_profile(
+    *,
+    territorio: str | None = None,
+    bono_social: str | None = None,
+    carburante: str | None = None,
+    consumo_l_100km: Decimal | None = None,
+    litros_repostaje: Decimal | None = None,
+    potencia_p1_kw: Decimal | None = None,
+    potencia_p2_kw: Decimal | None = None,
+    db: LocalDatabase | None = None,
+) -> ProfileSnapshot:
+    """Valida y persiste parcialmente los campos indicados en el perfil singleton SQLite."""
+    updates: dict[str, Any] = {}
+    if territorio is not None:
+        updates["territorio"] = normalize_profile_territory(territorio)
+    if bono_social is not None:
+        updates["bono_social"] = normalize_bono_social(bono_social)
+    if carburante is not None:
+        updates["carburante"] = normalize_profile_fuel(carburante)
+    if consumo_l_100km is not None:
+        updates["consumo_l_100km"] = consumo_l_100km
+    if litros_repostaje is not None:
+        updates["litros_repostaje"] = litros_repostaje
+    if potencia_p1_kw is not None:
+        updates["potencia_p1_kw"] = potencia_p1_kw
+    if potencia_p2_kw is not None:
+        updates["potencia_p2_kw"] = potencia_p2_kw
+
+    if not updates:
+        raise ProfileValidationError(
+            "Debes indicar al menos un campo a configurar "
+            "(--territorio, --bono-social, --carburante, --consumo, --litros, "
+            "--potencia-p1 o --potencia-p2)."
+        )
+
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    snap = database.upsert_user_profile(updates)
+    assert_no_pii(snap.model_dump_json(), context="profile configure")
+    return snap
+
+
+def reset_profile(*, db: LocalDatabase | None = None) -> ProfileSnapshot:
+    """Restaura los valores de fábrica eliminando el perfil personalizado en SQLite."""
+    target = _candidate_db_path()
+    if db is None and not target.is_file():
+        return factory_profile_snapshot()
+
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    return database.reset_user_profile()

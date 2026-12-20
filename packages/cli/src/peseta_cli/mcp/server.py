@@ -12,12 +12,14 @@ from fastmcp import FastMCP
 from peseta_cli.services.electricity import run_electricity_simulation
 from peseta_cli.services.fuel import run_fuel_optimization
 from peseta_cli.services.gas import run_gas_simulation
-from peseta_cli.services.insurance import run_insurance_audit
+from peseta_cli.services.insurance import run_insurance_audit, run_insurance_renewal_comparison
+from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult, normalize_fuel_type
 from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError, GasSimulationOutput
-from peseta_core.insurance import InsuranceAuditResult
+from peseta_core.insurance import InsuranceAuditResult, InsuranceRenewalComparisonResult
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.telco import TelcoOptimizationOutput
 
 
 def _configure_stderr_logging() -> None:
@@ -182,6 +184,73 @@ def simulate_gas_tur(
     return response.to_safe_dict()
 
 
+def optimize_telco_bundle(
+    demo: bool = False,
+    min_fiber_mbps: int = 600,
+    mobile_lines: str = "50,100",
+    needs_landline: bool = False,
+    no_permanence_only: bool = False,
+    include_promos: bool = False,
+    current_monthly_eur: float | None = None,
+    top_n: int = 5,
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Optimiza combinaciones de fibra, fijo y líneas móviles devolviendo McpToolResponse."""
+    out = run_telco_optimization(
+        demo=demo,
+        min_fiber_mbps=min_fiber_mbps,
+        mobile_lines=parse_mobile_lines_spec(mobile_lines) if not demo else None,
+        needs_landline=needs_landline,
+        no_permanence_only=no_permanence_only,
+        include_promos=include_promos,
+        current_monthly_eur=(
+            Decimal(str(current_monthly_eur)) if current_monthly_eur is not None else None
+        ),
+        top_n=top_n,
+        offline=offline,
+    )
+    response = McpToolResponse[TelcoOptimizationOutput](
+        data=out,
+        data_freshness=out.catalog_updated_at,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=out.assumptions,
+        warnings=out.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def compare_insurance_renewals(
+    demo: bool = False,
+    previous_pdf: str | None = None,
+    current_pdf: str | None = None,
+    line_of_business: str = "auto",
+    reference_date: str | None = None,
+) -> dict[str, Any]:
+    """Compara renovación de seguro frente a la póliza del año anterior sin PII."""
+    from datetime import UTC, datetime
+
+    ref_dt = date.fromisoformat(reference_date.strip()) if reference_date else None
+    result = run_insurance_renewal_comparison(
+        demo=demo,
+        previous_pdf=Path(previous_pdf) if previous_pdf else None,
+        current_pdf=Path(current_pdf) if current_pdf else None,
+        line=line_of_business,
+        reference_date=ref_dt,
+    )
+    response = McpToolResponse[InsuranceRenewalComparisonResult](
+        data=result,
+        data_freshness=datetime.now(UTC),
+        source=result.source,
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=result.assumptions,
+        warnings=result.warnings,
+    )
+    return response.to_safe_dict()
+
+
 def create_mcp_server() -> FastMCP:
     """Construye la instancia de FastMCP con todas las tools registradas."""
     server = FastMCP("peseta")
@@ -189,6 +258,8 @@ def create_mcp_server() -> FastMCP:
     server.tool()(optimize_fuel_route)
     server.tool()(audit_insurance_policies)
     server.tool()(simulate_gas_tur)
+    server.tool()(optimize_telco_bundle)
+    server.tool()(compare_insurance_renewals)
     return server
 
 

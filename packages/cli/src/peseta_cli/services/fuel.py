@@ -9,7 +9,6 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
@@ -18,14 +17,14 @@ from peseta_core.fuel import (
     FuelError,
     FuelRouteOptimizationResult,
     FuelRouteRequest,
-    FuelType,
     GeoPoint,
-    MapUrlParseError,
     StationCandidate,
+    normalize_fuel_type,
     optimize_fuel_stops,
     parse_maps_url,
 )
 from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import profile_fuel_to_core
 
 if TYPE_CHECKING:
     import httpx
@@ -34,7 +33,6 @@ if TYPE_CHECKING:
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
 
-_SHORT_HOSTS = frozenset({"maps.app.goo.gl", "goo.gl"})
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 _EARTH_RADIUS_M = 6_371_000.0
 _ORS_BASE = "https://api.openrouteservice.org"
@@ -59,35 +57,10 @@ def render_qr_unicode(url: str) -> str:
 
 
 def expand_maps_short_url(url: str, *, http_client: httpx.Client | None = None) -> str:
-    """Sigue redirecciones HTTP de enlaces cortos de Maps sin hacer scraping HTML."""
-    import httpx
+    """Sigue redirecciones HTTP de enlaces cortos de Maps validando anti-SSRF en cada salto."""
+    from peseta_cli.clients.maps_resolver import resolve_short_maps_url
 
-    current = url.strip()
-    host = (urlparse(current).hostname or "").lower()
-    if host not in _SHORT_HOSTS:
-        return current
-
-    owns_client = http_client is None
-    client = http_client or httpx.Client(timeout=8.0)
-    try:
-        for _ in range(5):
-            resp = client.get(current, follow_redirects=False)
-            if resp.is_redirect and "location" in resp.headers:
-                current = str(resp.headers["location"])
-                next_host = (urlparse(current).hostname or "").lower()
-                if "consent.google." in next_host:
-                    return current
-                continue
-            return current
-    except httpx.HTTPError as exc:
-        raise MapUrlParseError(
-            f"No se pudo expandir el enlace corto {url!r}: {exc}. "
-            "Indica la ruta manualmente con --from y --to."
-        ) from exc
-    finally:
-        if owns_client:
-            client.close()
-    return current
+    return resolve_short_maps_url(url, http_client=http_client)
 
 
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -300,9 +273,9 @@ def run_fuel_optimization(
     destination: str | None = None,
     waypoints: list[str] | None = None,
     maps_url: str | None = None,
-    fuel_type: FuelType = "G95E5",
-    liters_to_refuel: Decimal = Decimal("40"),
-    consumption_l_per_100km: Decimal = Decimal("6.5"),
+    fuel_type: str | None = None,
+    liters_to_refuel: Decimal | None = None,
+    consumption_l_per_100km: Decimal | None = None,
     remaining_range_km: Decimal | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
     include_qr: bool = True,
@@ -351,6 +324,23 @@ def run_fuel_optimization(
             qr_unicode=qr_text,
         )
 
+    from peseta_cli.services.profile import load_profile_readonly
+
+    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    resolved_fuel = (
+        normalize_fuel_type(fuel_type)
+        if fuel_type is not None
+        else profile_fuel_to_core(profile_snap.profile.carburante)
+    )
+    resolved_liters = (
+        liters_to_refuel if liters_to_refuel is not None else profile_snap.profile.litros_repostaje
+    )
+    resolved_consumption = (
+        consumption_l_per_100km
+        if consumption_l_per_100km is not None
+        else profile_snap.profile.consumo_l_100km
+    )
+
     effective_url = maps_url
     if effective_url is not None:
         effective_url = expand_maps_short_url(effective_url, http_client=expand_http_client)
@@ -362,9 +352,9 @@ def run_fuel_optimization(
         destination=destination,
         waypoints=waypoints or [],
         maps_url=effective_url,
-        fuel_type=fuel_type,
-        liters_to_refuel=liters_to_refuel,
-        consumption_l_per_100km=consumption_l_per_100km,
+        fuel_type=resolved_fuel,
+        liters_to_refuel=resolved_liters,
+        consumption_l_per_100km=resolved_consumption,
         remaining_range_km=remaining_range_km,
         time_value_eur_h=time_value_eur_h,
     )

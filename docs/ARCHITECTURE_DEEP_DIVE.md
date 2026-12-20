@@ -113,3 +113,14 @@ flowchart LR
 - **Arranque rápido y aislamiento de dependencias:**
   - `peseta_cli` carga perezosamente `textual`, `fastmcp`, `segno`, `httpx`, `rich.table` y `peseta_cli.ai` mediante PEP 562 (`__getattr__`) y `TYPE_CHECKING`, reduciendo el tiempo de importación de `peseta_cli.cli` de `1.162 ms` a `42,5 ms` (`peseta --version` en `~184 ms`).
   - El export base (`uv export --package peseta --no-dev`) permanece aislado de `peseta-server`, `pypdfium2`, `spacy`, `presidio-analyzer`, `langfuse`, `hypothesis` y `pytest-cov`.
+
+---
+
+## 6. Ampliaciones `v0.3.0-dev` (Bloques 1–4)
+
+- **QR de Gas CNMC (`packages/core/src/peseta_core/gas/qr.py`):** parser determinista puro con validación anti-*host spoofing* y autodetección posicional en `peseta gas`.
+- **Ingesta diaria CNMC en vivo (`packages/server/src/peseta_server/workers/cnmc.py`):** consulta diaria (`07:00 Europe/Madrid`) a `/api/APIPublica/ofertas` y `/parametros?fecha=dd/MM/yyyy` con `CnmcCircuitBreaker` y preservación LKG (`128` ofertas eléctricas 2.0TD + `193` ofertas de gas en el VPS vivo).
+- **Esquema SQLite local `user_version = 4`:** `user_supplies`/`invoices_parsed`/`cache_pvpc`/`cache_cnmc_lkg` (v1), `user_profile` (v2), `cache_catalogs` (v3) y `telco_optimizations` (v4).
+- **Optimizador combinatorio `peseta_core.telco`:** búsqueda exacta *branch-and-bound* (`0..10` líneas móviles) sobre 60 ofertas en 11 operadores españoles, exponiendo comparativa operador único vs *split* multioperador y separando 1er año (promos) vs cuota definitiva.
+- **Seguros `comparar` y `baja` (art. 22 LCS):** comparador interanual `compare_insurance_renewals` y generador formal `generate_cancellation_letter` con validación segura de rutas (`validate_safe_output_path`) y prioridad `PiiLeakError` (`exit 1`).
+- **Superficies unificadas:** `peseta informe --demo` (`2.163,50 EUR/año` en 5 verticales), 6 tools MCP en `stdio`, 5.ª pestaña `Telco` en Textual + 6 capturas SVG y 11 JSON Schemas versionados en `docs/schemas/`.

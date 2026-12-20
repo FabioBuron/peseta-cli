@@ -8,11 +8,19 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from peseta_core.electricity.simulator import ElectricitySimulationOutput, SimulationReport
+from peseta_core.describe import DescribeDocument
+from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult
 from peseta_core.gas.models import GasSimulationOutput
-from peseta_core.insurance.models import InsuranceAuditResult
+from peseta_core.insurance import (
+    CancellationLetterResult,
+    InsuranceAuditResult,
+    InsuranceRenewalComparisonResult,
+)
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.profile import ProfileSnapshot
+from peseta_core.reporting import ReportJsonOutput
+from peseta_core.telco import TelcoOptimizationOutput
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SCHEMAS_DIR = ROOT_DIR / "docs" / "schemas"
@@ -21,9 +29,14 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("electricity.schema.json", ElectricitySimulationOutput),
     ("gas.schema.json", GasSimulationOutput),
     ("fuel.schema.json", FuelRouteOptimizationResult),
+    ("telco.schema.json", TelcoOptimizationOutput),
     ("insurance.schema.json", InsuranceAuditResult),
-    ("report.schema.json", SimulationReport),
+    ("insurance_renewal.schema.json", InsuranceRenewalComparisonResult),
+    ("cancellation.schema.json", CancellationLetterResult),
+    ("report.schema.json", ReportJsonOutput),
     ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
+    ("profile.schema.json", ProfileSnapshot),
+    ("describe.schema.json", DescribeDocument),
 )
 
 

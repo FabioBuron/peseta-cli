@@ -1,0 +1,415 @@
+{
+  "$defs": {
+    "CoverageChange": {
+      "description": "Diferencia detectada en una cobertura concreta entre póliza previa y renovación.",
+      "properties": {
+        "change_kind": {
+          "enum": [
+            "added",
+            "removed",
+            "limit_increased",
+            "limit_decreased",
+            "deductible_changed"
+          ],
+          "title": "Change Kind",
+          "type": "string"
+        },
+        "coverage_key": {
+          "title": "Coverage Key",
+          "type": "string"
+        },
+        "current_capital_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Capital Eur"
+        },
+        "current_deductible_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Deductible Eur"
+        },
+        "details": {
+          "title": "Details",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "previous_capital_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Capital Eur"
+        },
+        "previous_deductible_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Deductible Eur"
+        }
+      },
+      "required": [
+        "coverage_key",
+        "name",
+        "change_kind",
+        "details"
+      ],
+      "title": "CoverageChange",
+      "type": "object"
+    },
+    "ExclusionChange": {
+      "description": "Exclusión añadida o eliminada respecto al periodo anterior.",
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "change_kind": {
+          "enum": [
+            "added",
+            "removed"
+          ],
+          "title": "Change Kind",
+          "type": "string"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "change_kind",
+        "category",
+        "summary",
+        "severity"
+      ],
+      "title": "ExclusionChange",
+      "type": "object"
+    },
+    "LegalNoticeDeadlines": {
+      "description": "Plazos legales deterministas de preaviso (art. 22 Ley 50/1980).",
+      "properties": {
+        "days_until_cancel_deadline": {
+          "title": "Days Until Cancel Deadline",
+          "type": "integer"
+        },
+        "days_until_insurer_notice_deadline": {
+          "title": "Days Until Insurer Notice Deadline",
+          "type": "integer"
+        },
+        "expiry_date": {
+          "format": "date",
+          "title": "Expiry Date",
+          "type": "string"
+        },
+        "insurer_notice_deadline": {
+          "format": "date",
+          "title": "Insurer Notice Deadline",
+          "type": "string"
+        },
+        "legal_reference": {
+          "default": "Art. 22 Ley 50/1980, de 8 de octubre, de Contrato de Seguro",
+          "title": "Legal Reference",
+          "type": "string"
+        },
+        "policyholder_cancel_deadline": {
+          "format": "date",
+          "title": "Policyholder Cancel Deadline",
+          "type": "string"
+        },
+        "reference_date": {
+          "format": "date",
+          "title": "Reference Date",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "SAFE",
+            "URGENT",
+            "WINDOW_CLOSED"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiry_date",
+        "reference_date",
+        "policyholder_cancel_deadline",
+        "insurer_notice_deadline",
+        "days_until_cancel_deadline",
+        "days_until_insurer_notice_deadline",
+        "status"
+      ],
+      "title": "LegalNoticeDeadlines",
+      "type": "object"
+    },
+    "PremiumDelta": {
+      "description": "Variación económica interanual de prima.",
+      "properties": {
+        "current_eur": {
+          "title": "Current Eur",
+          "type": "string"
+        },
+        "delta_eur": {
+          "title": "Delta Eur",
+          "type": "string"
+        },
+        "delta_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delta Pct"
+        },
+        "previous_eur": {
+          "title": "Previous Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "previous_eur",
+        "current_eur",
+        "delta_eur"
+      ],
+      "title": "PremiumDelta",
+      "type": "object"
+    },
+    "SublimitChange": {
+      "description": "Diferencia en capitales asegurados / sublímites.",
+      "properties": {
+        "current_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Eur"
+        },
+        "delta_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delta Eur"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "previous_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Eur"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "SublimitChange",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Resultado estructurado de comparar una renovación frente a la póliza del año anterior.",
+  "properties": {
+    "action_recommendation": {
+      "enum": [
+        "renovar",
+        "negociar",
+        "cancelar_urgente",
+        "fuera_de_plazo"
+      ],
+      "title": "Action Recommendation",
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "coverage_changes": {
+      "items": {
+        "$ref": "#/$defs/CoverageChange"
+      },
+      "title": "Coverage Changes",
+      "type": "array"
+    },
+    "current_expiry_date": {
+      "format": "date",
+      "title": "Current Expiry Date",
+      "type": "string"
+    },
+    "current_product": {
+      "title": "Current Product",
+      "type": "string"
+    },
+    "exclusion_changes": {
+      "items": {
+        "$ref": "#/$defs/ExclusionChange"
+      },
+      "title": "Exclusion Changes",
+      "type": "array"
+    },
+    "general_deductible_current_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "General Deductible Current Eur"
+    },
+    "general_deductible_delta_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "General Deductible Delta Eur"
+    },
+    "general_deductible_previous_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "General Deductible Previous Eur"
+    },
+    "insurer": {
+      "title": "Insurer",
+      "type": "string"
+    },
+    "legal_deadlines": {
+      "$ref": "#/$defs/LegalNoticeDeadlines"
+    },
+    "line_of_business": {
+      "enum": [
+        "AUTO",
+        "HOME",
+        "HEALTH"
+      ],
+      "title": "Line Of Business",
+      "type": "string"
+    },
+    "premium_delta": {
+      "$ref": "#/$defs/PremiumDelta"
+    },
+    "previous_expiry_date": {
+      "format": "date",
+      "title": "Previous Expiry Date",
+      "type": "string"
+    },
+    "previous_product": {
+      "title": "Previous Product",
+      "type": "string"
+    },
+    "recommendation_reason": {
+      "title": "Recommendation Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "default": "manual",
+      "title": "Source",
+      "type": "string"
+    },
+    "sublimit_changes": {
+      "items": {
+        "$ref": "#/$defs/SublimitChange"
+      },
+      "title": "Sublimit Changes",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "line_of_business",
+    "insurer",
+    "previous_product",
+    "current_product",
+    "previous_expiry_date",
+    "current_expiry_date",
+    "premium_delta",
+    "legal_deadlines",
+    "action_recommendation",
+    "recommendation_reason"
+  ],
+  "title": "InsuranceRenewalComparisonResult",
+  "type": "object"
+}

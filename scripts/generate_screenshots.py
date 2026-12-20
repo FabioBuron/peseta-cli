@@ -1,8 +1,9 @@
-"""Script reproducible para generar las 5 capturas SVG de la TUI (--demo, 120x36)."""
+"""Script reproducible para generar las 6 capturas SVG de la TUI (--demo, 120x36)."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from peseta_cli.tui import PesetaApp
@@ -15,15 +16,19 @@ _TAB_CAPTURES: tuple[tuple[str, str], ...] = (
     ("2", "fuel.svg"),
     ("3", "insurance.svg"),
     ("4", "gas.svg"),
+    ("5", "telco.svg"),
 )
+_RICH_TERMINAL_ID_RE = re.compile(r"terminal-\d+-")
 
 
 def _save_and_verify_svg(app: PesetaApp, filename: str, output_dir: Path) -> Path:
     dest = Path(app.save_screenshot(filename=filename, path=str(output_dir)))
-    svg_text = dest.read_text(encoding="utf-8")
+    slug = Path(filename).stem.replace("_", "-")
+    svg_text = _RICH_TERMINAL_ID_RE.sub(f"terminal-{slug}-", dest.read_text(encoding="utf-8"))
     if "<svg" not in svg_text:
         raise RuntimeError(f"La captura {dest} no contiene un SVG válido.")
     assert_no_pii(svg_text, context=f"TUI screenshot {filename}")
+    dest.write_text(svg_text, encoding="utf-8")
     return dest
 
 

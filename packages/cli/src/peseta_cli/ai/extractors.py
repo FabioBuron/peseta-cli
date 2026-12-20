@@ -9,9 +9,14 @@ from peseta_cli.ai.errors import AiPipelineError, GroundingValidationError
 from peseta_cli.ai.pdf import extract_pdf_pages
 from peseta_cli.ai.privacy import LocalNerRedactor, redact_pages_two_layer
 from peseta_cli.ai.providers import StructuredLlmClient
-from peseta_core.insurance.grounding import verify_invoice_pdf_grounding, verify_policy_grounding
+from peseta_core.insurance.grounding import (
+    verify_gas_invoice_pdf_grounding,
+    verify_invoice_pdf_grounding,
+    verify_policy_grounding,
+)
 from peseta_core.insurance.models import (
     CoverageItem,
+    GasInvoicePdfExtracted,
     GroundingReport,
     InsurancePolicyExtracted,
     InvoicePdfExtracted,
@@ -242,6 +247,73 @@ def extract_invoice_from_pdf(
     """Extrae una factura eléctrica 2.0TD desde PDF cuando no se dispone de QR CNMC."""
     pages = extract_pdf_pages(pdf_path)
     return extract_invoice_from_pages(
+        pages,
+        llm_client=llm_client,
+        ner_redactor=ner_redactor,
+    )
+
+
+def build_gas_invoice_extraction_prompts(
+    redacted_pages: Mapping[int, str],
+) -> tuple[str, str]:
+    """Construye prompts de facturas de Gas Natural PDF sin QR para extracción con grounding."""
+    schema_json = json.dumps(GasInvoicePdfExtracted.model_json_schema(), ensure_ascii=False)
+    system_prompt = (
+        "Eres un auditor de facturas de gas natural en España. "
+        "Extrae fechas de facturación, consumo facturado en kWh, peaje (RL1/RL2/RL3), "
+        "código postal, alquiler de contador e importe total si constan.\n"
+        "REGLAS ESTRICTAS:\n"
+        "1. Cada campo con cita exige 'source_quote' COPIADO LITERALMENTE de 'page_number'.\n"
+        "2. Usa punto decimal JSON estándar en 'value' manteniendo el texto original en "
+        "'source_quote'.\n"
+        f"JSON Schema obligatorio:\n{schema_json}"
+    )
+    user_prompt = _format_pages_prompt(
+        redacted_pages,
+        "Extrae los datos de facturación de la siguiente factura PDF de gas natural:",
+    )
+    return system_prompt, user_prompt
+
+
+def extract_gas_invoice_from_pages(
+    pages: Mapping[int, str],
+    *,
+    llm_client: StructuredLlmClient,
+    ner_redactor: LocalNerRedactor | None = None,
+) -> tuple[GasInvoicePdfExtracted, GroundingReport, list[str]]:
+    """Extrae datos de factura de gas natural sin QR con redacción PII 2 capas y grounding."""
+    redacted_pages, redaction_warnings = redact_pages_two_layer(
+        pages,
+        allow_external_llm=not llm_client.is_local,
+        ner_redactor=ner_redactor,
+    )
+
+    system_prompt, user_prompt = build_gas_invoice_extraction_prompts(redacted_pages)
+    assert_no_pii(user_prompt, context="prompt saliente de factura gas PDF")
+
+    extracted = llm_client.extract_structured(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        response_model=GasInvoicePdfExtracted,
+    )
+
+    report = verify_gas_invoice_pdf_grounding(extracted, redacted_pages)
+    if not report.all_verified:
+        raise GroundingValidationError(report)
+
+    assert_no_pii(extracted.model_dump_json(), context="salida estructurada de factura gas PDF")
+    return extracted, report, redaction_warnings
+
+
+def extract_gas_invoice_from_pdf(
+    pdf_path: Path,
+    *,
+    llm_client: StructuredLlmClient,
+    ner_redactor: LocalNerRedactor | None = None,
+) -> tuple[GasInvoicePdfExtracted, GroundingReport, list[str]]:
+    """Extrae una factura de gas natural desde PDF con pipeline peseta[ai] fail-closed."""
+    pages = extract_pdf_pages(pdf_path)
+    return extract_gas_invoice_from_pages(
         pages,
         llm_client=llm_client,
         ner_redactor=ner_redactor,

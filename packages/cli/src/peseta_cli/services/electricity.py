@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -13,6 +13,7 @@ from peseta_core.data import load_curated_catalog, load_demo_profile
 from peseta_core.electricity import (
     MADRID_TZ,
     BillSimulationResult,
+    CatalogSource,
     CnmcQrInvoice,
     DatadisHourlyDataset,
     DatadisMaximeterDataset,
@@ -29,6 +30,12 @@ from peseta_core.electricity import (
 )
 from peseta_core.fiscal import round_eur, territory_from_postal_code
 from peseta_core.privacy import assert_no_pii
+from peseta_core.profile import (
+    normalize_bono_social,
+    normalize_profile_territory,
+    profile_bono_social_params,
+    profile_territory_to_postal_code,
+)
 
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
@@ -151,6 +158,13 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
     output = ElectricitySimulationOutput(
         input_mode="demo",
         source=f"demo.json + {curated.source}:{curated.version}",
+        catalog_source="demo",
+        catalog_updated_at=datetime(
+            curated.updated_at.year,
+            curated.updated_at.month,
+            curated.updated_at.day,
+            tzinfo=UTC,
+        ),
         degraded_mode=False,
         data_freshness=datetime(
             curated.updated_at.year,
@@ -226,10 +240,20 @@ def run_electricity_simulation(
     pdf_invoice_path: Path | None = None,
     datadis_hourly_path: Path | None = None,
     datadis_maximeter_path: Path | None = None,
+    kwh_p1: Decimal | None = None,
+    kwh_p2: Decimal | None = None,
+    kwh_p3: Decimal | None = None,
+    billing_days: int = 30,
+    current_bill_eur: Decimal | None = None,
     power_p1_kw: Decimal | None = None,
     power_p2_kw: Decimal | None = None,
-    postal_code: str = "28013",
+    postal_code: str | None = None,
+    territorio: str | None = None,
+    bono_social: str | None = None,
     offline: bool = False,
+    top_n: int = 10,
+    sin_permanencia: bool = False,
+    solo_regulada: bool = False,
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -238,14 +262,66 @@ def run_electricity_simulation(
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
 ) -> ElectricitySimulationBundle:
-    """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR o CSV Datadis."""
+    """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR, CSV Datadis o consumo manual."""
+    if top_n < 1:
+        raise ElectricityError("--top debe ser mayor o igual que 1.")
     if demo:
-        return _run_demo_simulation()
-
-    if qr_input is None and datadis_hourly_path is None and pdf_invoice_path is None:
-        raise ElectricityError(
-            "Debes indicar --demo, --qr, --pdf o --datadis-hourly para simular electricidad."
+        bundle = _run_demo_simulation()
+        if (
+            not sin_permanencia
+            and not solo_regulada
+            and top_n >= len(bundle.output.report.comparisons)
+        ):
+            return bundle
+        rep = bundle.output.report
+        filtered = [
+            item
+            for item in rep.comparisons
+            if (not sin_permanencia or item.permanence_months == 0)
+            and (not solo_regulada or item.mode == "pvpc")
+        ]
+        re_ranked = [
+            item.model_copy(update={"rank": idx}) for idx, item in enumerate(filtered, start=1)
+        ]
+        sliced = re_ranked[:top_n]
+        new_best = sliced[0] if sliced else None
+        new_rep = rep.model_copy(update={"best_offer": new_best, "comparisons": sliced})
+        new_best_sim = (
+            bundle.simulations_by_offer.get(new_best.offer_id) if new_best is not None else None
         )
+        new_out = bundle.output.model_copy(
+            update={"report": new_rep, "best_simulation": new_best_sim}
+        )
+        return bundle.model_copy(update={"output": new_out})
+
+    has_manual_kwh = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    if (
+        qr_input is None
+        and datadis_hourly_path is None
+        and pdf_invoice_path is None
+        and not has_manual_kwh
+    ):
+        raise ElectricityError(
+            "Debes indicar --demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
+            "(--kwh-p1/--kwh-p2/--kwh-p3)."
+        )
+    if billing_days < 1:
+        raise ElectricityError("El número de días del periodo (--dias) debe ser >= 1.")
+    for lbl, val in (("kwh_p1", kwh_p1), ("kwh_p2", kwh_p2), ("kwh_p3", kwh_p3)):
+        if val is not None and val < Decimal("0"):
+            raise ElectricityError(f"El consumo {lbl} no puede ser negativo.")
+    if current_bill_eur is not None and current_bill_eur < Decimal("0"):
+        raise ElectricityError("El importe actual de factura no puede ser negativo.")
+
+    from peseta_cli.services.profile import load_profile_readonly
+
+    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    cli_bono_override = normalize_bono_social(bono_social) if bono_social is not None else None
+    cli_territory_cp = (
+        profile_territory_to_postal_code(normalize_profile_territory(territorio))
+        if territorio is not None
+        else None
+    )
 
     qr_invoice = parse_cnmc_qr(_load_qr_url(qr_input)) if qr_input is not None else None
     pdf_invoice: InvoicePdfExtracted | None = None
@@ -286,7 +362,15 @@ def run_electricity_simulation(
         else None
     )
 
-    input_mode: Literal["demo", "qr", "datadis", "qr+datadis", "pdf_ai", "pdf_ai+datadis"]
+    input_mode: Literal[
+        "demo",
+        "qr",
+        "datadis",
+        "qr+datadis",
+        "pdf_ai",
+        "pdf_ai+datadis",
+        "manual",
+    ]
     if qr_invoice is not None and hourly_ds is not None:
         input_mode = "qr+datadis"
     elif qr_invoice is not None:
@@ -295,18 +379,33 @@ def run_electricity_simulation(
         input_mode = "pdf_ai+datadis"
     elif pdf_invoice is not None:
         input_mode = "pdf_ai"
-    else:
+    elif hourly_ds is not None:
         input_mode = "datadis"
+    else:
+        input_mode = "manual"
 
-    if qr_invoice is not None:
+    assumptions: list[str] = []
+    warnings: list[str] = list(pdf_ai_warnings)
+
+    if postal_code is not None:
+        resolved_cp = postal_code
+        territory = territory_from_postal_code(resolved_cp)
+    elif cli_territory_cp is not None:
+        resolved_cp = cli_territory_cp
+        territory = territory_from_postal_code(resolved_cp)
+    elif qr_invoice is not None:
         resolved_cp = qr_invoice.postal_code
         territory = qr_invoice.territory
     elif pdf_invoice is not None and pdf_invoice.postal_code is not None:
         resolved_cp = pdf_invoice.postal_code.value
         territory = territory_from_postal_code(resolved_cp)
     else:
-        resolved_cp = postal_code
+        resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
         territory = territory_from_postal_code(resolved_cp)
+        if profile_snap.sources["territorio"] == "perfil":
+            assumptions.append(
+                f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
+            )
 
     resolved_cups = (
         qr_invoice.cups
@@ -319,9 +418,6 @@ def run_electricity_simulation(
 
     cups_masked = mask_cups(resolved_cups) if resolved_cups else None
 
-    assumptions: list[str] = []
-    warnings: list[str] = list(pdf_ai_warnings)
-
     if qr_invoice is not None:
         p1_kw = power_p1_kw if power_p1_kw is not None else qr_invoice.contracted_power_p1_kw
         p2_kw = power_p2_kw if power_p2_kw is not None else qr_invoice.contracted_power_p2_kw
@@ -330,11 +426,20 @@ def run_electricity_simulation(
         p1_kw = power_p1_kw if power_p1_kw is not None else pdf_invoice.contracted_power_p1_kw.value
         p2_kw = power_p2_kw if power_p2_kw is not None else pdf_invoice.contracted_power_p2_kw.value
     else:
-        p1_kw = power_p1_kw if power_p1_kw is not None else Decimal("4.6")
-        p2_kw = power_p2_kw if power_p2_kw is not None else Decimal("4.6")
+        p1_kw = power_p1_kw if power_p1_kw is not None else profile_snap.profile.potencia_p1_kw
+        p2_kw = power_p2_kw if power_p2_kw is not None else profile_snap.profile.potencia_p2_kw
         if power_p1_kw is None or power_p2_kw is None:
+            origin_lbl = (
+                "peseta perfil"
+                if (
+                    profile_snap.sources["potencia_p1_kw"] == "perfil"
+                    or profile_snap.sources["potencia_p2_kw"] == "perfil"
+                )
+                else "valor de fábrica"
+            )
             assumptions.append(
-                f"Potencia contratada no indicada; se asume P1={p1_kw} kW / P2={p2_kw} kW."
+                f"Potencia contratada no indicada; se aplica P1={p1_kw} kW / P2={p2_kw} kW "
+                f"({origin_lbl})."
             )
 
     invoice_start = (
@@ -355,17 +460,29 @@ def run_electricity_simulation(
     invoice_p1_kwh = (
         qr_invoice.consumption_p1_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p1_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p1_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p1 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_p2_kwh = (
         qr_invoice.consumption_p2_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p2_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p2_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p2 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_p3_kwh = (
         qr_invoice.consumption_p3_kwh
         if qr_invoice is not None
-        else (pdf_invoice.consumption_p3_kwh.value if pdf_invoice is not None else None)
+        else (
+            pdf_invoice.consumption_p3_kwh.value
+            if pdf_invoice is not None
+            else (kwh_p3 or Decimal("0") if input_mode == "manual" else None)
+        )
     )
     invoice_meter_rental = (
         qr_invoice.meter_rental_eur
@@ -376,15 +493,29 @@ def run_electricity_simulation(
             else None
         )
     )
-    invoice_bs_active = (
-        qr_invoice.bono_social_active
-        if qr_invoice is not None
-        else (pdf_invoice.bono_social_active if pdf_invoice is not None else False)
-    )
-    invoice_bs_discount = (
-        qr_invoice.bono_social_discount_rate if qr_invoice is not None else Decimal("0.00")
-    )
-    invoice_bs_severe = qr_invoice.bono_social_severe if qr_invoice is not None else False
+    if cli_bono_override is not None:
+        invoice_bs_active, invoice_bs_discount, invoice_bs_severe = profile_bono_social_params(
+            cli_bono_override
+        )
+    elif qr_invoice is not None and qr_invoice.bono_social_active:
+        invoice_bs_active = qr_invoice.bono_social_active
+        invoice_bs_discount = qr_invoice.bono_social_discount_rate
+        invoice_bs_severe = qr_invoice.bono_social_severe
+    elif pdf_invoice is not None and pdf_invoice.bono_social_active:
+        invoice_bs_active = True
+        invoice_bs_discount = Decimal("0.25")
+        invoice_bs_severe = False
+    elif profile_snap.profile.bono_social != "ninguno":
+        invoice_bs_active, invoice_bs_discount, invoice_bs_severe = profile_bono_social_params(
+            profile_snap.profile.bono_social
+        )
+        assumptions.append(
+            f"Bono social '{profile_snap.profile.bono_social}' aplicado desde peseta perfil."
+        )
+    else:
+        invoice_bs_active = False
+        invoice_bs_discount = Decimal("0.00")
+        invoice_bs_severe = False
 
     if hourly_ds is not None:
         start_date = hourly_ds.start_date
@@ -399,10 +530,16 @@ def run_electricity_simulation(
                 "El periodo del CSV horario Datadis difiere de la factura; se simula sobre "
                 "las fechas del CSV horario."
             )
-    else:
-        assert invoice_start is not None and invoice_end is not None
+    elif invoice_start is not None and invoice_end is not None:
         start_date = invoice_start
         end_date = invoice_end
+    else:
+        end_date = datetime.now(MADRID_TZ).date()
+        start_date = end_date - timedelta(days=billing_days - 1)
+        assumptions.append(
+            f"Simulación manual de {billing_days} días ({start_date.isoformat()} .. "
+            f"{end_date.isoformat()})."
+        )
 
     if maximeter_ds is not None:
         warnings.extend(maximeter_ds.warnings)
@@ -476,15 +613,37 @@ def run_electricity_simulation(
     curated = load_curated_catalog()
     market_tariffs: list[ElectricityTariff] = curated.tariffs
     cnmc_source_label = f"{curated.source}:{curated.version}"
+    catalog_source: CatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = datetime(
+        curated.updated_at.year,
+        curated.updated_at.month,
+        curated.updated_at.day,
+        tzinfo=UTC,
+    )
 
     if active_vps is not None and not offline:
         try:
-            snap_id, vps_tariffs, cnmc_fresh, cnmc_warnings = active_vps.get_cnmc_tariffs()
+            snap_id, vps_cat_src, vps_tariffs, cnmc_fresh, cnmc_warnings = (
+                active_vps.get_electricity_tariffs()
+            )
             if vps_tariffs:
                 tariff_json = TypeAdapter(list[ElectricityTariff]).dump_json(vps_tariffs).decode()
                 database.save_cnmc_lkg_snapshot(snap_id, tariff_json, fetched_at=cnmc_fresh)
+                database.save_catalog_cache(
+                    "electricity",
+                    snapshot_id=snap_id,
+                    catalog_source=vps_cat_src,
+                    payload_json=tariff_json,
+                    fetched_at=cnmc_fresh,
+                )
                 market_tariffs = vps_tariffs
-                cnmc_source_label = f"vps:cnmc_lkg:{snap_id}"
+                cnmc_source_label = (
+                    f"vps:cnmc_lkg:{snap_id}"
+                    if vps_cat_src == "vps_lkg"
+                    else f"vps:{vps_cat_src}:{snap_id}"
+                )
+                catalog_source = vps_cat_src
+                catalog_updated_at = cnmc_fresh or catalog_updated_at
             warnings.extend(cnmc_warnings)
         except VpsUnavailableError as exc:
             degraded_mode = True
@@ -492,17 +651,39 @@ def run_electricity_simulation(
                 f"VPS no disponible para tarifas CNMC ({exc}); "
                 "usando caché local o catálogo curado."
             )
+            cached_cat = database.get_stale_catalog_cache("electricity")
+            if cached_cat is not None:
+                snap_id, _, cached_at, raw_lkg_json = cached_cat
+                market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+                cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
+                catalog_source = "vps_lkg"
+                catalog_updated_at = cached_at
+            else:
+                cached_lkg = database.get_active_cnmc_lkg()
+                if cached_lkg is not None:
+                    snap_id, cached_at, raw_lkg_json = cached_lkg
+                    market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(
+                        raw_lkg_json
+                    )
+                    cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+                    catalog_source = "vps_lkg"
+                    catalog_updated_at = cached_at
+    elif offline:
+        cached_cat = database.get_stale_catalog_cache("electricity")
+        if cached_cat is not None:
+            snap_id, _, cached_at, raw_lkg_json = cached_cat
+            market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
+            cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
+            catalog_source = "vps_lkg"
+            catalog_updated_at = cached_at
+        else:
             cached_lkg = database.get_active_cnmc_lkg()
             if cached_lkg is not None:
-                snap_id, _, raw_lkg_json = cached_lkg
+                snap_id, cached_at, raw_lkg_json = cached_lkg
                 market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
                 cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
-    elif offline:
-        cached_lkg = database.get_active_cnmc_lkg()
-        if cached_lkg is not None:
-            snap_id, _, raw_lkg_json = cached_lkg
-            market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
+                catalog_source = "vps_lkg"
+                catalog_updated_at = cached_at
 
     tariffs_to_compare: list[ElectricityTariff] = []
     hourly_prices: list[HourlyPricePoint] | None = None
@@ -539,6 +720,7 @@ def run_electricity_simulation(
 
     baseline_sim: BillSimulationResult | None = None
     has_invoice_data = qr_invoice is not None or pdf_invoice is not None
+    has_aggregated_kwh = has_invoice_data or input_mode == "manual"
     invoice_label = "QR CNMC" if qr_invoice is not None else f"PDF AI ({pdf_ai_source})"
     if has_invoice_data and hourly_ds is None:
         assert invoice_billed_total is not None
@@ -559,6 +741,9 @@ def run_electricity_simulation(
             f"Importe base tomado de la factura {invoice_label} y consumo simulado "
             "con curva Datadis."
         )
+    elif current_bill_eur is not None:
+        baseline_total = round_eur(current_bill_eur)
+        assumptions.append("Importe base indicado manualmente mediante --importe-actual.")
     else:
         ref_tariff = tariffs_to_compare[0]
         baseline_sim = simulate_bill(
@@ -570,14 +755,29 @@ def run_electricity_simulation(
             territory=territory,
             hourly_consumption=hourly_ds.points if hourly_ds else None,
             hourly_prices=hourly_prices,
-            consumption_p1_kwh=invoice_p1_kwh if has_invoice_data else None,
-            consumption_p2_kwh=invoice_p2_kwh if has_invoice_data else None,
-            consumption_p3_kwh=invoice_p3_kwh if has_invoice_data else None,
+            consumption_p1_kwh=invoice_p1_kwh if has_aggregated_kwh else None,
+            consumption_p2_kwh=invoice_p2_kwh if has_aggregated_kwh else None,
+            consumption_p3_kwh=invoice_p3_kwh if has_aggregated_kwh else None,
+            bono_social_active=invoice_bs_active,
+            bono_social_discount_rate=invoice_bs_discount,
+            bono_social_severe=invoice_bs_severe,
         )
         baseline_total = round_eur(baseline_sim.total_eur)
         assumptions.append(
             "Sin importe de factura comparable para el periodo; "
             f"referencia base '{ref_tariff.offer_id}'."
+        )
+
+    tariffs_to_compare = [
+        t
+        for t in tariffs_to_compare
+        if (not sin_permanencia or t.permanence_months == 0)
+        and (not solo_regulada or t.mode == "pvpc")
+    ]
+    if not tariffs_to_compare:
+        raise ElectricityError(
+            "Ninguna tarifa eléctrica disponible cumple los filtros "
+            "(--sin-permanencia / --solo-regulada)."
         )
 
     report = compare_tariffs(
@@ -588,9 +788,9 @@ def run_electricity_simulation(
         contracted_power_p1_kw=p1_kw,
         contracted_power_p2_kw=p2_kw,
         territory=territory,
-        consumption_p1_kwh=(invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None),
-        consumption_p2_kwh=(invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None),
-        consumption_p3_kwh=(invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None),
+        consumption_p1_kwh=(invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None),
+        consumption_p2_kwh=(invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None),
+        consumption_p3_kwh=(invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None),
         hourly_consumption=hourly_ds.points if hourly_ds else None,
         hourly_prices=hourly_prices,
         maximeter_peaks=maximeter_ds.peaks if maximeter_ds else None,
@@ -599,6 +799,8 @@ def run_electricity_simulation(
         bono_social_discount_rate=invoice_bs_discount,
         bono_social_severe=invoice_bs_severe,
     )
+    if len(report.comparisons) > top_n:
+        report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
 
     simulations_by_offer: dict[str, BillSimulationResult] = {}
     for tariff in tariffs_to_compare:
@@ -611,13 +813,13 @@ def run_electricity_simulation(
                 contracted_power_p2_kw=p2_kw,
                 territory=territory,
                 consumption_p1_kwh=(
-                    invoice_p1_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 consumption_p2_kwh=(
-                    invoice_p2_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 consumption_p3_kwh=(
-                    invoice_p3_kwh if (has_invoice_data and not hourly_ds) else None
+                    invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
                 hourly_consumption=hourly_ds.points if hourly_ds else None,
                 hourly_prices=hourly_prices,
@@ -645,6 +847,8 @@ def run_electricity_simulation(
     output = ElectricitySimulationOutput(
         input_mode=input_mode,
         source=f"{cnmc_source_label} + ree:{pvpc_fetch.source}",
+        catalog_source=catalog_source,
+        catalog_updated_at=catalog_updated_at,
         degraded_mode=degraded_mode,
         data_freshness=data_freshness,
         cups_masked=cups_masked,

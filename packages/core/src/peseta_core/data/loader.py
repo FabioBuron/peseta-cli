@@ -17,6 +17,7 @@ from peseta_core.electricity.simulator import (
 from peseta_core.fuel.models import DemoFuelScenario
 from peseta_core.gas.models import DemoGasScenario, GasTariff
 from peseta_core.insurance.models import DemoInsuranceScenario
+from peseta_core.telco.models import TelcoCatalogData, TelcoTariffOffer
 
 
 class CuratedCatalog(BaseModel):
@@ -88,3 +89,18 @@ def load_demo_profile() -> DemoProfile:
     raw = files("peseta_core.data").joinpath("demo.json").read_text(encoding="utf-8")
     parsed = json.loads(raw)
     return DemoProfile.model_validate(parsed)
+
+
+@lru_cache(maxsize=1)
+def load_curated_telco_catalog() -> TelcoCatalogData:
+    """Carga (cacheado) el catálogo curado de tarifas de telecomunicaciones en España."""
+    raw = (
+        files("peseta_core.data").joinpath("telco_catalog_curated.json").read_text(encoding="utf-8")
+    )
+    parsed = json.loads(raw)
+    return TelcoCatalogData.model_validate(parsed)
+
+
+def load_curated_telco_offers() -> list[TelcoTariffOffer]:
+    """Devuelve una copia superficial de las ofertas telco del catálogo curado."""
+    return list(load_curated_telco_catalog().offers)

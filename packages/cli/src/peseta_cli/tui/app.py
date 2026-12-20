@@ -19,8 +19,10 @@ from peseta_cli.services.fuel import (
 )
 from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
 from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
+from peseta_cli.services.telco import run_telco_optimization
 from peseta_core.fuel import RankedFuelStop, StationCandidate
 from peseta_core.insurance import PolicyComparisonItem
+from peseta_core.telco import TelcoCombination, TelcoOptimizationOutput
 
 _MODE_LABELS = {
     "fixed_24h": "Fija 24h",
@@ -92,16 +94,17 @@ class HelpModalScreen(ModalScreen[None]):
         content = (
             "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
-            "  • [bold]1 / 2 / 3 / 4[/bold]  Cambiar entre Electricidad, Fuel, Seguros y Gas\n"
-            "  • [bold]↑ / ↓[/bold]          Navegar por filas de tarifas, paradas o pólizas\n"
-            "  • [bold]r[/bold]              Alternar detalle de subperiodos fiscales\n"
-            "  • [bold]?[/bold]              Abrir o cerrar esta pantalla de ayuda\n"
-            "  • [bold]q[/bold]              Salir de peseta\n\n"
+            "  • [bold]1 / 2 / 3 / 4 / 5[/bold]  Cambiar entre Luz, Ruta, Seguros, Gas y Telco\n"
+            "  • [bold]↑ / ↓[/bold]              Navegar por filas de tarifas, paradas o pólizas\n"
+            "  • [bold]r[/bold]                  Alternar detalle de subperiodos fiscales\n"
+            "  • [bold]?[/bold]                  Abrir o cerrar esta pantalla de ayuda\n"
+            "  • [bold]q[/bold]                  Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
-            "  1. [cyan]Electricidad 2.0TD[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
-            "  2. [cyan]Carburantes[/cyan]: paradas en ruta con desvío real, ahorro y QR Maps\n"
+            "  1. [cyan]Luz (2.0TD)[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
+            "  2. [cyan]Ruta (Carburantes)[/cyan]: paradas en ruta con desvío real y QR Maps\n"
             "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
-            "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n\n"
+            "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
+            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             f"  • VPS:         {self._vps_status}\n"
@@ -124,10 +127,11 @@ class PesetaApp(App[None]):
         Binding("q", "quit", "Salir"),
         Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
         Binding("question_mark", "show_help", "Ayuda", key_display="?"),
-        Binding("1", "show_tab('tab-electricity')", "Electricidad"),
-        Binding("2", "show_tab('tab-fuel')", "Carburantes"),
+        Binding("1", "show_tab('tab-electricity')", "Luz"),
+        Binding("2", "show_tab('tab-fuel')", "Ruta"),
         Binding("3", "show_tab('tab-insurance')", "Seguros"),
         Binding("4", "show_tab('tab-gas')", "Gas"),
+        Binding("5", "show_tab('tab-telco')", "Telco"),
     ]
 
     DEFAULT_CSS: ClassVar[str] = """
@@ -203,6 +207,8 @@ class PesetaApp(App[None]):
         fuel_bundle: FuelOptimizationBundle | None = None,
         insurance_bundle: InsuranceAuditBundle | None = None,
         gas_bundle: GasSimulationBundle | None = None,
+        telco_output: TelcoOptimizationOutput | None = None,
+        initial_tab: str = "tab-electricity",
     ) -> None:
         super().__init__()
         self._demo = demo
@@ -210,11 +216,14 @@ class PesetaApp(App[None]):
         self._fuel_bundle = fuel_bundle
         self._insurance_bundle = insurance_bundle
         self._gas_bundle = gas_bundle
+        self._telco_output = telco_output
+        self._initial_tab = initial_tab
         self._detailed_breakdown = False
         self._row_offer_ids: list[str] = []
         self._selected_offer_id: str | None = None
         self._gas_offer_ids: list[str] = []
         self._selected_gas_offer_id: str | None = None
+        self._telco_combos_by_id: dict[str, TelcoCombination] = {}
         self._fuel_rows_by_id: dict[
             str, tuple[str, RankedFuelStop | None, StationCandidate | None]
         ] = {}
@@ -225,8 +234,8 @@ class PesetaApp(App[None]):
         yield Header(show_clock=False)
         yield Static("", id="global-summary-bar")
 
-        with TabbedContent(id="main-tabs", initial="tab-electricity"):
-            with TabPane("Electricidad", id="tab-electricity"):
+        with TabbedContent(id="main-tabs", initial=self._initial_tab):
+            with TabPane("Luz", id="tab-electricity"):
                 with Horizontal(id="kpi-row"):
                     yield Static("", id="kpi-annual-spend", classes="kpi-card")
                     yield Static("", id="kpi-best-offer", classes="kpi-card")
@@ -237,7 +246,7 @@ class PesetaApp(App[None]):
                     yield Static("", id="fiscal-breakdown", classes="detail-box")
                     yield Static("", id="warnings-panel", classes="detail-box")
 
-            with TabPane("Carburantes", id="tab-fuel"):
+            with TabPane("Ruta", id="tab-fuel"):
                 with Horizontal(id="fuel-kpi-row"):
                     yield Static("", id="fuel-kpi-route", classes="kpi-card")
                     yield Static("", id="fuel-kpi-cost", classes="kpi-card")
@@ -270,6 +279,17 @@ class PesetaApp(App[None]):
                     yield Static("", id="gas-fiscal-breakdown", classes="detail-box")
                     yield Static("", id="gas-warnings-panel", classes="detail-box")
 
+            with TabPane("Telco", id="tab-telco"):
+                with Horizontal(id="telco-kpi-row"):
+                    yield Static("", id="telco-kpi-best", classes="kpi-card")
+                    yield Static("", id="telco-kpi-monthly", classes="kpi-card")
+                    yield Static("", id="telco-kpi-savings", classes="kpi-card")
+                    yield Static("", id="telco-kpi-split", classes="kpi-card")
+                yield DataTable(id="telco-table", cursor_type="row")
+                with Horizontal(id="telco-details-row"):
+                    yield Static("", id="telco-detail-panel", classes="detail-box")
+                    yield Static("", id="telco-warnings-panel", classes="detail-box")
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -282,6 +302,8 @@ class PesetaApp(App[None]):
             self._insurance_bundle = run_insurance_audit(demo=True)
         if self._gas_bundle is None and self._demo:
             self._gas_bundle = run_gas_simulation(demo=True)
+        if self._telco_output is None and self._demo:
+            self._telco_output = run_telco_optimization(demo=True)
 
         profile = self._bundle.profile_label if self._bundle is not None else "Sesión vacía"
         if self._demo:
@@ -301,9 +323,16 @@ class PesetaApp(App[None]):
         self._render_fuel_view()
         self._render_insurance_view()
         self._render_gas_view()
+        self._render_telco_view()
 
-        table = self.query_one("#tariffs-table", DataTable)
-        table.focus()
+        focus_map = {
+            "tab-electricity": "#tariffs-table",
+            "tab-fuel": "#fuel-table",
+            "tab-insurance": "#insurance-table",
+            "tab-gas": "#gas-table",
+            "tab-telco": "#telco-table",
+        }
+        self.query_one(focus_map.get(self._initial_tab, "#tariffs-table"), DataTable).focus()
 
     def _render_global_summary(self) -> None:
         elec_sav = Decimal("0.00")
@@ -328,20 +357,23 @@ class PesetaApp(App[None]):
                 self._fuel_bundle.result.best_stop.estimated_savings_eur,
             )
 
-        combined = elec_sav + gas_sav + ins_sav
+        telco_sav = Decimal("0.00")
+        if self._telco_output is not None:
+            telco_sav = max(Decimal("0.00"), self._telco_output.annual_savings_eur)
+
+        combined = elec_sav + gas_sav + ins_sav + telco_sav
         badge = "DEMO OFFLINE" if self._demo else "LIVE"
         self.query_one("#global-summary-bar", Static).update(
             f"[bold #4ade80]Ahorro anual combinado: {combined:.2f} EUR/año[/bold #4ade80] "
-            f"[dim](Luz {elec_sav:.2f} + Gas {gas_sav:.2f} + Seguros {ins_sav:.2f} | "
-            f"Ruta +{fuel_sav:.2f} EUR)[/dim] · [bold #38bdf8]\\[{badge}][/bold #38bdf8] · "
-            "[dim]? Ayuda[/dim]"
+            f"[dim](Luz {elec_sav:.2f} + Gas {gas_sav:.2f} + Seguros {ins_sav:.2f} + "
+            f"Telco {telco_sav:.2f} | Ruta +{fuel_sav:.2f} EUR)[/dim] · "
+            f"[bold #38bdf8]\\[{badge}][/bold #38bdf8] · [dim]? Ayuda[/dim]"
         )
 
     def _render_kpis(self) -> None:
         if self._bundle is None:
             self.query_one("#kpi-annual-spend", Static).update(
-                "[bold #38bdf8]Gasto anual actual[/bold #38bdf8]\n"
-                "Ejecuta 'peseta electricity simulate' o '--demo'"
+                "[bold #38bdf8]Gasto anual actual[/bold #38bdf8]\nEjecuta 'peseta luz' o '--demo'"
             )
             self.query_one("#kpi-best-offer", Static).update(
                 "[bold #38bdf8]Mejor oferta[/bold #38bdf8]\n—"
@@ -468,7 +500,7 @@ class PesetaApp(App[None]):
                 "Sin simulación eléctrica cargada en esta sesión."
             )
             self.query_one("#warnings-panel", Static).update(
-                "Usa 'peseta --demo' o 'peseta electricity simulate --qr ...'."
+                "Usa 'peseta --demo' o 'peseta luz <QR/PDF/CSV>'."
             )
             return
 
@@ -499,7 +531,7 @@ class PesetaApp(App[None]):
 
         if self._fuel_bundle is None:
             self.query_one("#fuel-kpi-route", Static).update(
-                "[bold #38bdf8]Ruta[/bold #38bdf8]\nEjecuta 'peseta fuel optimize' o '--demo'"
+                "[bold #38bdf8]Ruta[/bold #38bdf8]\nEjecuta 'peseta ruta' o '--demo'"
             )
             self.query_one("#fuel-kpi-cost", Static).update(
                 "[bold #38bdf8]Coste neto[/bold #38bdf8]\n—"
@@ -662,8 +694,7 @@ class PesetaApp(App[None]):
 
         if self._insurance_bundle is None:
             self.query_one("#ins-kpi-current", Static).update(
-                "[bold #38bdf8]Póliza actual[/bold #38bdf8]\n"
-                "Ejecuta 'peseta insurance audit' o '--demo'"
+                "[bold #38bdf8]Póliza actual[/bold #38bdf8]\nEjecuta 'peseta seguros' o '--demo'"
             )
             self.query_one("#ins-kpi-best", Static).update(
                 "[bold #38bdf8]Mejor presupuesto[/bold #38bdf8]\n—"
@@ -862,8 +893,7 @@ class PesetaApp(App[None]):
 
         if self._gas_bundle is None:
             self.query_one("#gas-kpi-spend", Static).update(
-                "[bold #38bdf8]Gasto anual gas[/bold #38bdf8]\n"
-                "Ejecuta 'peseta gas simulate' o '--demo'"
+                "[bold #38bdf8]Gasto anual gas[/bold #38bdf8]\nEjecuta 'peseta gas' o '--demo'"
             )
             self.query_one("#gas-kpi-best", Static).update(
                 "[bold #38bdf8]Mejor tarifa / TUR[/bold #38bdf8]\n—"
@@ -1001,6 +1031,122 @@ class PesetaApp(App[None]):
         elif table_id == "gas-table" and row_key in self._gas_offer_ids:
             self._selected_gas_offer_id = row_key
             self._render_gas_fiscal_breakdown(row_key)
+        elif table_id == "telco-table" and row_key in self._telco_combos_by_id:
+            self._render_telco_combo_detail(row_key)
+
+    def _render_telco_view(self) -> None:
+        table: DataTable[str] = self.query_one("#telco-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "#",
+            "Estrategia",
+            "Operadores",
+            "1er año (EUR)",
+            "Def. EUR/mes",
+            "Def. EUR/año",
+            "Perm.",
+        )
+        self._telco_combos_by_id = {}
+
+        if self._telco_output is None:
+            self.query_one("#telco-kpi-best", Static).update(
+                "[bold #38bdf8]Mejor combinación[/bold #38bdf8]\nEjecuta 'peseta telco' o '--demo'"
+            )
+            self.query_one("#telco-kpi-monthly", Static).update(
+                "[bold #38bdf8]Coste definitivo[/bold #38bdf8]\n—"
+            )
+            self.query_one("#telco-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro anual telco[/bold #4ade80]\n—"
+            )
+            self.query_one("#telco-kpi-split", Static).update(
+                "[bold #38bdf8]Split vs único op.[/bold #38bdf8]\n—"
+            )
+            self.query_one("#telco-detail-panel", Static).update(
+                "Sin optimización telco cargada en esta sesión."
+            )
+            self.query_one("#telco-warnings-panel", Static).update(
+                "Usa 'peseta --demo' para comparar 11 operadores españoles."
+            )
+            return
+
+        out = self._telco_output
+        best = out.best_overall
+        self.query_one("#telco-kpi-best", Static).update(
+            f"[bold #38bdf8]Mejor combinación[/bold #38bdf8]\n"
+            f"[bold]{', '.join(best.operators)}[/bold]\n"
+            f"[dim]{best.strategy_label}[/dim]"
+        )
+        self.query_one("#telco-kpi-monthly", Static).update(
+            f"[bold #38bdf8]Coste definitivo[/bold #38bdf8]\n"
+            f"[bold]{best.definitive_monthly_eur:.2f} EUR/mes[/bold]\n"
+            f"[dim]{best.definitive_annual_eur:.2f} EUR/año ({best.max_permanence_months}m)[/dim]"
+        )
+        self.query_one("#telco-kpi-savings", Static).update(
+            f"[bold #4ade80]Ahorro anual telco[/bold #4ade80]\n"
+            f"[bold #4ade80]{out.annual_savings_eur:.2f} EUR/año[/bold #4ade80]\n"
+            f"[dim]1er año: {best.first_year_total_eur:.2f} EUR[/dim]"
+        )
+        delta_txt = (
+            f"{out.split_vs_single_annual_delta_eur:+.2f} EUR/año"
+            if out.split_vs_single_annual_delta_eur is not None
+            else "—"
+        )
+        self.query_one("#telco-kpi-split", Static).update(
+            f"[bold #38bdf8]Split vs único op.[/bold #38bdf8]\n"
+            f"[bold]{delta_txt}[/bold]\n"
+            f"[dim]Fuente: {out.catalog_source}[/dim]"
+        )
+
+        for idx, combo in enumerate(out.top_combinations, start=1):
+            self._telco_combos_by_id[combo.combo_id] = combo
+            table.add_row(
+                str(idx),
+                combo.strategy_label,
+                ", ".join(combo.operators),
+                f"{combo.first_year_total_eur:.2f}",
+                f"{combo.definitive_monthly_eur:.2f}",
+                f"{combo.definitive_annual_eur:.2f}",
+                f"{combo.max_permanence_months}m",
+                key=combo.combo_id,
+            )
+
+        warn_lines = ["[bold #fbbf24]Avisos y supuestos Telco[/bold #fbbf24]"]
+        for warning in out.warnings:
+            warn_lines.append(f"• [yellow]{warning}[/yellow]")
+        for assumption in out.assumptions:
+            warn_lines.append(f"• [dim]{assumption}[/dim]")
+        warn_lines.append(f"\n[dim]Fuente: {out.source}[/dim]")
+        self.query_one("#telco-warnings-panel", Static).update("\n".join(warn_lines))
+
+        if out.top_combinations:
+            self._render_telco_combo_detail(out.top_combinations[0].combo_id)
+
+    def _render_telco_combo_detail(self, combo_id: str) -> None:
+        combo = self._telco_combos_by_id.get(combo_id)
+        widget = self.query_one("#telco-detail-panel", Static)
+        if combo is None:
+            return
+        lines = [
+            f"[bold #38bdf8]{combo.strategy_label} — {', '.join(combo.operators)}[/bold #38bdf8]",
+        ]
+        if combo.fiber_offer is not None:
+            lines.append(
+                f"• Fibra/base: {combo.fiber_offer.operator} — {combo.fiber_offer.tariff_name} "
+                f"({combo.fiber_offer.fiber_mbps} Mbps, "
+                f"{combo.fiber_offer.monthly_eur:.2f} EUR/mes)"
+            )
+        if combo.landline_addon_eur_month > 0:
+            lines.append(f"• Suplemento fijo: +{combo.landline_addon_eur_month:.2f} EUR/mes")
+        for ln in combo.line_assignments:
+            lines.append(
+                f"• Línea {ln.line_index + 1} ({ln.required_gb} GB): "
+                f"{ln.operator} {ln.tariff_name} — {ln.monthly_eur:.2f} EUR/mes"
+            )
+        lines.append(
+            f"[bold]1er año: {combo.first_year_total_eur:.2f} EUR · "
+            f"Definitivo: {combo.definitive_annual_eur:.2f} EUR/año[/bold]"
+        )
+        widget.update("\n".join(lines))
 
     def action_toggle_breakdown_mode(self) -> None:
         """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
@@ -1022,6 +1168,8 @@ class PesetaApp(App[None]):
             self.query_one("#insurance-table", DataTable).focus()
         elif tab_id == "tab-gas":
             self.query_one("#gas-table", DataTable).focus()
+        elif tab_id == "tab-telco":
+            self.query_one("#telco-table", DataTable).focus()
 
     def action_show_help(self) -> None:
         """Abre la pantalla modal de ayuda y estado del entorno (tecla ?)."""
@@ -1029,6 +1177,7 @@ class PesetaApp(App[None]):
             (self._bundle is not None and self._bundle.output.degraded_mode)
             or (self._fuel_bundle is not None and self._fuel_bundle.result.degraded_mode)
             or (self._gas_bundle is not None and self._gas_bundle.output.degraded_mode)
+            or (self._telco_output is not None and self._telco_output.degraded_mode)
         )
         mode_label, vps_status, ai_status = _runtime_environment_status(
             demo=self._demo,

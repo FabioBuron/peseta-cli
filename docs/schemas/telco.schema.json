@@ -1,0 +1,602 @@
+{
+  "$defs": {
+    "MobileLineRequirement": {
+      "description": "Requisito mínimo de una línea móvil del hogar.",
+      "properties": {
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "min_gb": {
+          "default": 50,
+          "maximum": 2000,
+          "minimum": 0,
+          "title": "Min Gb",
+          "type": "integer"
+        },
+        "needs_5g": {
+          "default": false,
+          "title": "Needs 5G",
+          "type": "boolean"
+        }
+      },
+      "title": "MobileLineRequirement",
+      "type": "object"
+    },
+    "TelcoCombination": {
+      "description": "Combinación completa evaluada de fibra, fijo y líneas móviles.",
+      "properties": {
+        "combo_id": {
+          "title": "Combo Id",
+          "type": "string"
+        },
+        "definitive_annual_eur": {
+          "title": "Definitive Annual Eur",
+          "type": "string"
+        },
+        "definitive_monthly_eur": {
+          "title": "Definitive Monthly Eur",
+          "type": "string"
+        },
+        "effective_rank_annual_eur": {
+          "title": "Effective Rank Annual Eur",
+          "type": "string"
+        },
+        "fiber_offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelcoTariffOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "first_year_monthly_avg_eur": {
+          "title": "First Year Monthly Avg Eur",
+          "type": "string"
+        },
+        "first_year_total_eur": {
+          "title": "First Year Total Eur",
+          "type": "string"
+        },
+        "landline_addon_eur_month": {
+          "default": "0.00",
+          "title": "Landline Addon Eur Month",
+          "type": "string"
+        },
+        "line_assignments": {
+          "items": {
+            "$ref": "#/$defs/TelcoLineAssignment"
+          },
+          "title": "Line Assignments",
+          "type": "array"
+        },
+        "max_permanence_months": {
+          "minimum": 0,
+          "title": "Max Permanence Months",
+          "type": "integer"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "operator_count": {
+          "minimum": 1,
+          "title": "Operator Count",
+          "type": "integer"
+        },
+        "operators": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Operators",
+          "type": "array"
+        },
+        "primary_operator": {
+          "title": "Primary Operator",
+          "type": "string"
+        },
+        "promo_savings_year1_eur": {
+          "title": "Promo Savings Year1 Eur",
+          "type": "string"
+        },
+        "savings_vs_current_annual_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Savings Vs Current Annual Eur"
+        },
+        "strategy": {
+          "enum": [
+            "convergent_single",
+            "unbundled_single",
+            "multi_operator_split"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "strategy_label": {
+          "title": "Strategy Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "combo_id",
+        "strategy",
+        "strategy_label",
+        "primary_operator",
+        "operators",
+        "operator_count",
+        "first_year_monthly_avg_eur",
+        "first_year_total_eur",
+        "definitive_monthly_eur",
+        "definitive_annual_eur",
+        "promo_savings_year1_eur",
+        "max_permanence_months",
+        "effective_rank_annual_eur"
+      ],
+      "title": "TelcoCombination",
+      "type": "object"
+    },
+    "TelcoLineAssignment": {
+      "description": "Asignación óptima de una línea móvil del usuario a una oferta o línea adicional.",
+      "properties": {
+        "allocation_kind": {
+          "enum": [
+            "included_in_bundle",
+            "convergent_extra_line",
+            "standalone_mobile"
+          ],
+          "title": "Allocation Kind",
+          "type": "string"
+        },
+        "definitive_annual_eur": {
+          "title": "Definitive Annual Eur",
+          "type": "string"
+        },
+        "first_year_total_eur": {
+          "title": "First Year Total Eur",
+          "type": "string"
+        },
+        "is_unlimited_gb": {
+          "default": false,
+          "title": "Is Unlimited Gb",
+          "type": "boolean"
+        },
+        "line_index": {
+          "minimum": 0,
+          "title": "Line Index",
+          "type": "integer"
+        },
+        "monthly_eur": {
+          "title": "Monthly Eur",
+          "type": "string"
+        },
+        "offer_id": {
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "offered_gb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offered Gb"
+        },
+        "operator": {
+          "title": "Operator",
+          "type": "string"
+        },
+        "required_gb": {
+          "minimum": 0,
+          "title": "Required Gb",
+          "type": "integer"
+        },
+        "tariff_name": {
+          "title": "Tariff Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line_index",
+        "required_gb",
+        "offer_id",
+        "operator",
+        "tariff_name",
+        "allocation_kind",
+        "monthly_eur",
+        "first_year_total_eur",
+        "definitive_annual_eur"
+      ],
+      "title": "TelcoLineAssignment",
+      "type": "object"
+    },
+    "TelcoOptimizationRequest": {
+      "description": "Parámetros de entrada para el optimizador combinatorio de telecomunicaciones.",
+      "properties": {
+        "current_monthly_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Monthly Eur"
+        },
+        "include_promos": {
+          "default": false,
+          "title": "Include Promos",
+          "type": "boolean"
+        },
+        "max_combinations": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Combinations",
+          "type": "integer"
+        },
+        "min_fiber_mbps": {
+          "default": 600,
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Min Fiber Mbps",
+          "type": "integer"
+        },
+        "mobile_lines": {
+          "items": {
+            "$ref": "#/$defs/MobileLineRequirement"
+          },
+          "title": "Mobile Lines",
+          "type": "array"
+        },
+        "needs_landline": {
+          "default": false,
+          "title": "Needs Landline",
+          "type": "boolean"
+        },
+        "no_permanence_only": {
+          "default": false,
+          "title": "No Permanence Only",
+          "type": "boolean"
+        },
+        "requires_5g": {
+          "default": false,
+          "title": "Requires 5G",
+          "type": "boolean"
+        }
+      },
+      "title": "TelcoOptimizationRequest",
+      "type": "object"
+    },
+    "TelcoTariffOffer": {
+      "description": "Oferta individual de fibra, móvil o paquete convergente (IVA incluido).",
+      "properties": {
+        "extra_mobile_line_eur_month": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Mobile Line Eur Month"
+        },
+        "extra_mobile_line_gb": {
+          "anyOf": [
+            {
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Mobile Line Gb"
+        },
+        "extra_mobile_line_unlimited": {
+          "default": false,
+          "title": "Extra Mobile Line Unlimited",
+          "type": "boolean"
+        },
+        "fiber_mbps": {
+          "default": 0,
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Fiber Mbps",
+          "type": "integer"
+        },
+        "has_5g": {
+          "default": true,
+          "title": "Has 5G",
+          "type": "boolean"
+        },
+        "included_mobile_lines": {
+          "default": 0,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Included Mobile Lines",
+          "type": "integer"
+        },
+        "includes_landline": {
+          "default": false,
+          "title": "Includes Landline",
+          "type": "boolean"
+        },
+        "is_unlimited_gb": {
+          "default": false,
+          "title": "Is Unlimited Gb",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "fiber_only",
+            "mobile_only",
+            "convergent"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "landline_addon_eur_month": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landline Addon Eur Month"
+        },
+        "max_extra_lines": {
+          "default": 0,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Extra Lines",
+          "type": "integer"
+        },
+        "mobile_gb": {
+          "anyOf": [
+            {
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mobile Gb"
+        },
+        "monthly_eur": {
+          "title": "Monthly Eur",
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        },
+        "offer_id": {
+          "minLength": 1,
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "operator": {
+          "minLength": 1,
+          "title": "Operator",
+          "type": "string"
+        },
+        "permanence_months": {
+          "default": 0,
+          "maximum": 36,
+          "minimum": 0,
+          "title": "Permanence Months",
+          "type": "integer"
+        },
+        "promo_monthly_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Promo Monthly Eur"
+        },
+        "promo_months": {
+          "default": 0,
+          "maximum": 24,
+          "minimum": 0,
+          "title": "Promo Months",
+          "type": "integer"
+        },
+        "tariff_name": {
+          "minLength": 1,
+          "title": "Tariff Name",
+          "type": "string"
+        },
+        "valid_from": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid From"
+        }
+      },
+      "required": [
+        "offer_id",
+        "operator",
+        "tariff_name",
+        "kind",
+        "monthly_eur"
+      ],
+      "title": "TelcoTariffOffer",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Salida JSON estructurada y versionada del optimizador `peseta telco`.",
+  "properties": {
+    "annual_savings_eur": {
+      "title": "Annual Savings Eur",
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "best_overall": {
+      "$ref": "#/$defs/TelcoCombination"
+    },
+    "best_single_operator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TelcoCombination"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "best_split": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TelcoCombination"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "candidate_count_evaluated": {
+      "minimum": 1,
+      "title": "Candidate Count Evaluated",
+      "type": "integer"
+    },
+    "catalog_source": {
+      "default": "curated_fallback",
+      "enum": [
+        "cnmc_live",
+        "vps_lkg",
+        "curated_fallback",
+        "demo"
+      ],
+      "title": "Catalog Source",
+      "type": "string"
+    },
+    "catalog_updated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Catalog Updated At"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "input_mode": {
+      "default": "manual",
+      "enum": [
+        "demo",
+        "manual"
+      ],
+      "title": "Input Mode",
+      "type": "string"
+    },
+    "request": {
+      "$ref": "#/$defs/TelcoOptimizationRequest"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "split_vs_single_annual_delta_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split Vs Single Annual Delta Eur"
+    },
+    "top_combinations": {
+      "items": {
+        "$ref": "#/$defs/TelcoCombination"
+      },
+      "title": "Top Combinations",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "source",
+    "request",
+    "best_overall",
+    "annual_savings_eur",
+    "top_combinations",
+    "candidate_count_evaluated"
+  ],
+  "title": "TelcoOptimizationOutput",
+  "type": "object"
+}

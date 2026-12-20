@@ -7,13 +7,15 @@ from typing import Any
 
 import httpx
 
-from peseta_core.electricity.simulator import ElectricityTariff, HourlyPricePoint
+from peseta_core.electricity.simulator import CatalogSource, ElectricityTariff, HourlyPricePoint
 from peseta_core.fuel.models import (
     FuelError,
     FuelRouteOptimizationResult,
     FuelRouteRequest,
     GeoPoint,
 )
+from peseta_core.gas.models import GasTariff
+from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 
 
 class VpsUnavailableError(RuntimeError):
@@ -144,6 +146,7 @@ class VpsClient:
                     energy_p2_eur_kwh=Decimal(str(offer["energy_p2"])),
                     energy_p3_eur_kwh=Decimal(str(offer["energy_p3"])),
                     indexed_fee_eur_month=Decimal(str(offer.get("indexed_fee_eur_month", "0"))),
+                    permanence_months=int(offer.get("permanence_months") or 0),
                 )
             )
 
@@ -152,6 +155,95 @@ class VpsClient:
         freshness = datetime.fromisoformat(str(raw_fresh)).astimezone(UTC) if raw_fresh else None
         warnings = [str(w) for w in (payload.get("warnings") or [])]
         return snapshot_id, tariffs, freshness, warnings
+
+    def get_electricity_tariffs(
+        self,
+        *,
+        sin_permanencia: bool = False,
+    ) -> tuple[str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]]:
+        """Consulta GET /v1/electricity/tariffs con degradación limpia a /v1/tariffs/cnmc."""
+        params: dict[str, str] | None = {"sin_permanencia": "true"} if sin_permanencia else None
+        try:
+            payload = self._request_json("GET", "/v1/electricity/tariffs", params=params)
+        except VpsUnavailableError as exc:
+            if "404" in str(exc):
+                snap_id, old_tariffs, fresh, warns = self.get_cnmc_tariffs()
+                filtered = (
+                    [t for t in old_tariffs if t.permanence_months == 0]
+                    if sin_permanencia
+                    else old_tariffs
+                )
+                return snap_id, "vps_lkg", filtered, fresh, warns
+            raise
+
+        raw_tariffs = payload.get("tariffs")
+        if not isinstance(raw_tariffs, list):
+            raise VpsUnavailableError("Respuesta /v1/electricity/tariffs sin lista 'tariffs'.")
+
+        tariffs = [ElectricityTariff.model_validate(item) for item in raw_tariffs]
+        raw_fresh = payload.get("as_of")
+        freshness = datetime.fromisoformat(str(raw_fresh)).astimezone(UTC) if raw_fresh else None
+        raw_src = str(payload.get("catalog_source") or "vps_lkg")
+        catalog_src: CatalogSource = (
+            "cnmc_live"
+            if raw_src == "cnmc_live"
+            else ("curated_fallback" if raw_src == "curated_fallback" else "vps_lkg")
+        )
+        warnings = [str(w) for w in (payload.get("warnings") or [])]
+        snap_id = freshness.strftime("%Y%m%dT%H%M%SZ") if freshness else "vps"
+        return snap_id, catalog_src, tariffs, freshness, warnings
+
+    def get_gas_tariffs(
+        self,
+        *,
+        toll: str | None = None,
+        sin_permanencia: bool = False,
+    ) -> tuple[str, CatalogSource, list[GasTariff], datetime | None, list[str]]:
+        """Consulta GET /v1/gas/tariffs filtrando opcionalmente por peaje y permanencia."""
+        params: dict[str, str] = {}
+        if toll is not None:
+            params["peaje"] = toll
+        if sin_permanencia:
+            params["sin_permanencia"] = "true"
+        payload = self._request_json("GET", "/v1/gas/tariffs", params=params or None)
+        raw_tariffs = payload.get("tariffs")
+        if not isinstance(raw_tariffs, list):
+            raise VpsUnavailableError("Respuesta /v1/gas/tariffs sin lista 'tariffs'.")
+
+        tariffs = [GasTariff.model_validate(item) for item in raw_tariffs]
+        raw_fresh = payload.get("as_of")
+        freshness = datetime.fromisoformat(str(raw_fresh)).astimezone(UTC) if raw_fresh else None
+        raw_src = str(payload.get("catalog_source") or "vps_lkg")
+        catalog_src: CatalogSource = (
+            "cnmc_live"
+            if raw_src == "cnmc_live"
+            else ("curated_fallback" if raw_src == "curated_fallback" else "vps_lkg")
+        )
+        warnings = [str(w) for w in (payload.get("warnings") or [])]
+        snap_id = freshness.strftime("%Y%m%dT%H%M%SZ") if freshness else "vps"
+        return snap_id, catalog_src, tariffs, freshness, warnings
+
+    def get_telco_catalog(
+        self,
+    ) -> tuple[str, TelcoCatalogSource, list[TelcoTariffOffer], datetime | None, list[str]]:
+        """Consulta GET /v1/telco/catalog en el VPS."""
+        payload = self._request_json("GET", "/v1/telco/catalog")
+        raw_offers = payload.get("offers")
+        if not isinstance(raw_offers, list):
+            raise VpsUnavailableError("Respuesta /v1/telco/catalog sin lista 'offers'.")
+
+        offers = [TelcoTariffOffer.model_validate(item) for item in raw_offers]
+        raw_fresh = payload.get("as_of")
+        freshness = datetime.fromisoformat(str(raw_fresh)).astimezone(UTC) if raw_fresh else None
+        raw_src = str(payload.get("catalog_source") or "curated_fallback")
+        catalog_src: TelcoCatalogSource = (
+            "cnmc_live"
+            if raw_src == "cnmc_live"
+            else ("vps_lkg" if raw_src == "vps_lkg" else "curated_fallback")
+        )
+        version = str(payload.get("version") or "vps")
+        warnings = [str(w) for w in (payload.get("warnings") or [])]
+        return version, catalog_src, offers, freshness, warnings
 
     def optimize_fuel_route(self, request: FuelRouteRequest) -> FuelRouteOptimizationResult:
         """Consulta POST /v1/fuel/optimize-route en el VPS."""

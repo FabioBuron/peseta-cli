@@ -10,6 +10,8 @@ from peseta_core.fiscal.gas_rules import GasToll
 from peseta_core.fiscal.rules import Territory
 
 GasTariffType = Literal["TUR", "FREE_MARKET"]
+GasPricingMode = Literal["tur", "fija", "indexada"]
+GasCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 
 DEFAULT_PCS_KWH_PER_M3 = Decimal("11.70")
 _DECIMAL_ZERO = Decimal("0")
@@ -96,11 +98,13 @@ class GasTariff(BaseModel):
     marketer: str
     tariff_name: str
     tariff_type: GasTariffType
+    pricing_mode: GasPricingMode = "fija"
     toll: GasToll
     fixed_eur_month: Decimal | None = Field(default=None, ge=_DECIMAL_ZERO)
     fixed_eur_day: Decimal | None = Field(default=None, ge=_DECIMAL_ZERO)
     variable_eur_kwh: Decimal = Field(ge=_DECIMAL_ZERO)
     permanence_months: int = Field(default=0, ge=0)
+    valid_from: date | None = None
     notes: str = ""
 
     @model_validator(mode="after")
@@ -109,6 +113,8 @@ class GasTariff(BaseModel):
             raise GasError(
                 f"La tarifa {self.offer_id!r} debe declarar fixed_eur_month o fixed_eur_day."
             )
+        if self.tariff_type == "TUR" and self.pricing_mode == "fija":
+            self.pricing_mode = "tur"
         return self
 
 
@@ -175,10 +181,13 @@ class GasSimulationOutput(BaseModel):
     """Contrato completo validado para la salida CLI --json y MCP de Gas Natural."""
 
     schema_version: str = "1.0"
-    input_mode: Literal["demo", "kwh", "m3"]
+    input_mode: Literal["demo", "kwh", "m3", "qr", "pdf_ai"]
     source: str
+    catalog_source: GasCatalogSource = "curated_fallback"
+    catalog_updated_at: datetime | None = None
     degraded_mode: bool = False
     data_freshness: datetime | None = None
+    cups_masked: str | None = None
     territory: Territory
     start_date: date
     end_date: date
