@@ -208,11 +208,16 @@ def validate_safe_output_path(
         raise InsuranceError(
             f"Extensión no permitida '{raw_path.suffix}'. Usa únicamente: {allowed_txt}."
         )
-    resolved = raw_path.expanduser().resolve(strict=False)
+    expanded = raw_path.expanduser()
+    if expanded.is_symlink():
+        raise InsuranceError(
+            "Ruta de salida bloqueada: no se permiten enlaces simbólicos (symlinks)."
+        )
+    resolved = expanded.resolve(strict=False)
     for prefix in _FORBIDDEN_SYSTEM_PREFIXES:
         if resolved == prefix or resolved.is_relative_to(prefix):
             raise InsuranceError(f"Ruta de sistema no permitida: '{resolved}'.")
-    if not raw_path.is_absolute():
+    if not expanded.is_absolute():
         cwd = Path.cwd().resolve()
         if not resolved.is_relative_to(cwd):
             raise InsuranceError("Ruta relativa fuera del directorio de trabajo (posible symlink).")

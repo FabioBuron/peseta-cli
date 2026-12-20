@@ -389,14 +389,15 @@ def simulate_bill(
             raw_energy += tariff.indexed_fee_eur_month * Decimal("12") * year_frac
         sub_energy = round_eur(raw_energy)
 
-        # 3. Financiación y descuento de bono social
+        # 3. Financiación y descuento de bono social (nunca negativo ante precios PVPC negativos)
         sub_bs_fin = (
             round_eur(Decimal(sub.days) * sub.rules.bono_social_eur_day)
             if include_bono_social_financing
             else _DECIMAL_ZERO
         )
         if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
-            sub_bs_disc = round_eur((sub_power + sub_energy) * bono_social_discount_rate)
+            discount_base = max(_DECIMAL_ZERO, sub_power + sub_energy)
+            sub_bs_disc = round_eur(discount_base * bono_social_discount_rate)
         else:
             sub_bs_disc = _DECIMAL_ZERO
 
@@ -464,6 +465,22 @@ def simulate_bill(
         total_acc += sub_total
 
     annualized = round_eur(total_acc * _DAYS_365 / Decimal(total_days))
+    annualized_kwh = total_kwh_acc * _DAYS_365 / Decimal(total_days)
+    if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
+        bs_msg = (
+            "Descuento del bono social aplicado solo sobre potencia y energía "
+            "(nunca sobre la línea de financiación obligatoria)."
+        )
+        if bs_msg not in warnings:
+            warnings.append(bs_msg)
+        if annualized_kwh > Decimal("1587"):
+            cap_msg = (
+                f"Consumo anualizado ({annualized_kwh:.0f} kWh/año) superior al límite base "
+                "del bono social RD 897/2017 (1.587 / 2.222 / 2.698 / 4.761 kWh/año según "
+                "unidad familiar); el exceso se factura sin descuento."
+            )
+            if cap_msg not in warnings:
+                warnings.append(cap_msg)
 
     return BillSimulationResult(
         tariff_id=tariff.offer_id,
