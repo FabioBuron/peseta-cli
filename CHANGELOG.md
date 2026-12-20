@@ -2,6 +2,32 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.3.1] — 2026-12-20
+
+### Añadido
+- **Despliegue HTTPS en Coolify:** manifiestos [`infra/docker-compose.coolify-https.yml`](infra/docker-compose.coolify-https.yml) y [`infra/coolify-traefik-dynamic.example.yaml`](infra/coolify-traefik-dynamic.example.yaml) junto con guía [`docs/DEPLOY_COOLIFY_HTTPS.md`](docs/DEPLOY_COOLIFY_HTTPS.md) conectando únicamente `api` a la red externa `coolify`.
+- **Publicación PyPI con OIDC Trusted Publishing:** metadatos **Core Metadata 2.5** (`License-Expression: MIT`, `License-File: LICENSE`, `README.md`, `authors`, `keywords`, `classifiers`, `[project.urls]`) en `peseta-core` y `peseta`, workflow `.github/workflows/release.yml` con `pypa/gh-action-pypi-publish@release/v1` (`id-token: write`, publicando `peseta-core` antes que `peseta`) y guía [`docs/PYPI_TRUSTED_PUBLISHING.md`](docs/PYPI_TRUSTED_PUBLISHING.md).
+- **Informe Hard Eval y auditoría actualizada:** [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md) y [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md).
+
+### Cambiado
+- **Endurecimiento de `peseta-server` (FastAPI):** `PESETA_FORWARDED_ALLOW_IPS` acotado (`127.0.0.1,::1,10.0.1.0/24,172.16.0.0/12`), *sliding-window rate limiter* por coste (`fuel`: 15/min, `geocode`: 30/min, `read`: 120/min → `429` + `Retry-After`), `BodySizeLimitMiddleware` ASGI puro (`64 KiB` → `413`), cabeceras de seguridad (`nosniff`, `DENY`, `no-referrer`, `permissions-policy`), timeout de ruta `25s` (`504`) y cotas de entrada (`waypoints <= 5`, `origin/destination <= 256`, `maps_url <= 4096`).
+- **Optimización DP en `peseta telco` (HE-09):** `_solve_lines_for_base` sustituido de DFS `3^N` por programación dinámica exacta memoizada (`O(N * inc * ext)`), reduciendo el peor caso de 10 líneas heterogéneas a **`1,81 ms` de media**.
+- **GitHub Actions en Node 24:** actualizado `.github/workflows/release.yml` (`actions/checkout@v7`, `astral-sh/setup-uv@v10.4.2`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
+- **Bump de versión a `0.3.1`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.3.1,<0.4.0`, `_DEFAULT_USER_AGENT` en geocodificador, `uv.lock` y los 11 JSON Schemas regenerados sin *drift*.
+
+### Corregido
+- **HE-01 (Critical) — Rutas largas en Valhalla:** preselección por precio en corredor PostGIS para estaciones `> 350 km` y fallback ante `FuelError` en `/sources_to_targets` (evita `error_code: 154` / `422` en rutas `> 400 km`).
+- **HE-02 (High) — Fallback Nominatim en producción:** flag explícito `enable_nominatim_fallback=True` independiente de `owns_client` + segundo intento ibérico (`countrycodes="es,pt,ad,fr"`).
+- **HE-03 (High) — Build Docker de `api`/`worker`:** copia de `README.md` y `LICENSE` de `packages/{core,cli}` en `infra/Dockerfile.server`.
+- **HE-04 / HE-05 / HE-06 (High/Medium) — Parser CNMC live:** selección de periodo eléctrico activo (`_select_active_electricity_period`), suma del recargo diario oculto de gestión en gas (`_extract_gas_management_fee`), filtrado de clones administrativos y persistencia de `servicios_obligatorios` y `territorio` en `conditions_json`.
+- **HE-07 (High) — Symlinks en `seguros baja`:** rechazo explícito `expanded.is_symlink()` en `validate_safe_output_path`.
+- **HE-08 (Medium) — Bono social con PVPC negativo:** clamp `max(0, sub_power + sub_energy)` y aviso de tope anual RD 897/2017 (`1.587 kWh/año`).
+- **HE-10 (Medium) — Concurrencia SQLite WAL:** `timeout=30.0`, `busy_timeout=10000`, `synchronous=NORMAL`, `WAL` únicamente en `_init_schema` y evicción automática de JSON corrupto en `cache_catalogs`.
+- **HE-11 (Low/Med) — SSRF, QR gas, grounding PDF e IBAN:** detección de IPv4 ofuscadas (`0x7f000001`, `0177.0.0.1`, `127.1`), `unquote` defensivo de 1 pasada en QR gas, saltos de línea a mitad de cifra en PDFs y span `{0,8}` en IBAN multilínea.
+- **HE-12 (High) — PCS `0` en QR gas:** comparación explícita `is None` para rechazar `pcs=0` con `GasQrParseError` en vez de sustituir por `11,85`.
+- **HE-13 (Medium) — `subtract_calendar_months` en año 1:** umbral corregido a `total_months < 12` lanzando `InsuranceError` en lugar de `ValueError`.
+- **HE-14 (High) — Propagación explícita de HTTP `429` + `Retry-After`:** `VpsRateLimitedError` con lectura de `Retry-After` y `CliErrorEnvelope` (`rate_limited`) para no confundir *rate limiting* con caída del backend de rutas.
+
 ## [0.3.0] — 2026-12-20
 
 ### Añadido

@@ -7,7 +7,7 @@
 | `peseta-core` | **HTTP 404 (libre)** | **HTTP 404 (libre)** | Mantener nombre `peseta-core` |
 | `peseta-cli` | HTTP 404 (libre) | HTTP 404 (libre) | No necesario salvo colisión futura |
 
-Ambos paquetes cumplen **Core Metadata 2.3+** (SPDX `license = "MIT"`, `license-files = ["LICENSE"]`, `readme = "README.md"`, `authors`, `keywords`, `classifiers`, `[project.urls]`) y `peseta` fija `peseta-core>=0.3.0,<0.4.0` sin rutas locales de workspace.
+Ambos paquetes cumplen **Core Metadata 2.3+** (SPDX `license = "MIT"`, `license-files = ["LICENSE"]`, `readme = "README.md"`, `authors`, `keywords`, `classifiers`, `[project.urls]`) y `peseta` fija `peseta-core>=0.3.1,<0.4.0` sin rutas locales de workspace.
 
 ---
 
