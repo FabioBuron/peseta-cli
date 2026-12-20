@@ -115,6 +115,11 @@ _GAS_FIXED_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_GAS_MGMT_FEE_RE = re.compile(
+    r"(gesti[oó]n\s+de\s+compra[^\n:=]{0,40}[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)\s*/\s*(mes|d[ií]a))",
+    re.IGNORECASE,
+)
+_AVG_DAYS_PER_MONTH = Decimal("30.4375")
 _GAS_VAR_DISCOUNT_RE = re.compile(
     r"precio\s+con\s+descuento\s+aplicado\s*:\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?\s*/?\s*k\s*w/?h",
     re.IGNORECASE,
@@ -269,11 +274,62 @@ def _parse_iso_date_prefix(raw: Any) -> date | None:
         return None
 
 
-def parse_cnmc_public_electricity_offers(raw_offers: Any) -> list[CnmcOfferRecord]:
+def _build_offer_notes(
+    item: dict[str, Any],
+    *,
+    extra_notes: list[str] | None = None,
+) -> tuple[bool, str, str]:
+    """Extrae flags de servicios obligatorios, ámbito territorial y notas legibles."""
+    servicios_obligatorios = bool(item.get("serviciosObligatorios"))
+    territorio = str(item.get("territorio") or "").strip()
+    notes: list[str] = list(extra_notes or [])
+    if servicios_obligatorios:
+        notes.append("Requiere servicios obligatorios adicionales.")
+    if territorio and territorio != "*****":
+        notes.append("Ámbito territorial limitado.")
+    return servicios_obligatorios, territorio, " ".join(notes)
+
+
+def _select_active_electricity_period(
+    periodos: Any,
+    ref_date: date,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]] | None:
+    """Selecciona el primer periodo vigente (no caducado) con franjas 2.0TD válidas."""
+    if not isinstance(periodos, list) or not periodos:
+        return None
+    fallback: tuple[dict[str, Any], dict[str, dict[str, Any]]] | None = None
+    for period in periodos:
+        if not isinstance(period, dict):
+            continue
+        franjas = period.get("franjasElectricidad")
+        if not isinstance(franjas, list):
+            continue
+        by_ref: dict[str, dict[str, Any]] = {}
+        for fr in franjas:
+            if isinstance(fr, dict) and isinstance(fr.get("refParams"), str):
+                precio = fr.get("precio")
+                if isinstance(precio, dict):
+                    by_ref[fr["refParams"]] = precio
+        if not by_ref:
+            continue
+        fallback = (period, by_ref)
+        end_date = _parse_iso_date_prefix(period.get("fechaHasta"))
+        if end_date is not None and end_date < ref_date:
+            continue
+        return (period, by_ref)
+    return fallback
+
+
+def parse_cnmc_public_electricity_offers(
+    raw_offers: Any,
+    *,
+    reference_date: date | None = None,
+) -> list[CnmcOfferRecord]:
     """Normaliza ofertas eléctricas domésticas 2.0TD desde /api/APIPublica/ofertas."""
     if not isinstance(raw_offers, list):
         return []
 
+    ref_day = reference_date or datetime.now(MADRID_TZ).date()
     records: list[CnmcOfferRecord] = []
     seen_ids: set[str] = set()
 
@@ -284,6 +340,9 @@ def parse_cnmc_public_electricity_offers(raw_offers: Any) -> list[CnmcOfferRecor
             continue
         if str(item.get("estado") or "").lower() != "activa":
             continue
+        raw_name = str(item.get("nombreOferta") or "").strip()
+        if raw_name.lower().startswith("clon "):
+            continue
         elec_meta = item.get("electricidad")
         if not isinstance(elec_meta, dict):
             continue
@@ -293,22 +352,10 @@ def parse_cnmc_public_electricity_offers(raw_offers: Any) -> list[CnmcOfferRecor
         if max_pow is not None and max_pow > Decimal("15"):
             continue
 
-        periodos = item.get("periodos")
-        if not isinstance(periodos, list) or not periodos:
+        selected = _select_active_electricity_period(item.get("periodos"), ref_day)
+        if selected is None:
             continue
-        p0 = periodos[0]
-        if not isinstance(p0, dict):
-            continue
-        franjas = p0.get("franjasElectricidad")
-        if not isinstance(franjas, list):
-            continue
-
-        by_ref: dict[str, dict[str, Any]] = {}
-        for fr in franjas:
-            if isinstance(fr, dict) and isinstance(fr.get("refParams"), str):
-                precio = fr.get("precio")
-                if isinstance(precio, dict):
-                    by_ref[fr["refParams"]] = precio
+        p0, by_ref = selected
 
         p1_year = _parse_dec_safe((by_ref.get("1HORAPUNTA") or {}).get("potencia"))
         p2_year = _parse_dec_safe((by_ref.get("2HORAVALLE") or {}).get("potencia"))
@@ -356,6 +403,17 @@ def parse_cnmc_public_electricity_offers(raw_offers: Any) -> list[CnmcOfferRecor
             continue
         seen_ids.add(offer_id)
 
+        serv_oblig, territorio, notes = _build_offer_notes(item)
+        conditions: dict[str, Any] = {
+            "source": "cnmc_public_api",
+            "energia_verde": bool(elec_meta.get("energiaVerde")),
+            "servicios_obligatorios": serv_oblig,
+        }
+        if territorio:
+            conditions["territorio"] = territorio
+        if notes:
+            conditions["notes"] = notes
+
         records.append(
             CnmcOfferRecord(
                 offer_id=offer_id,
@@ -369,10 +427,7 @@ def parse_cnmc_public_electricity_offers(raw_offers: Any) -> list[CnmcOfferRecor
                 power_p2_day=p2_day,
                 indexed_fee_eur_month=indexed_fee,
                 permanence_months=perm_months,
-                conditions_json={
-                    "source": "cnmc_public_api",
-                    "energia_verde": bool(elec_meta.get("energiaVerde")),
-                },
+                conditions_json=conditions,
                 valid_from=valid_from,
             )
         )
@@ -389,6 +444,20 @@ def _map_gas_toll(consumo_min: Decimal | None, consumo_max: Decimal | None) -> G
     if consumo_max <= Decimal("50000") and (consumo_min is None or consumo_min < Decimal("50000")):
         return "RL3"
     return None
+
+
+def _extract_gas_management_fee(desc: str) -> tuple[Decimal, str, str] | None:
+    """Detecta recargos de gestión de compra (€/día o €/mes) embebidos en descripciones CNMC."""
+    match = _GAS_MGMT_FEE_RE.search(desc)
+    if match is None:
+        return None
+    val = _parse_dec_safe(match.group(2))
+    unit = match.group(3).lower()
+    if val is None or val <= Decimal("0") or val > Decimal("20"):
+        return None
+    unit_label = "€/día" if unit.startswith("d") else "€/mes"
+    note = f"Incluye gestión de compra ({str(val).replace('.', ',')} {unit_label})."
+    return val, unit, note
 
 
 def _extract_gas_prices_from_desc(
@@ -408,6 +477,20 @@ def _extract_gas_prices_from_desc(
                 fixed_day = val.quantize(_MONEY_QUANT)
             else:
                 fixed_month = val.quantize(_MONEY_QUANT)
+
+    mgmt = _extract_gas_management_fee(desc)
+    if mgmt is not None:
+        fee_val, fee_unit, _ = mgmt
+        if fee_unit.startswith("d"):
+            if fixed_month is not None:
+                fixed_month = (fixed_month + fee_val * _AVG_DAYS_PER_MONTH).quantize(_MONEY_QUANT)
+            elif fixed_day is not None:
+                fixed_day = (fixed_day + fee_val).quantize(_MONEY_QUANT)
+        else:
+            if fixed_month is not None:
+                fixed_month = (fixed_month + fee_val).quantize(_MONEY_QUANT)
+            elif fixed_day is not None:
+                fixed_day = (fixed_day + fee_val / _AVG_DAYS_PER_MONTH).quantize(_MONEY_QUANT)
 
     var_kwh: Decimal | None = None
     dm = _GAS_VAR_DISCOUNT_RE.search(desc)
@@ -519,9 +602,11 @@ def parse_cnmc_public_gas_offers(
         if toll is None:
             continue
 
-        fixed_m, fixed_d, var_kwh = _extract_gas_prices_from_desc(
-            str(item.get("descripcion") or "")
-        )
+        raw_name = str(item.get("nombreOferta") or "").strip()
+        if raw_name.lower().startswith("clon "):
+            continue
+        raw_desc = str(item.get("descripcion") or "")
+        fixed_m, fixed_d, var_kwh = _extract_gas_prices_from_desc(raw_desc)
         if (fixed_m is None and fixed_d is None) or var_kwh is None:
             continue
 
@@ -533,6 +618,18 @@ def parse_cnmc_public_gas_offers(
         )
         perm_months = _extract_permanence_months(item, is_gas=True)
         valid_from = _parse_iso_date_prefix(item.get("fechaDesde"))
+
+        mgmt_info = _extract_gas_management_fee(raw_desc)
+        extra_notes = [mgmt_info[2]] if mgmt_info is not None else []
+        serv_oblig, territorio, notes = _build_offer_notes(item, extra_notes=extra_notes)
+        gas_conditions: dict[str, Any] = {
+            "source": "cnmc_public_api",
+            "servicios_obligatorios": serv_oblig,
+        }
+        if territorio:
+            gas_conditions["territorio"] = territorio
+        if notes:
+            gas_conditions["notes"] = notes
 
         digest_src = f"{marketer}|{tariff_name}|{toll}|{fixed_m}|{fixed_d}|{var_kwh}"
         short_hash = hashlib.sha1(digest_src.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
@@ -553,7 +650,7 @@ def parse_cnmc_public_gas_offers(
                 fixed_eur_day=fixed_d,
                 variable_eur_kwh=var_kwh,
                 permanence_months=perm_months,
-                conditions_json={"source": "cnmc_public_api"},
+                conditions_json=gas_conditions,
                 valid_from=valid_from,
             )
         )
@@ -799,7 +896,7 @@ async def fetch_and_ingest_cnmc_live(
         if owns_client:
             await client.aclose()
 
-    elec_records = parse_cnmc_public_electricity_offers(raw_offers)
+    elec_records = parse_cnmc_public_electricity_offers(raw_offers, reference_date=madrid_day)
     gas_records = parse_cnmc_public_gas_offers(raw_offers, raw_params, reference_date=madrid_day)
 
     elec_res = (
