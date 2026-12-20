@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -27,17 +28,28 @@ DESCRIBE_SCHEMA_PATH = ROOT_DIR / "docs" / "schemas" / "describe.schema.json"
 PROFILE_SCHEMA_PATH = ROOT_DIR / "docs" / "schemas" / "profile.schema.json"
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
+
+
+def _normalize_help_text(text: str) -> str:
+    return re.sub(r"\s+", " ", _strip_ansi(text))
+
+
 def _load_schema(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
 
 
 def test_root_help_progressive_disclosure_pointer_and_exit_codes() -> None:
     """peseta --help expone paneles limpios, contrato --json, --no-input, códigos y puntero."""
-    runner = CliRunner(env={"COLUMNS": "140"})
+    runner = CliRunner(env={"COLUMNS": "140", "NO_COLOR": "1"})
     res = runner.invoke(app, ["--help"])
     assert res.exit_code == 0, res.output
 
-    out = res.stdout
+    out = _normalize_help_text(res.stdout)
     for expected in (
         "Comandos principales",
         "Perfil e Informes",
@@ -56,13 +68,13 @@ def test_root_help_progressive_disclosure_pointer_and_exit_codes() -> None:
 @pytest.mark.parametrize("cmd", ["luz", "gas", "ruta", "telco", "seguros"])
 def test_command_help_and_ayuda_expose_deep_details_and_three_examples(cmd: str) -> None:
     """peseta COMANDO --help y peseta ayuda COMANDO incluyen formatos, perfil y 3 ejemplos."""
-    runner = CliRunner(env={"COLUMNS": "140"})
+    runner = CliRunner(env={"COLUMNS": "140", "NO_COLOR": "1"})
     res_flag = runner.invoke(app, [cmd, "--help"])
     res_ayuda = runner.invoke(app, ["ayuda", cmd])
     assert res_flag.exit_code == 0, res_flag.output
     assert res_ayuda.exit_code == 0, res_ayuda.output
 
-    for text in (res_flag.stdout, res_ayuda.stdout):
+    for text in (_normalize_help_text(res_flag.stdout), _normalize_help_text(res_ayuda.stdout)):
         assert "Formatos autodetectados:" in text
         assert "peseta perfil" in text
         assert "Privacidad y fallback:" in text
@@ -73,7 +85,7 @@ def test_command_help_and_ayuda_expose_deep_details_and_three_examples(cmd: str)
 
 def test_ayuda_root_alias_and_unknown_command_error_json() -> None:
     """peseta ayuda soporta raíz, alias legacy y devuelve código 2 con lista en desconocido."""
-    runner = CliRunner(env={"COLUMNS": "140"})
+    runner = CliRunner(env={"COLUMNS": "140", "NO_COLOR": "1"})
 
     root_help = runner.invoke(app, ["--help"])
     ayuda_root = runner.invoke(app, ["ayuda"])
