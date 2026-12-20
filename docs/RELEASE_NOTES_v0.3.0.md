@@ -1,6 +1,4 @@
-# Release Notes — `peseta v0.3.0` (Borrador en `v0.3-dev`)
-
-> **Estado:** borrador listo para revisión y PR/merge hacia `main`. Aún **no** se ha creado el tag `v0.3.0` ni se ha alterado `v0.2.0`.
+# Release Notes — `peseta v0.3.0`
 
 ## Resumen
 
@@ -24,7 +22,7 @@
    - `peseta seguros comparar` y `peseta seguros baja` (marcadores sin PII, aviso `fuera_de_plazo`, `validate_safe_output_path` y `exit 1` ante PII).
    - Informe consolidado `peseta informe --demo` (`2.163,50 EUR/año` en 5 verticales), **6 tools MCP `stdio`**, **5 pestañas TUI + 6 SVG** y **11 JSON Schemas** sin *drift*.
 
-## Verificación observada en `v0.3-dev`
+## Verificación observada en `v0.3.0`
 
 - `ruff check` / `ruff format --check` / `mypy --strict` (88 archivos): **0 errores**
 - Unitarios offline + propiedades Hypothesis: **253 passed** (`peseta_core`: **96%+**, global: **93%**)

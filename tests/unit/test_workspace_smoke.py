@@ -31,9 +31,9 @@ def _normalized_dep_names(pyproject_path: Path) -> set[str]:
 
 def test_packages_importable() -> None:
     """Los tres paquetes del workspace se importan y exponen la misma versión."""
-    assert peseta_core.__version__ == "0.2.0"
-    assert peseta_cli.__version__ == "0.2.0"
-    assert peseta_server.__version__ == "0.2.0"
+    assert peseta_core.__version__ == "0.3.0"
+    assert peseta_cli.__version__ == "0.3.0"
+    assert peseta_server.__version__ == "0.3.0"
 
 
 def test_core_dependency_isolation() -> None:
@@ -82,4 +82,4 @@ def test_cli_version_command() -> None:
     runner = CliRunner()
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert "peseta 0.2.0" in result.stdout
+    assert "peseta 0.3.0" in result.stdout
