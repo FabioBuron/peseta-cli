@@ -14,7 +14,7 @@ from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
-_DEFAULT_USER_AGENT = "peseta-server/0.3.0 (+https://github.com/FabioBuron/peseta-cli)"
+_DEFAULT_USER_AGENT = "peseta-server/0.3.1 (+https://github.com/FabioBuron/peseta-cli)"
 _NOMINATIM_FALLBACK_URL = "https://nominatim.openstreetmap.org/search"
 
 
