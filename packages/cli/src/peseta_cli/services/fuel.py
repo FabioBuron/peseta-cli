@@ -365,7 +365,7 @@ def run_fuel_optimization(
             "ORS_API_KEY; usa --demo para probar offline."
         )
 
-    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.storage.db import LocalDatabase
 
     warnings: list[str] = []
@@ -388,6 +388,8 @@ def run_fuel_optimization(
                 all_candidates=[],
                 qr_unicode=qr_text,
             )
+        except VpsRateLimitedError:
+            raise
         except VpsUnavailableError as exc:
             warnings.append(f"VPS inaccesible ({exc}); intentando fallback local ORS + MITECO.")
 
