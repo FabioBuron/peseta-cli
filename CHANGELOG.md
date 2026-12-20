@@ -2,7 +2,7 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
-## [0.3.0] — Unreleased (`v0.3-dev`)
+## [0.3.0] — 2026-12-20
 
 ### Añadido
 - **Bloque 1 — UX en español, perfil local y mapas seguros:**

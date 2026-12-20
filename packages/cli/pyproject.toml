@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "peseta"
-version = "0.2.0"
+version = "0.3.0"
 description = "Auditor y optimizador local-first de gastos fijos, suministros y rutas en España"
 requires-python = ">=3.11"
 dependencies = [

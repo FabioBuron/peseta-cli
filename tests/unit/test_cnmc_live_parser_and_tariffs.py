@@ -375,7 +375,7 @@ def test_server_tariffs_endpoints_etag_and_cli_vps_sqlite_filters(
         from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
         from peseta_core.electricity.simulator import HourlyPricePoint
 
-        today = datetime.now(UTC).date()
+        today = datetime.now(MADRID_TZ).date()
         pts = [
             HourlyPricePoint(ts_utc=dt.astimezone(UTC), price_eur_kwh=Decimal("0.12"))
             for dt in hours_in_local_day(today, MADRID_TZ)
