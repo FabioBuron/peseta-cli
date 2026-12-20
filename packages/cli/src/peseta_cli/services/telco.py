@@ -117,7 +117,7 @@ def run_telco_optimization(
     )
 
     database = db or LocalDatabase()
-    from peseta_cli.clients.vps import VpsClient, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
     active_vps: VpsClient | None
     if isinstance(vps_client, VpsClient):
@@ -135,6 +135,7 @@ def run_telco_optimization(
     extra_warnings: list[str] = []
 
     if active_vps is not None and not offline:
+        load_local_catalog = False
         try:
             version, vps_src, vps_offers, vps_dt, vps_warnings = active_vps.get_telco_catalog()
             if vps_offers:
@@ -151,11 +152,25 @@ def run_telco_optimization(
                 catalog_updated_at = vps_dt or catalog_updated_at
                 source_label = f"vps:/v1/telco/catalog ({version})"
             extra_warnings.extend(vps_warnings)
+        except VpsRateLimitedError as exc:
+            degraded_mode = True
+            load_local_catalog = True
+            retry_txt = (
+                f" Reintenta en {exc.retry_after_seconds} s."
+                if exc.retry_after_seconds is not None
+                else ""
+            )
+            extra_warnings.append(
+                f"Límite de peticiones en VPS para catálogo telco (HTTP 429).{retry_txt} "
+                "Usando caché local o catálogo curado."
+            )
         except VpsUnavailableError as exc:
             degraded_mode = True
+            load_local_catalog = True
             extra_warnings.append(
                 f"VPS no disponible para catálogo telco ({exc}); usando caché local o curado."
             )
+        if load_local_catalog:
             cached = database.get_stale_catalog_cache("telco")
             if cached is not None:
                 snap_id, _, cached_dt, payload_json = cached
