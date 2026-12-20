@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from pydantic import BaseModel, Field
 
@@ -82,7 +82,10 @@ def _first_param(params: dict[str, list[str]], keys: tuple[str, ...]) -> tuple[s
     for key in keys:
         vals = params.get(key)
         if vals and vals[0].strip():
-            return key, vals[0].strip()
+            raw = vals[0].strip()
+            if "%" in raw:
+                raw = unquote(raw).strip()
+            return key, raw
     return None, ""
 
 

@@ -12,6 +12,7 @@ from peseta_core.insurance.models import (
 )
 
 _HYPHEN_BREAK_RE = re.compile(r"-\s*(?:\r\n|\r|\n)\s*")
+_MID_NUMBER_BREAK_RE = re.compile(r"([.,])\s*(?:\r\n|\r|\n)\s*(\d)")
 _WHITESPACE_RE = re.compile(r"\s+")
 _LIGATURE_CHARS = "\ufb00\ufb01\ufb02\ufb03\ufb04\u00ad\xa0"
 _LIGATURE_TRANS = str.maketrans(
@@ -32,6 +33,8 @@ def normalize_grounding_text(text: str) -> str:
     joined = text.translate(_LIGATURE_TRANS) if any(ch in text for ch in _LIGATURE_CHARS) else text
     if "-" in joined:
         joined = _HYPHEN_BREAK_RE.sub("", joined)
+    if "\n" in joined or "\r" in joined:
+        joined = _MID_NUMBER_BREAK_RE.sub(r"\1\2", joined)
     return _WHITESPACE_RE.sub(" ", joined).strip()
 
 
