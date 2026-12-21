@@ -55,8 +55,9 @@ Resultados actuales (`v0.3-dev`):
 | **Grounding, PII y Carta Art. 22 LCS** | Unión de saltos de línea a mitad de cifra sin perder rechazo exacto al céntimo (`492,00` vs `492,01`); IBAN partido en 3 líneas indentadas (`{0,8}`); rechazo explícito de *symlinks* (`is_symlink()`) y *path traversal* en `validate_safe_output_path` | `test_hard_eval_edge_cases.py` (Hypothesis `max_examples=500`) |
 | **SQLite WAL y Contratos CLI/MCP** | `timeout=30.0`, `busy_timeout=10000`, `synchronous=NORMAL`, `WAL` en `_init_schema`, descarte automático de JSON corrupto en `cache_catalogs`; 20 hilos concurrentes sin `database is locked` e `integrity_check == ok`; 0-drift Click/`describe`/JSON Schema Draft 2020-12; 15/15 errores CLI `--json` en `stderr` limpio; fuzzing MCP `stdio` (6 tools, 0 PII) | `test_hard_eval_systems.py` |
 
-Resultados finales verificados (`v0.3.1`):
-- `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`22.781` líneas escaneadas — `0 High`, `0 Medium`, `27 Low`, `0 #nosec`**.
+Resultados finales verificados (`v0.3.1` tras hotfix de auditoría end-to-end):
+- `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`23.296` líneas escaneadas — `0 High`, `0 Medium`, `31 Low`, `0 #nosec`**.
 - `uv run pip-audit --desc`: **`No known vulnerabilities found` (`0 CVEs`)**.
 - `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`** (`TREE_CLEAN=True`; *(nota: `jsonschema` y `pyyaml` aparecen únicamente como dependencias transitivas de `fastmcp`/`mcp`, sin deps prohibidas de servidor, ML/NLP/PDF, Langfuse ni dev).*).
-- Cobertura (`375 passed, 36 deselected` unitarios + `30/30` integración live): **`peseta_core`: `97,53%`** (`3.239/3.321`), `peseta_cli`: `92,35%` (`3.776/4.089`), `peseta_server`: `93,26%` (`1.994/2.138`), **global: `94,35%`** (`9.009/9.548` stmts).
+- Controles añadidos en hotfix `v0.3.1`: *denylist* de unidades de 3 letras (`kwh`, `mwh`, `rpm`, etc.) sin debilitar detección adversarial de matrículas; validación segura anti-symlink/traversal/límite `5 MiB` para entradas `.json` en `peseta seguros comparar`; sanitización de URL interna `http://valhalla:8002/...` en errores HTTP/CLI de rutas; rechazo de snapshots MITECO vacíos (`< 1000` estaciones).
+- Cobertura (`397 passed, 36 deselected` unitarios + `30/30` integración live): **`peseta_core`: `97,42%`** (`3.288/3.375`), `peseta_cli`: `92,05%` (`3.844/4.176`), `peseta_server`: `93,33%` (`2.056/2.203`), **global: `94,20%`** (`9.188/9.754` stmts).

@@ -389,13 +389,18 @@ def simulate_bill(
             raw_energy += tariff.indexed_fee_eur_month * Decimal("12") * year_frac
         sub_energy = round_eur(raw_energy)
 
-        # 3. Financiación y descuento de bono social (nunca negativo ante precios PVPC negativos)
+        # 3. Financiación y descuento de bono social (RD 897/2017: solo PVPC)
         sub_bs_fin = (
             round_eur(Decimal(sub.days) * sub.rules.bono_social_eur_day)
             if include_bono_social_financing
             else _DECIMAL_ZERO
         )
-        if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
+        applies_bs_discount = (
+            tariff.mode == "pvpc"
+            and bono_social_active
+            and bono_social_discount_rate > _DECIMAL_ZERO
+        )
+        if applies_bs_discount:
             discount_base = max(_DECIMAL_ZERO, sub_power + sub_energy)
             sub_bs_disc = round_eur(discount_base * bono_social_discount_rate)
         else:
@@ -424,7 +429,7 @@ def simulate_bill(
             sub.start_date,
             max_power,
             omie_prev_month_eur_mwh=omie_prev_month_eur_mwh,
-            bono_social_severe=bono_social_severe,
+            bono_social_severe=(bono_social_severe and tariff.mode == "pvpc"),
         )
         rental_tax_rate = (
             sub.rules.meter_rental_tax_rate
@@ -466,7 +471,7 @@ def simulate_bill(
 
     annualized = round_eur(total_acc * _DAYS_365 / Decimal(total_days))
     annualized_kwh = total_kwh_acc * _DAYS_365 / Decimal(total_days)
-    if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
+    if tariff.mode == "pvpc" and bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
         bs_msg = (
             "Descuento del bono social aplicado solo sobre potencia y energía "
             "(nunca sobre la línea de financiación obligatoria)."
@@ -704,6 +709,15 @@ def compare_tariffs(
     for msg in power_rec.warnings:
         if msg not in warnings:
             warnings.append(msg)
+
+    if bono_social_active and bono_social_discount_rate > _DECIMAL_ZERO:
+        pvpc_only_msg = (
+            "Bono social eléctrico (RD 897/2017): el descuento de consumidor vulnerable aplica "
+            "exclusivamente a la tarifa regulada PVPC; las ofertas de mercado libre mantienen "
+            "únicamente la financiación obligatoria."
+        )
+        if pvpc_only_msg not in warnings:
+            warnings.append(pvpc_only_msg)
 
     return SimulationReport(
         baseline_total_eur=round_eur(baseline_total_eur),

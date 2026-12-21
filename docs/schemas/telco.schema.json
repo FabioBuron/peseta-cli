@@ -274,6 +274,20 @@
           "title": "Needs Landline",
           "type": "boolean"
         },
+        "networks": {
+          "items": {
+            "enum": [
+              "movistar",
+              "orange",
+              "vodafone",
+              "masorange",
+              "digi"
+            ],
+            "type": "string"
+          },
+          "title": "Networks",
+          "type": "array"
+        },
         "no_permanence_only": {
           "default": false,
           "title": "No Permanence Only",
@@ -282,6 +296,11 @@
         "requires_5g": {
           "default": false,
           "title": "Requires 5G",
+          "type": "boolean"
+        },
+        "single_operator_only": {
+          "default": false,
+          "title": "Single Operator Only",
           "type": "boolean"
         }
       },
@@ -396,6 +415,25 @@
         "monthly_eur": {
           "title": "Monthly Eur",
           "type": "string"
+        },
+        "network": {
+          "anyOf": [
+            {
+              "enum": [
+                "movistar",
+                "orange",
+                "vodafone",
+                "masorange",
+                "digi"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Network"
         },
         "notes": {
           "default": "",

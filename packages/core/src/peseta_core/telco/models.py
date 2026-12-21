@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
@@ -11,6 +12,51 @@ from pydantic import BaseModel, Field, model_validator
 TelcoOfferKind = Literal["fiber_only", "mobile_only", "convergent"]
 TelcoStrategyKind = Literal["convergent_single", "unbundled_single", "multi_operator_split"]
 TelcoCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
+TelcoNetwork = Literal["movistar", "orange", "vodafone", "masorange", "digi"]
+
+VALID_TELCO_NETWORKS: tuple[TelcoNetwork, ...] = (
+    "movistar",
+    "orange",
+    "vodafone",
+    "masorange",
+    "digi",
+)
+
+_TELCO_NETWORK_MAP: dict[str, TelcoNetwork] = {
+    "movistar": "movistar",
+    "telefonica": "movistar",
+    "telefónica": "movistar",
+    "orange": "orange",
+    "vodafone": "vodafone",
+    "masorange": "masorange",
+    "másorange": "masorange",
+    "masmovil": "masorange",
+    "másmóvil": "masorange",
+    "digi": "digi",
+    "smart": "digi",
+}
+
+
+def normalize_telco_networks(raw: Sequence[str] | None) -> list[TelcoNetwork]:
+    """Normaliza filtros de red física aceptando valores repetidos o separados por comas."""
+    if not raw:
+        return []
+    result: list[TelcoNetwork] = []
+    for entry in raw:
+        for token in entry.split(","):
+            cleaned = token.strip().lower()
+            if not cleaned:
+                continue
+            mapped = _TELCO_NETWORK_MAP.get(cleaned)
+            if mapped is None:
+                valid = ", ".join(VALID_TELCO_NETWORKS)
+                raise TelcoError(
+                    f"Red física inválida '{token.strip()}'. Valores válidos: {valid}."
+                )
+            if mapped not in result:
+                result.append(mapped)
+    return result
+
 
 _MONEY_QUANT = Decimal("0.01")
 _TWELVE = Decimal("12")
@@ -61,6 +107,7 @@ class TelcoTariffOffer(BaseModel):
     promo_months: int = Field(default=0, ge=0, le=24)
     permanence_months: int = Field(default=0, ge=0, le=36)
     has_5g: bool = True
+    network: TelcoNetwork | None = None
     notes: str = ""
     valid_from: date | None = None
 
@@ -111,6 +158,8 @@ class TelcoOptimizationRequest(BaseModel):
     requires_5g: bool = False
     no_permanence_only: bool = False
     include_promos: bool = False
+    networks: list[TelcoNetwork] = Field(default_factory=list)
+    single_operator_only: bool = False
     current_monthly_eur: Decimal | None = Field(default=None, gt=Decimal("0"))
     max_combinations: int = Field(default=5, ge=1, le=20)
 

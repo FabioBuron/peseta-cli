@@ -167,3 +167,10 @@ RAM Docker tras la prueba de carga (`v0.3.1-hardening`):
 - `infra-worker-1`: `65,32 MiB / 512 MiB` (`12,76%`)
 - `infra-valhalla-1`: `623,1 MiB / 2 GiB` (`30,42%`)
 - `infra-postgres-1`: `80,93 MiB / 1,5 GiB` (`5,27%`)
+
+### Cold-start post-hotfix auditoría `v0.3.1` (5 ejecuciones `.venv/bin/peseta`)
+
+| Comando | Media (ms) | Mín (ms) | Máx (ms) | Objetivo |
+| :--- | ---: | ---: | ---: | :--- |
+| `.venv/bin/peseta --version` | **`12,2`** | `11,8` | `12,8` | `< 50 ms` (OK) |
+| `.venv/bin/peseta --help` | **`204,9`** | `194,5` | `213,2` | `< 250 ms` (OK) |

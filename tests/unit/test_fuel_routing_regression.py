@@ -282,7 +282,7 @@ def test_geocoder_cache_and_miteco_parser() -> None:
         mock_miteco_http = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda req: httpx.Response(200, json=miteco_payload))
         )
-        ingest_res = await ingest_miteco(repo, http_client=mock_miteco_http)
+        ingest_res = await ingest_miteco(repo, http_client=mock_miteco_http, min_stations=1)
         assert ingest_res.persisted_count == 1
         assert ingest_res.skipped_count == 1
 

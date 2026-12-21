@@ -228,16 +228,27 @@ def test_cnmc_live_ingest_circuit_breaker_and_daily_morning_scheduler() -> None:
     assert breaker.can_attempt(now_monotonic=3801.0)
 
     # Scheduler diario (07:00 Europe/Madrid)
-    # Mismo día local (02:00 MAD -> 09:00 MAD): espera al día siguiente salvo si era fallback
+    # Ya refrescado hoy tras 07:00 MAD -> no repite;
+    # refrescado a las 02:00 MAD -> sí refresca tras 07:00 MAD.
     assert (
         should_refresh_daily_tariffs(
-            datetime(2026, 12, 18, 8, 0, tzinfo=UTC),
-            datetime(2026, 12, 18, 1, 0, tzinfo=UTC),
+            datetime(2026, 12, 18, 8, 0, tzinfo=UTC),  # 09:00 CET
+            datetime(2026, 12, 18, 6, 5, tzinfo=UTC),  # 07:05 CET
             target_hhmm="07:00",
             tz_name="Europe/Madrid",
             current_source="cnmc_live",
         )
         is False
+    )
+    assert (
+        should_refresh_daily_tariffs(
+            datetime(2026, 12, 18, 8, 0, tzinfo=UTC),  # 09:00 CET
+            datetime(2026, 12, 18, 1, 0, tzinfo=UTC),  # 02:00 CET (antes de ventana 07:00)
+            target_hhmm="07:00",
+            tz_name="Europe/Madrid",
+            current_source="cnmc_live",
+        )
+        is True
     )
     assert (
         should_refresh_daily_tariffs(

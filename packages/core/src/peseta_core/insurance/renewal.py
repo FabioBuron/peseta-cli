@@ -97,6 +97,9 @@ class InsuranceRenewalComparisonResult(BaseModel):
     sublimit_changes: list[SublimitChange] = Field(default_factory=list)
     exclusion_changes: list[ExclusionChange] = Field(default_factory=list)
     legal_deadlines: LegalNoticeDeadlines
+    notice_date: date | None = None
+    insurer_notice_violation: bool = False
+    insurer_notice_alert: str | None = None
     action_recommendation: RenewalActionRecommendation
     recommendation_reason: str
     source: str = "manual"
@@ -266,6 +269,7 @@ def compare_insurance_renewals(
     current: InsurancePolicyExtracted,
     *,
     reference_date: date | None = None,
+    notice_date: date | None = None,
     source: str = "manual",
     warnings: list[str] | None = None,
 ) -> InsuranceRenewalComparisonResult:
@@ -302,8 +306,13 @@ def compare_insurance_renewals(
         current.general_conditions.exclusions,
     )
 
+    target_expiry = (
+        prev_pc.expiry_date.value
+        if getattr(prev_pc, "expiry_date", None) is not None
+        else curr_pc.expiry_date.value
+    )
     deadlines = calculate_legal_deadlines(
-        curr_pc.expiry_date.value,
+        target_expiry,
         reference_date=reference_date,
     )
 
@@ -320,9 +329,26 @@ def compare_insurance_renewals(
         )
     )
 
+    has_worsening = (delta_eur > _ZERO) or has_regression
+    insurer_notice_violation = False
+    insurer_notice_alert: str | None = None
     merged_warnings = list(
         dict.fromkeys([*(warnings or []), *previous.warnings, *current.warnings])
     )
+    if (
+        notice_date is not None
+        and has_worsening
+        and notice_date > deadlines.insurer_notice_deadline
+    ):
+        insurer_notice_violation = True
+        insurer_notice_alert = (
+            f"Posible incumplimiento del art. 22.3 LCS: la aseguradora notificó cambios "
+            f"el {notice_date.isoformat()}, después del plazo legal de 2 meses "
+            f"({deadlines.insurer_notice_deadline.isoformat()}) previo al vencimiento "
+            f"({target_expiry.isoformat()}). Puedes exigir el mantenimiento de condiciones "
+            "del año anterior o impugnar la prórroga."
+        )
+        merged_warnings.append(insurer_notice_alert)
     if deadlines.status == "WINDOW_CLOSED":
         action: RenewalActionRecommendation = "fuera_de_plazo"
         reason = (
@@ -374,6 +400,9 @@ def compare_insurance_renewals(
         sublimit_changes=sub_changes,
         exclusion_changes=excl_changes,
         legal_deadlines=deadlines,
+        notice_date=notice_date,
+        insurer_notice_violation=insurer_notice_violation,
+        insurer_notice_alert=insurer_notice_alert,
         action_recommendation=action,
         recommendation_reason=reason,
         source=source,
