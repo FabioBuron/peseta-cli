@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -31,23 +31,40 @@ def should_refresh_daily_tariffs(
     stale_hours: int = 24,
     current_source: str | None = None,
 ) -> bool:
-    """Decide si corresponde ejecutar el refresco diario matinal de tarifas CNMC."""
+    """Decide si corresponde refrescar CNMC respecto a la última ventana local HH:MM."""
+    del stale_hours
     if last_lkg_at is None:
         return True
-    if current_source == "curated_fallback":
+    if current_source is not None and current_source != "cnmc_live":
         return True
 
     now_u = now_utc.astimezone(UTC)
     last_u = last_lkg_at.astimezone(UTC)
-    if (now_u - last_u) >= timedelta(hours=stale_hours):
-        return True
-
     hour_str, min_str = target_hhmm.strip().split(":", 1)
-    scheduled_time = time(hour=int(hour_str), minute=int(min_str))
+    target_h, target_m = int(hour_str), int(min_str)
     tz = ZoneInfo(tz_name)
     now_local = now_u.astimezone(tz)
-    last_local = last_u.astimezone(tz)
-    return now_local.time() >= scheduled_time and last_local.date() < now_local.date()
+    today_slot = datetime(
+        now_local.year,
+        now_local.month,
+        now_local.day,
+        target_h,
+        target_m,
+        tzinfo=tz,
+    )
+    if now_local >= today_slot:
+        latest_slot = today_slot
+    else:
+        prev_day = now_local.date() - timedelta(days=1)
+        latest_slot = datetime(
+            prev_day.year,
+            prev_day.month,
+            prev_day.day,
+            target_h,
+            target_m,
+            tzinfo=tz,
+        )
+    return last_u < latest_slot.astimezone(UTC)
 
 
 async def seed_cnmc_lkg_if_empty(repo: ServerRepository) -> bool:

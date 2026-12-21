@@ -1,5 +1,6 @@
 """Cliente Valhalla (HTTP) y decodificador polyline6 para cálculo de rutas y desvíos."""
 
+import logging
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, Protocol
@@ -9,6 +10,8 @@ from pydantic import BaseModel
 
 from peseta_core.fuel.models import FuelError, GeoPoint
 from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
+
+logger = logging.getLogger("peseta_server.routing.valhalla")
 
 
 def decode_polyline6(encoded: str) -> list[tuple[float, float]]:
@@ -56,6 +59,7 @@ class ValhallaRouteSummary(BaseModel):
     duration_min: Decimal
     linestring_wkt: str
     coordinates: list[tuple[float, float]]
+    uses_ferry: bool = False
 
 
 class ValhallaMatrixEntry(BaseModel):
@@ -100,7 +104,22 @@ def _parse_valhalla_route_response(payload: dict[str, Any]) -> ValhallaRouteSumm
     duration_min = (Decimal(str(summary["time"])) / Decimal("60")).quantize(Decimal("0.1"))
 
     all_coords: list[tuple[float, float]] = []
+    uses_ferry = bool(summary.get("has_ferry"))
     for leg in legs:
+        leg_summary = leg.get("summary")
+        if isinstance(leg_summary, dict) and leg_summary.get("has_ferry"):
+            uses_ferry = True
+        maneuvers = leg.get("maneuvers")
+        if isinstance(maneuvers, list):
+            for man in maneuvers:
+                if not isinstance(man, dict):
+                    continue
+                travel_type = str(man.get("travel_type") or "").lower()
+                man_type = man.get("type")
+                instruction = str(man.get("instruction") or "").lower()
+                if travel_type == "ferry" or man_type in {28, 29} or "ferry" in instruction:
+                    uses_ferry = True
+                    break
         shape = leg.get("shape")
         if isinstance(shape, str) and shape:
             leg_coords = decode_polyline6(shape)
@@ -115,6 +134,7 @@ def _parse_valhalla_route_response(payload: dict[str, Any]) -> ValhallaRouteSumm
         duration_min=duration_min,
         linestring_wkt=wkt,
         coordinates=all_coords,
+        uses_ferry=uses_ferry,
     )
 
 
@@ -208,7 +228,10 @@ class HttpValhallaClient:
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, FuelError):
                 raise
-            raise FuelError(f"Error en Valhalla /sources_to_targets: {exc}") from exc
+            logger.warning("Fallo en Valhalla /sources_to_targets: %s", exc)
+            raise FuelError(
+                "El motor de rutas no pudo estimar los desvíos en la matriz de estaciones."
+            ) from exc
         finally:
             if owns_client:
                 await client.aclose()
@@ -256,7 +279,11 @@ class HttpValhallaClient:
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, FuelError):
                 raise
-            raise FuelError(f"Error en Valhalla /route: {exc}") from exc
+            logger.warning("Fallo en Valhalla /route: %s", exc)
+            raise FuelError(
+                "El motor de rutas no pudo calcular un trayecto por carretera válido "
+                "para esta ruta."
+            ) from exc
         finally:
             if owns_client:
                 await client.aclose()

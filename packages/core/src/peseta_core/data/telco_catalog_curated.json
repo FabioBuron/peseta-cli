@@ -1,47 +1,92 @@
 {
-  "version": "2026-12-18",
-  "updated_at": "2026-12-18",
+  "version": "2026-12-21",
+  "updated_at": "2026-12-21",
   "source": "curated_fallback:spain_telco_reference",
-  "notes": "Tarifas de referencia (IVA incluido) de 11 operadores españoles (O2, Digi, Lowi, Pepephone, Simyo, Finetwork, Jazztel, MásMóvil, Movistar, Orange y Vodafone). Verifica cobertura directa (fibra propia vs indirecta) antes de contratar.",
+  "notes": "Tarifas de referencia (IVA incluido) actualizadas a diciembre 2026 para 11 operadores españoles (O2, Digi SMART y red Movistar, Lowi, Pepephone, Simyo, Finetwork, Jazztel, MásMóvil, Movistar, Orange y Vodafone). Verifica cobertura directa (huella propia vs indirecta) antes de contratar.",
   "offers": [
     {
-      "offer_id": "digi-fibra-300",
+      "offer_id": "digi-smart-fibra-500",
       "operator": "Digi",
-      "tariff_name": "Fibra SMART 300 Mbps",
+      "tariff_name": "Fibra SMART 500 Mbps",
       "kind": "fiber_only",
-      "fiber_mbps": 300,
+      "fiber_mbps": 500,
       "includes_landline": false,
       "landline_addon_eur_month": "1.00",
       "monthly_eur": "10.00",
       "permanence_months": 3,
       "has_5g": true,
-      "notes": "Cobertura red propia SMART; +1 €/mes fijo opcional."
+      "network": "digi",
+      "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional."
     },
     {
-      "offer_id": "digi-fibra-600",
+      "offer_id": "digi-smart-fibra-750",
       "operator": "Digi",
-      "tariff_name": "Fibra SMART 600 Mbps",
+      "tariff_name": "Fibra SMART 750 Mbps",
       "kind": "fiber_only",
-      "fiber_mbps": 600,
+      "fiber_mbps": 750,
       "includes_landline": false,
       "landline_addon_eur_month": "1.00",
       "monthly_eur": "15.00",
       "permanence_months": 3,
       "has_5g": true,
-      "notes": "Cobertura red propia SMART; +1 €/mes fijo opcional."
+      "network": "digi",
+      "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional."
     },
     {
-      "offer_id": "digi-fibra-1000",
+      "offer_id": "digi-smart-fibra-2000",
       "operator": "Digi",
-      "tariff_name": "Fibra SMART 1 Gbps",
+      "tariff_name": "Fibra SMART 2 Gbps",
       "kind": "fiber_only",
-      "fiber_mbps": 1000,
+      "fiber_mbps": 2000,
       "includes_landline": false,
       "landline_addon_eur_month": "1.00",
       "monthly_eur": "20.00",
       "permanence_months": 3,
       "has_5g": true,
-      "notes": "Cobertura red propia SMART; +1 €/mes fijo opcional."
+      "network": "digi",
+      "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional."
+    },
+    {
+      "offer_id": "digi-smart-fibra-10000",
+      "operator": "Digi",
+      "tariff_name": "Fibra SMART 10 Gbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 10000,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "25.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "digi",
+      "notes": "Red propia PRO-DIGI 10 Gbps; +1 €/mes fijo opcional."
+    },
+    {
+      "offer_id": "digi-movistar-fibra-300",
+      "operator": "Digi",
+      "tariff_name": "Fibra 300 Mbps (red Movistar)",
+      "kind": "fiber_only",
+      "fiber_mbps": 300,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "25.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Cobertura indirecta red Movistar (fuera de huella SMART); +1 €/mes fijo opcional."
+    },
+    {
+      "offer_id": "digi-movistar-fibra-1000",
+      "operator": "Digi",
+      "tariff_name": "Fibra 1 Gbps (red Movistar)",
+      "kind": "fiber_only",
+      "fiber_mbps": 1000,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "30.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Cobertura indirecta red Movistar (fuera de huella SMART); +1 €/mes fijo opcional."
     },
     {
       "offer_id": "digi-movil-15",
@@ -52,7 +97,8 @@
       "mobile_gb": 15,
       "monthly_eur": "3.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "digi-movil-50",
@@ -63,7 +109,8 @@
       "mobile_gb": 50,
       "monthly_eur": "5.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "digi-movil-100",
@@ -74,7 +121,8 @@
       "mobile_gb": 100,
       "monthly_eur": "7.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "digi-movil-200",
@@ -85,36 +133,167 @@
       "mobile_gb": 200,
       "monthly_eur": "10.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "digi-movil-unl",
       "operator": "Digi",
-      "tariff_name": "Móvil Ilimitado",
+      "tariff_name": "IlimiTODO (sin fibra)",
       "kind": "mobile_only",
       "included_mobile_lines": 1,
       "is_unlimited_gb": true,
       "monthly_eur": "15.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "15 €/mes solo móvil; 10 €/mes con fibra (6 €/mes por línea con >=2 líneas ilimitadas)."
     },
     {
-      "offer_id": "digi-conv-600-50",
+      "offer_id": "digi-smart-conv-500-50",
       "operator": "Digi",
-      "tariff_name": "Fibra SMART 600 + 50 GB",
+      "tariff_name": "Fibra SMART 500 + 50 GB",
       "kind": "convergent",
-      "fiber_mbps": 600,
+      "fiber_mbps": 500,
       "included_mobile_lines": 1,
       "mobile_gb": 50,
-      "extra_mobile_line_eur_month": "4.00",
+      "extra_mobile_line_eur_month": "5.00",
       "extra_mobile_line_gb": 50,
       "max_extra_lines": 4,
       "includes_landline": false,
       "landline_addon_eur_month": "1.00",
-      "monthly_eur": "19.00",
+      "monthly_eur": "15.00",
       "permanence_months": 3,
       "has_5g": true,
-      "notes": "Precio aplicable en huella Fibra SMART."
+      "network": "digi",
+      "notes": "Precio aplicable en huella propia Fibra SMART."
+    },
+    {
+      "offer_id": "digi-smart-conv-500-unl",
+      "operator": "Digi",
+      "tariff_name": "Fibra SMART 500 + IlimiTODO",
+      "kind": "convergent",
+      "fiber_mbps": 500,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "20.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "digi",
+      "notes": "Huella Fibra SMART; IlimiTODO 10 €/mes con fibra (6 €/mes líneas adicionales)."
+    },
+    {
+      "offer_id": "digi-smart-conv-750-50",
+      "operator": "Digi",
+      "tariff_name": "Fibra SMART 750 + 50 GB",
+      "kind": "convergent",
+      "fiber_mbps": 750,
+      "included_mobile_lines": 1,
+      "mobile_gb": 50,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "20.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "digi",
+      "notes": "Precio aplicable en huella propia Fibra SMART."
+    },
+    {
+      "offer_id": "digi-smart-conv-750-unl",
+      "operator": "Digi",
+      "tariff_name": "Fibra SMART 750 + IlimiTODO",
+      "kind": "convergent",
+      "fiber_mbps": 750,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "25.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "digi",
+      "notes": "Huella Fibra SMART; IlimiTODO 10 €/mes con fibra (6 €/mes líneas adicionales)."
+    },
+    {
+      "offer_id": "digi-movistar-conv-300-50",
+      "operator": "Digi",
+      "tariff_name": "Fibra 300 (red Movistar) + 50 GB",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "mobile_gb": 50,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "30.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Fibra sobre red Movistar (fuera de huella SMART); móvil IlimiTODO opcional."
+    },
+    {
+      "offer_id": "digi-movistar-conv-1000-50",
+      "operator": "Digi",
+      "tariff_name": "Fibra 1 Gbps (red Movistar) + 50 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 50,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "35.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Fibra sobre red Movistar (fuera de huella SMART); +1 €/mes fijo opcional."
+    },
+    {
+      "offer_id": "digi-movistar-conv-1000-unl",
+      "operator": "Digi",
+      "tariff_name": "Fibra 1 Gbps (red Movistar) + IlimiTODO",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "landline_addon_eur_month": "1.00",
+      "monthly_eur": "40.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Red Movistar; IlimiTODO 10 €/mes con fibra (6 €/mes por línea adicional con >=2 líneas)."
+    },
+    {
+      "offer_id": "o2-fibra-300",
+      "operator": "O2",
+      "tariff_name": "Solo Fibra 300 Mbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 300,
+      "includes_landline": true,
+      "monthly_eur": "23.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Red Movistar sin permanencia; incluye teléfono fijo."
     },
     {
       "offer_id": "o2-fibra-600",
@@ -125,7 +304,22 @@
       "includes_landline": true,
       "monthly_eur": "27.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Red Movistar sin permanencia; incluye teléfono fijo."
+    },
+    {
+      "offer_id": "o2-fibra-1000",
+      "operator": "O2",
+      "tariff_name": "Solo Fibra 1 Gbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 1000,
+      "includes_landline": true,
+      "monthly_eur": "31.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Red Movistar sin permanencia; incluye teléfono fijo."
     },
     {
       "offer_id": "o2-movil-30",
@@ -136,7 +330,8 @@
       "mobile_gb": 30,
       "monthly_eur": "7.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "o2-movil-50",
@@ -147,7 +342,8 @@
       "mobile_gb": 50,
       "monthly_eur": "10.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "o2-movil-120",
@@ -158,7 +354,8 @@
       "mobile_gb": 120,
       "monthly_eur": "15.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "o2-conv-300-30",
@@ -175,6 +372,7 @@
       "monthly_eur": "30.00",
       "permanence_months": 0,
       "has_5g": true,
+      "network": "movistar",
       "notes": "Sin permanencia; incluye fijo con llamadas ilimitadas."
     },
     {
@@ -189,9 +387,28 @@
       "extra_mobile_line_gb": 50,
       "max_extra_lines": 4,
       "includes_landline": true,
+      "monthly_eur": "35.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "movistar",
+      "notes": "Sin permanencia; incluye fijo."
+    },
+    {
+      "offer_id": "o2-conv-1000-120",
+      "operator": "O2",
+      "tariff_name": "Fibra 1 Gbps + 120 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 120,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": true,
       "monthly_eur": "38.00",
       "permanence_months": 0,
       "has_5g": true,
+      "network": "movistar",
       "notes": "Sin permanencia; incluye fijo."
     },
     {
@@ -208,29 +425,44 @@
       "includes_landline": true,
       "monthly_eur": "50.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "lowi-fibra-300",
       "operator": "Lowi",
-      "tariff_name": "Fibra Fit 300 Mbps",
+      "tariff_name": "Solo Fibra 300 Mbps",
       "kind": "fiber_only",
       "fiber_mbps": 300,
       "includes_landline": false,
-      "monthly_eur": "20.00",
+      "monthly_eur": "23.00",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-fibra-600",
       "operator": "Lowi",
-      "tariff_name": "Fibra Fit 600 Mbps",
+      "tariff_name": "Solo Fibra 600 Mbps",
       "kind": "fiber_only",
       "fiber_mbps": 600,
       "includes_landline": false,
-      "monthly_eur": "25.00",
+      "monthly_eur": "27.00",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
+    },
+    {
+      "offer_id": "lowi-fibra-1000",
+      "operator": "Lowi",
+      "tariff_name": "Solo Fibra 1 Gbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 1000,
+      "includes_landline": false,
+      "monthly_eur": "31.00",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-movil-25",
@@ -241,7 +473,8 @@
       "mobile_gb": 25,
       "monthly_eur": "6.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-movil-50",
@@ -252,7 +485,8 @@
       "mobile_gb": 50,
       "monthly_eur": "8.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-movil-100",
@@ -263,7 +497,8 @@
       "mobile_gb": 100,
       "monthly_eur": "10.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-movil-250",
@@ -274,7 +509,8 @@
       "mobile_gb": 250,
       "monthly_eur": "15.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "lowi-conv-600-50",
@@ -290,23 +526,37 @@
       "includes_landline": false,
       "monthly_eur": "30.00",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
-      "offer_id": "lowi-conv-1000-100",
+      "offer_id": "lowi-conv-1000-300",
       "operator": "Lowi",
-      "tariff_name": "Fibra 1 Gbps + 100 GB",
+      "tariff_name": "Fibra 1 Gbps + 300 GB",
       "kind": "convergent",
       "fiber_mbps": 1000,
       "included_mobile_lines": 1,
-      "mobile_gb": 100,
+      "mobile_gb": 300,
       "extra_mobile_line_eur_month": "7.00",
       "extra_mobile_line_gb": 75,
       "max_extra_lines": 4,
       "includes_landline": false,
-      "monthly_eur": "35.00",
+      "monthly_eur": "36.00",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
+    },
+    {
+      "offer_id": "pepephone-fibra-300",
+      "operator": "Pepephone",
+      "tariff_name": "Solo Fibra 300 Mbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 300,
+      "includes_landline": false,
+      "monthly_eur": "23.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "pepephone-fibra-600",
@@ -317,7 +567,8 @@
       "includes_landline": false,
       "monthly_eur": "29.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "pepephone-fibra-1000",
@@ -328,7 +579,8 @@
       "includes_landline": false,
       "monthly_eur": "34.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "pepephone-movil-39",
@@ -339,7 +591,8 @@
       "mobile_gb": 39,
       "monthly_eur": "7.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "pepephone-movil-79",
@@ -350,7 +603,8 @@
       "mobile_gb": 79,
       "monthly_eur": "10.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "pepephone-movil-159",
@@ -361,61 +615,83 @@
       "mobile_gb": 159,
       "monthly_eur": "14.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
-      "offer_id": "pepephone-conv-600-59",
+      "offer_id": "pepephone-conv-600-60",
       "operator": "Pepephone",
-      "tariff_name": "Fibra 600 + 59 GB",
+      "tariff_name": "Fibra 600 + 60 GB",
       "kind": "convergent",
       "fiber_mbps": 600,
       "included_mobile_lines": 1,
-      "mobile_gb": 59,
+      "mobile_gb": 60,
       "extra_mobile_line_eur_month": "6.00",
-      "extra_mobile_line_gb": 59,
+      "extra_mobile_line_gb": 60,
       "max_extra_lines": 4,
       "includes_landline": false,
-      "monthly_eur": "38.90",
+      "monthly_eur": "35.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
-      "offer_id": "pepephone-conv-1000-109",
+      "offer_id": "pepephone-conv-1000-120",
       "operator": "Pepephone",
-      "tariff_name": "Fibra 1 Gbps + 109 GB",
+      "tariff_name": "Fibra 1 Gbps + 120 GB",
       "kind": "convergent",
       "fiber_mbps": 1000,
       "included_mobile_lines": 1,
-      "mobile_gb": 109,
+      "mobile_gb": 120,
       "extra_mobile_line_eur_month": "6.00",
-      "extra_mobile_line_gb": 109,
+      "extra_mobile_line_gb": 120,
       "max_extra_lines": 4,
       "includes_landline": false,
-      "monthly_eur": "42.90",
+      "monthly_eur": "38.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
-      "offer_id": "simyo-fibra-300",
+      "offer_id": "pepephone-conv-1000-350",
+      "operator": "Pepephone",
+      "tariff_name": "Fibra 1 Gbps + 350 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 350,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_gb": 120,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "50.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange"
+    },
+    {
+      "offer_id": "simyo-fibra-500",
       "operator": "Simyo",
-      "tariff_name": "Fibra 300 Mbps",
+      "tariff_name": "Solo Fibra 500 Mbps",
       "kind": "fiber_only",
-      "fiber_mbps": 300,
+      "fiber_mbps": 500,
       "includes_landline": false,
       "monthly_eur": "25.99",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
-      "offer_id": "simyo-fibra-600",
+      "offer_id": "simyo-fibra-1000",
       "operator": "Simyo",
-      "tariff_name": "Fibra 600 Mbps",
+      "tariff_name": "Solo Fibra 1 Gbps",
       "kind": "fiber_only",
-      "fiber_mbps": 600,
+      "fiber_mbps": 1000,
       "includes_landline": false,
       "monthly_eur": "29.99",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "simyo-movil-20",
@@ -426,7 +702,8 @@
       "mobile_gb": 20,
       "monthly_eur": "4.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "simyo-movil-50",
@@ -437,7 +714,8 @@
       "mobile_gb": 50,
       "monthly_eur": "7.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "simyo-movil-100",
@@ -448,7 +726,8 @@
       "mobile_gb": 100,
       "monthly_eur": "10.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "simyo-movil-200",
@@ -459,23 +738,42 @@
       "mobile_gb": 200,
       "monthly_eur": "14.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
-      "offer_id": "simyo-conv-600-50",
+      "offer_id": "simyo-conv-600-100",
       "operator": "Simyo",
-      "tariff_name": "Fibra 600 + 50 GB",
+      "tariff_name": "Fibra 600 + 100 GB",
       "kind": "convergent",
       "fiber_mbps": 600,
       "included_mobile_lines": 1,
-      "mobile_gb": 50,
+      "mobile_gb": 100,
       "extra_mobile_line_eur_month": "5.00",
       "extra_mobile_line_gb": 50,
       "max_extra_lines": 4,
       "includes_landline": false,
-      "monthly_eur": "32.99",
+      "monthly_eur": "33.99",
       "permanence_months": 3,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
+    },
+    {
+      "offer_id": "simyo-conv-1000-100",
+      "operator": "Simyo",
+      "tariff_name": "Fibra 1 Gbps + 100 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 100,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "35.99",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "finetwork-fibra-300",
@@ -486,7 +784,8 @@
       "includes_landline": false,
       "monthly_eur": "20.90",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "finetwork-fibra-600",
@@ -497,7 +796,8 @@
       "includes_landline": false,
       "monthly_eur": "24.90",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "finetwork-movil-25",
@@ -508,7 +808,8 @@
       "mobile_gb": 25,
       "monthly_eur": "5.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "finetwork-movil-60",
@@ -519,7 +820,8 @@
       "mobile_gb": 60,
       "monthly_eur": "8.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "finetwork-movil-150",
@@ -530,7 +832,8 @@
       "mobile_gb": 150,
       "monthly_eur": "14.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "finetwork-conv-600-55",
@@ -548,7 +851,8 @@
       "promo_monthly_eur": "24.90",
       "promo_months": 3,
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "jazztel-movil-50",
@@ -559,7 +863,8 @@
       "mobile_gb": 50,
       "monthly_eur": "9.95",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "jazztel-conv-600-50",
@@ -575,7 +880,8 @@
       "includes_landline": true,
       "monthly_eur": "39.95",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "jazztel-conv-1000-2x60",
@@ -591,7 +897,8 @@
       "includes_landline": true,
       "monthly_eur": "43.95",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "masmovil-movil-50",
@@ -602,7 +909,8 @@
       "mobile_gb": 50,
       "monthly_eur": "8.90",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "masmovil-conv-500-50",
@@ -618,7 +926,8 @@
       "includes_landline": true,
       "monthly_eur": "39.90",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "masmovil-conv-1000-100",
@@ -634,7 +943,8 @@
       "includes_landline": true,
       "monthly_eur": "44.90",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "masorange"
     },
     {
       "offer_id": "movistar-fibra-600",
@@ -647,7 +957,8 @@
       "promo_monthly_eur": "24.00",
       "promo_months": 12,
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "movistar-movil-50",
@@ -658,7 +969,8 @@
       "mobile_gb": 50,
       "monthly_eur": "16.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "movistar-movil-unl",
@@ -669,7 +981,8 @@
       "is_unlimited_gb": true,
       "monthly_eur": "25.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "movistar-conv-600-unl",
@@ -687,7 +1000,8 @@
       "promo_monthly_eur": "39.90",
       "promo_months": 6,
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "movistar"
     },
     {
       "offer_id": "orange-fibra-600",
@@ -698,7 +1012,8 @@
       "includes_landline": true,
       "monthly_eur": "32.00",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "orange-movil-50",
@@ -709,7 +1024,8 @@
       "mobile_gb": 50,
       "monthly_eur": "17.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "orange-conv-600-unl",
@@ -727,7 +1043,8 @@
       "promo_monthly_eur": "34.90",
       "promo_months": 3,
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "orange"
     },
     {
       "offer_id": "vodafone-fibra-600",
@@ -738,7 +1055,8 @@
       "includes_landline": true,
       "monthly_eur": "30.00",
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "vodafone-movil-unl",
@@ -749,7 +1067,8 @@
       "is_unlimited_gb": true,
       "monthly_eur": "25.00",
       "permanence_months": 0,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     },
     {
       "offer_id": "vodafone-conv-600-unl",
@@ -767,7 +1086,8 @@
       "promo_monthly_eur": "32.00",
       "promo_months": 3,
       "permanence_months": 12,
-      "has_5g": true
+      "has_5g": true,
+      "network": "vodafone"
     }
   ]
 }

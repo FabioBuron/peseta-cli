@@ -45,9 +45,9 @@ uvx peseta --demo
 - Versiones sincronizadas a `0.3.1` en los 4 `pyproject.toml`, `__init__.py`, `_DEFAULT_USER_AGENT` y `uv.lock`.
 - 11 JSON Schemas regenerados (`scripts/export_schemas.py`) y verificados sin *drift* (`tests/unit/test_json_schemas.py`).
 - Smoke tests de workspace (`tests/unit/test_workspace_smoke.py`) confirmando `peseta 0.3.1`.
-- `ruff check --no-cache .` (`All checks passed!`), `ruff format --check .` (`168 files already formatted`) y `mypy --strict` (`89 source files`) limpios.
-- Suite unitaria: **`375 passed, 36 deselected in 99.08s`** · Cobertura: **`peseta_core` `97,53%`**, `peseta_cli` `92,35%`, `peseta_server` `93,26%`, **global `94,35%`** (`9.009/9.548` stmts).
+- `ruff check --no-cache .` (`All checks passed!`), `ruff format --check .` (`169 files already formatted`) y `mypy --strict` (`89 source files`) limpios.
+- Suite unitaria (tras hotfix auditoría real P0/P1/P2): **`397 passed, 36 deselected in 109.60s`** · Cobertura: **`peseta_core` `97,42%`** (`3.288/3.375`), `peseta_cli` `92,05%` (`3.844/4.176`), `peseta_server` `93,33%` (`2.056/2.203`), **global `94,20%`** (`9.188/9.754` stmts).
 - Integración en vivo contra `127.0.0.1:8010`: **`30/30 passed`** (`test_hard_eval_geospatial_live.py` `16/16`, `test_hard_eval_live_chaos.py` `2/2`, `test_live_stack_e2e.py` `12/12`).
-- Seguridad y empaquetado: `bandit -ll` (`22.781` LOC: **`0 High`, `0 Medium`**, `27 Low`, `0 #nosec`), `pip-audit --desc` (**`0 CVEs`**), `BASE_EXPORT_CLEAN=True`, `TREE_CLEAN=True`.
+- Seguridad y empaquetado: `bandit -ll` (`23.296` LOC: **`0 High`, `0 Medium`**, `31 Low`, `0 #nosec`), `pip-audit --desc` (**`0 CVEs`**), `BASE_EXPORT_CLEAN=True`, `TREE_CLEAN=True`.
 - Wheels `0.3.1`: `peseta-core` y `peseta` con **`Metadata-Version: 2.5`**, `License-Expression: MIT`, `License-File: LICENSE`, `RelLinks=0`, `Requires-Dist: peseta-core<0.4.0,>=0.3.1` y smoke `uvx --no-cache` → `peseta 0.3.1`.
-- Cold-start (`.venv/bin/peseta`, 5 ejecuciones): `--version` **`13,0 ms` media** (`12,4–14,6 ms`), `--help` **`211,1 ms` media** (`201,9–216,9 ms`).
+- Cold-start (`.venv/bin/peseta`, 5 ejecuciones): `--version` **`12,2 ms` media** (`11,8–12,8 ms`), `--help` **`204,9 ms` media** (`194,5–213,2 ms`).

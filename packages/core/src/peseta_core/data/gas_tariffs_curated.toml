@@ -1,5 +1,5 @@
-version = "2026.Q4"
-updated_at = "2026-10-01"
+version = "2026-10-01"
+updated_at = "2026-12-21"
 boe_quarter = "2026-Q4"
 source = "curated_tur_cnmc_gas"
 
@@ -10,10 +10,11 @@ marketer = "COR Referencia (TUR)"
 tariff_name = "TUR.1 Gas Natural (BOE)"
 tariff_type = "TUR"
 toll = "RL1"
-fixed_eur_month = "5.030000"
-variable_eur_kwh = "0.052800"
+fixed_eur_month = "3.830000"
+variable_eur_kwh = "0.052526"
+valid_from = "2026-10-01"
 permanence_months = 0
-notes = "Tarifa de Último Recurso regulada por BOE para consumo <= 5.000 kWh/año."
+notes = "Tarifa de Último Recurso regulada por BOE oct-2026 para consumo <= 5.000 kWh/año."
 
 [[tariffs]]
 offer_id = "totalenergies-gas-rl1"
@@ -88,10 +89,11 @@ marketer = "COR Referencia (TUR)"
 tariff_name = "TUR.2 Gas Natural (BOE)"
 tariff_type = "TUR"
 toll = "RL2"
-fixed_eur_month = "9.520000"
-variable_eur_kwh = "0.049600"
+fixed_eur_month = "8.170000"
+variable_eur_kwh = "0.050428"
+valid_from = "2026-10-01"
 permanence_months = 0
-notes = "Tarifa de Último Recurso regulada por BOE para consumo de 5.001 a 15.000 kWh/año."
+notes = "Tarifa de Último Recurso regulada por BOE oct-2026 para consumo de 5.001 a 15.000 kWh/año."
 
 [[tariffs]]
 offer_id = "plenitude-facil-gas-rl2"
@@ -166,10 +168,11 @@ marketer = "COR Referencia (TUR)"
 tariff_name = "TUR.3 Gas Natural (BOE)"
 tariff_type = "TUR"
 toll = "RL3"
-fixed_eur_month = "20.450000"
-variable_eur_kwh = "0.046900"
+fixed_eur_month = "19.320000"
+variable_eur_kwh = "0.046988"
+valid_from = "2026-10-01"
 permanence_months = 0
-notes = "Tarifa de Último Recurso regulada por BOE para consumo de 15.001 a 50.000 kWh/año."
+notes = "Tarifa de Último Recurso regulada por BOE oct-2026 para consumo de 15.001 a 50.000 kWh/año."
 
 [[tariffs]]
 offer_id = "plenitude-facil-gas-rl3"

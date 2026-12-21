@@ -27,6 +27,14 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
 - **HE-12 (High) — PCS `0` en QR gas:** comparación explícita `is None` para rechazar `pcs=0` con `GasQrParseError` en vez de sustituir por `11,85`.
 - **HE-13 (Medium) — `subtract_calendar_months` en año 1:** umbral corregido a `total_months < 12` lanzando `InsuranceError` en lugar de `ValueError`.
 - **HE-14 (High) — Propagación explícita de HTTP `429` + `Retry-After`:** `VpsRateLimitedError` con lectura de `Retry-After` y `CliErrorEnvelope` (`rate_limited`) para no confundir *rate limiting* con caída del backend de rutas.
+- **Hotfix auditoría end-to-end `v0.3.1` (P0/P1/P2):**
+  - **P0 `MATRICULA`:** *denylist* explícita de unidades/códigos de 3 letras (`kwh`, `mwh`, `kwp`, `rpm`, `glp`, `gbp`, `pdf`, etc.) en `is_valid_spanish_plate` evitando falsos positivos en avisos `3893 kWh` / `3650 kWh` sin debilitar matrículas reales o adversariales (`1234 bcd`, `4821-kzt`).
+  - **P0 Bono Social (RD 897/2017):** `bono_social_discount_eur` restringido exclusivamente a `tariff.mode == "pvpc"` (manteniendo financiación obligatoria en todas las tarifas y emitiendo nota explícita en salida humana/JSON).
+  - **P0 Art. 22 LCS y `seguros comparar`:** plazo calculado sobre `prev_pc.expiry_date` (no `curr_pc.expiry_date`), soporte de archivos `.json` validados con protección anti-symlink/traversal, argumentos posicionales y `--fecha-aviso YYYY-MM-DD` (alerta art. 22.3 LCS) en CLI y MCP.
+  - **P1 MITECO y `/v1/health`:** rechazo de respuestas `HTTP 200` con `ListaEESSPrecio` ausente/`< 1000` estaciones para forzar failover o preservar LKG sin pisar frescura; warning `MITECO fuel snapshot stale (>120 min)` en `/v1/health`.
+  - **P1 Catálogos 2026 y flags `telco`:** `gas_tariffs_curated.toml` actualizado a TUR BOE oct-2026 (`RL.1: 3.83/0.052526`, `RL.2: 8.17/0.050428`, `RL.3: 19.32/0.046988`); `telco_catalog_curated.json` (`2026-12-21`) con campo `network` y separación Digi SMART vs red Movistar, O2, Lowi, Pepephone y Simyo; flags `--red`, `--solo-un-operador`, `--movil` (repetible) y `--gasto-actual`.
+  - **P1 Cron diario CNMC `07:00 Europe/Madrid`:** cálculo exacto de la última ventana local (`ZoneInfo`) sin deriva de `24h` en reinicios (CET/CEST).
+  - **P2 Valhalla, ferry, desvíos y deduplicación:** sanitización de URL interna `http://valhalla:8002/...` en errores al cliente, aviso explícito ante tramos marítimos/ferry, aviso de desvío desproporcionado (`> 10 min` por `< 0,50 €` con `time_value=0`), deduplicación de `(marketer, tariff_name)` en CNMC luz y eliminación de warning duplicado `> 350 km`.
 
 ## [0.3.0] — 2026-12-20
 

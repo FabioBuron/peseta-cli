@@ -2077,8 +2077,13 @@ def _print_telco_summary(out: Any) -> None:
         else "sin líneas móviles"
     )
     fijo_txt = "sí" if req.needs_landline else "no"
+    req_parts = [f"fibra >= {req.min_fiber_mbps} Mbps", f"líneas: {lines_txt}", f"fijo: {fijo_txt}"]
+    if req.networks:
+        req_parts.append(f"red: {', '.join(req.networks)}")
+    if req.single_operator_only:
+        req_parts.append("solo un operador")
     summary_lines = [
-        f"Requisitos: fibra >= {req.min_fiber_mbps} Mbps | líneas: {lines_txt} | fijo: {fijo_txt}",
+        f"Requisitos: {' | '.join(req_parts)}",
         f"Mejor combinación (#1): {best.strategy_label} ({', '.join(best.operators)})",
         (
             f"Coste definitivo: {best.definitive_monthly_eur:.2f} €/mes "
@@ -2173,15 +2178,39 @@ def telco_command(
         typer.Option("--fibra", help="Velocidad mínima de fibra en Mbps (0 = solo móvil)."),
     ] = 600,
     moviles: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--moviles",
             help="GB mínimos por línea móvil separados por comas (ej. '50,100' o 'ilimitado,30').",
         ),
-    ] = "50",
+    ] = None,
+    movil: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--movil",
+            help="GB mínimos de una línea móvil (repetible, ej. --movil 50 --movil 25).",
+        ),
+    ] = None,
     fijo: Annotated[
         bool,
         typer.Option("--fijo/--sin-fijo", help="Exigir teléfono fijo incluido o complemento."),
+    ] = False,
+    red: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--red",
+            help=(
+                "Filtrar por red física preferida: movistar, orange, vodafone, masorange o digi "
+                "(repetible o separado por comas)."
+            ),
+        ),
+    ] = None,
+    solo_un_operador: Annotated[
+        bool,
+        typer.Option(
+            "--solo-un-operador",
+            help="Desactiva combinaciones multioperador (solo un único operador).",
+        ),
     ] = False,
     red_5g: Annotated[
         bool,
@@ -2189,7 +2218,11 @@ def telco_command(
     ] = False,
     actual: Annotated[
         str | None,
-        typer.Option("--actual", help="Cuota mensual actual en EUR (IVA incl.) para ahorro."),
+        typer.Option(
+            "--actual",
+            "--gasto-actual",
+            help="Cuota mensual actual en EUR (IVA incl.) para ahorro.",
+        ),
     ] = None,
     sin_permanencia: Annotated[
         bool,
@@ -2232,7 +2265,19 @@ def telco_command(
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
-    from peseta_core.telco import TelcoError
+    from peseta_core.telco import TelcoError, normalize_telco_networks
+
+    if moviles is not None and movil is not None:
+        _fail(
+            "No puedes combinar --moviles y --movil en la misma llamada.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--moviles 50,25,10' o repite '--movil 50 --movil 25 --movil 10'.",
+            json_output=json_output,
+        )
+    effective_moviles = (
+        ",".join(movil) if movil is not None else (moviles if moviles is not None else "50")
+    )
 
     parsed_actual: Decimal | None = None
     if actual is not None:
@@ -2240,7 +2285,7 @@ def telco_command(
             parsed_actual = Decimal(actual.strip().replace(",", "."))
         except InvalidOperation as exc:
             _fail(
-                f"Importe inválido para --actual: '{actual}'.",
+                f"Importe inválido para --actual/--gasto-actual: '{actual}'.",
                 code=2,
                 error_code="INVALID_AMOUNT",
                 hint="Usa un importe numérico positivo en euros, ej. --actual 59.90",
@@ -2249,7 +2294,7 @@ def telco_command(
             )
         if parsed_actual <= 0:
             _fail(
-                "El importe --actual debe ser estrictamente positivo.",
+                "El importe --actual/--gasto-actual debe ser estrictamente positivo.",
                 code=2,
                 error_code="INVALID_AMOUNT",
                 hint="Indica tu cuota mensual actual (> 0), ej. --actual 68",
@@ -2257,7 +2302,8 @@ def telco_command(
             )
 
     try:
-        line_reqs = parse_mobile_lines_spec(moviles) if not demo else None
+        parsed_networks = normalize_telco_networks(red) if red else None
+        line_reqs = parse_mobile_lines_spec(effective_moviles) if not demo else None
         result = run_telco_optimization(
             demo=demo,
             min_fiber_mbps=fibra,
@@ -2266,6 +2312,8 @@ def telco_command(
             requires_5g=red_5g,
             no_permanence_only=sin_permanencia,
             include_promos=incluir_promos,
+            networks=parsed_networks,
+            single_operator_only=solo_un_operador,
             current_monthly_eur=parsed_actual,
             top_n=top,
             offline=offline,
@@ -2401,14 +2449,33 @@ def seguros_command(
 
 @seguros_app.command("comparar")
 def seguros_comparar_command(
+    anterior_pos: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Póliza anterior (.pdf o .json).",
+        ),
+    ] = None,
+    actual_pos: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Póliza de renovación (.pdf o .json).",
+        ),
+    ] = None,
     anterior: Annotated[
         Path | None,
-        typer.Option("--anterior", exists=True, dir_okay=False, help="PDF de la póliza anterior."),
+        typer.Option(
+            "--anterior",
+            dir_okay=False,
+            help="Póliza anterior (.pdf o .json).",
+        ),
     ] = None,
     renovacion: Annotated[
         Path | None,
         typer.Option(
-            "--renovacion", exists=True, dir_okay=False, help="PDF de la oferta de renovación."
+            "--renovacion",
+            "--actual",
+            dir_okay=False,
+            help="Oferta de renovación (.pdf o .json).",
         ),
     ] = None,
     ramo: Annotated[
@@ -2418,6 +2485,16 @@ def seguros_comparar_command(
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de referencia ISO YYYY-MM-DD."),
+    ] = None,
+    fecha_aviso: Annotated[
+        str | None,
+        typer.Option(
+            "--fecha-aviso",
+            help=(
+                "Fecha en que la aseguradora notificó la renovación "
+                "(ISO YYYY-MM-DD, art. 22.3 LCS)."
+            ),
+        ),
     ] = None,
     proveedor: Annotated[
         str | None,
@@ -2436,7 +2513,7 @@ def seguros_comparar_command(
         typer.Option("--json", help="Emitir InsuranceRenewalComparisonResult en JSON."),
     ] = False,
 ) -> None:
-    """Compara tu renovación frente a la póliza del año anterior (prima, coberturas y plazos)."""
+    """Compara tu renovación frente a la póliza del año anterior (PDF o JSON, art. 22 LCS)."""
     from datetime import date as _date
 
     from rich.console import Console
@@ -2447,6 +2524,25 @@ def seguros_comparar_command(
     from peseta_cli.services.insurance import run_insurance_renewal_comparison
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
+
+    if anterior_pos is not None and anterior is not None and anterior_pos != anterior:
+        _fail(
+            "Argumento posicional y --anterior apuntan a archivos distintos.",
+            code=2,
+            error_code="CONFLICTING_INPUTS",
+            hint="Indica la póliza anterior una sola vez.",
+            json_output=json_output,
+        )
+    if actual_pos is not None and renovacion is not None and actual_pos != renovacion:
+        _fail(
+            "Argumento posicional y --renovacion apuntan a archivos distintos.",
+            code=2,
+            error_code="CONFLICTING_INPUTS",
+            hint="Indica la renovación una sola vez.",
+            json_output=json_output,
+        )
+    resolved_prev = anterior or anterior_pos
+    resolved_curr = renovacion or actual_pos
 
     ref_date: _date | None = None
     if fecha_referencia is not None:
@@ -2462,13 +2558,28 @@ def seguros_comparar_command(
                 cause=exc,
             )
 
+    notice_dt: _date | None = None
+    if fecha_aviso is not None:
+        try:
+            notice_dt = _date.fromisoformat(fecha_aviso.strip())
+        except ValueError as exc:
+            _fail(
+                f"Fecha de aviso inválida: '{fecha_aviso}'.",
+                code=2,
+                error_code="INVALID_DATE",
+                hint="Usa formato ISO YYYY-MM-DD.",
+                json_output=json_output,
+                cause=exc,
+            )
+
     try:
         res = run_insurance_renewal_comparison(
             demo=demo,
-            previous_pdf=anterior,
-            current_pdf=renovacion,
+            previous_pdf=resolved_prev,
+            current_pdf=resolved_curr,
             line=ramo,
             reference_date=ref_date,
+            notice_date=notice_dt,
             provider=proveedor,
             model=modelo,
         )
@@ -2477,7 +2588,7 @@ def seguros_comparar_command(
             f"Error al comparar renovación: {exc}",
             code=2,
             error_code="INSURANCE_RENEWAL_INVALID",
-            hint="Indica --anterior y --renovacion o ejecuta 'peseta seguros comparar --demo'.",
+            hint="Indica ANTERIOR ACTUAL (.pdf/.json) o 'peseta seguros comparar --demo'.",
             json_output=json_output,
             cause=exc,
         )
@@ -2498,17 +2609,18 @@ def seguros_comparar_command(
     console = Console()
     pd = res.premium_delta
     pct_txt = f" ({pd.delta_pct:+.2f}%)" if pd.delta_pct is not None else ""
-    summary = "\n".join(
-        [
-            f"Aseguradora: {res.insurer} ({res.line_of_business})",
-            f"Prima anual: {pd.previous_eur:.2f} € -> {pd.current_eur:.2f} € "
-            f"(Δ {pd.delta_eur:+.2f} €{pct_txt})",
-            f"Plazo baja (art. 22 LCS): {res.legal_deadlines.policyholder_cancel_deadline} "
-            f"[{res.legal_deadlines.status}]",
-            f"Recomendación: {res.action_recommendation} — {res.recommendation_reason}",
-        ]
-    )
-    console.print(Panel(summary, title="Comparativa de Renovación Interanual"))
+    summary_lines = [
+        f"Aseguradora: {res.insurer} ({res.line_of_business})",
+        f"Prima anual: {pd.previous_eur:.2f} € -> {pd.current_eur:.2f} € "
+        f"(Δ {pd.delta_eur:+.2f} €{pct_txt})",
+        f"Plazo baja (art. 22 LCS): {res.legal_deadlines.policyholder_cancel_deadline} "
+        f"[{res.legal_deadlines.status}] | Preaviso aseguradora (2m): "
+        f"{res.legal_deadlines.insurer_notice_deadline}",
+        f"Recomendación: {res.action_recommendation} — {res.recommendation_reason}",
+    ]
+    if res.insurer_notice_alert:
+        summary_lines.append(f"ALERTA ART. 22.3 LCS: {res.insurer_notice_alert}")
+    console.print(Panel("\n".join(summary_lines), title="Comparativa de Renovación Interanual"))
     if res.coverage_changes or res.exclusion_changes:
         tbl = Table(title="Cambios detectados en coberturas y exclusiones")
         tbl.add_column("Tipo")
