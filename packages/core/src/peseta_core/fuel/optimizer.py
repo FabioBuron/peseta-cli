@@ -179,6 +179,16 @@ def optimize_fuel_stops(
         for idx, stop in enumerate(evaluated[:max_stops], start=1)
     ]
 
+    if time_value_eur_h == Decimal("0") and len(ranked) >= 2:
+        extra_time_diff = ranked[0].extra_min - ranked[1].extra_min
+        net_savings_diff = ranked[1].net_cost_eur - ranked[0].net_cost_eur
+        if extra_time_diff > Decimal("10") and net_savings_diff < Decimal("0.50"):
+            warnings.append(
+                f"Desvío desproporcionado en opción #1 ({ranked[0].rotulo}): añade "
+                f"+{extra_time_diff:.1f} min frente a la #2 ({ranked[1].rotulo}) para ahorrar solo "
+                f"{net_savings_diff:.2f} € netos. Revisa la #2 o indica --valor-tiempo."
+            )
+
     if APPLE_MAPS_MULTISTOP_WARNING not in warnings:
         warnings.append(APPLE_MAPS_MULTISTOP_WARNING)
 

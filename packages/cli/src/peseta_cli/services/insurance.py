@@ -224,6 +224,73 @@ def validate_safe_output_path(
     return resolved
 
 
+def validate_safe_input_path(
+    raw_path: Path,
+    *,
+    allowed_extensions: tuple[str, ...] = (".pdf", ".json"),
+    max_json_bytes: int = 5 * 1024 * 1024,
+) -> Path:
+    """Valida una ruta de entrada bloqueando symlinks, traversal, rutas de sistema y exceso."""
+    text = str(raw_path)
+    if "\x00" in text or not text.strip():
+        raise InsuranceError("Ruta de entrada inválida.")
+    if ".." in raw_path.parts:
+        raise InsuranceError("Ruta de entrada bloqueada: no se permite '..' (path traversal).")
+    if raw_path.suffix.lower() not in allowed_extensions:
+        allowed_txt = ", ".join(allowed_extensions)
+        raise InsuranceError(
+            f"Extensión no permitida '{raw_path.suffix}'. Usa únicamente: {allowed_txt}."
+        )
+    expanded = raw_path.expanduser()
+    if expanded.is_symlink():
+        raise InsuranceError(
+            "Ruta de entrada bloqueada: no se permiten enlaces simbólicos (symlinks)."
+        )
+    resolved = expanded.resolve(strict=False)
+    for prefix in _FORBIDDEN_SYSTEM_PREFIXES:
+        if resolved == prefix or resolved.is_relative_to(prefix):
+            raise InsuranceError(f"Ruta de sistema no permitida: '{resolved}'.")
+    if not resolved.is_file():
+        raise InsuranceError(f"No se encontró el archivo '{raw_path}'.")
+    if resolved.suffix.lower() == ".json" and resolved.stat().st_size > max_json_bytes:
+        raise InsuranceError(f"Archivo JSON demasiado grande (máx. {max_json_bytes} bytes).")
+    return resolved
+
+
+def _load_policy_from_json(path: Path) -> InsurancePolicyExtracted:
+    """Carga y valida estrictamente una póliza desde JSON (InsurancePolicyExtracted o Audit)."""
+    import json
+
+    from pydantic import ValidationError
+
+    safe_path = validate_safe_input_path(path, allowed_extensions=(".json",))
+    try:
+        raw_text = safe_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InsuranceError(f"No se pudo leer el JSON '{path}': {exc}") from exc
+
+    assert_no_pii(raw_text, context=f"insurance json input {safe_path.name}")
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise InsuranceError(f"JSON inválido en '{path}': {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise InsuranceError(f"El archivo JSON '{path}' debe contener un objeto raíz.")
+
+    target_payload = (
+        payload["current_policy"]
+        if "current_policy" in payload and isinstance(payload["current_policy"], dict)
+        else payload
+    )
+    try:
+        return InsurancePolicyExtracted.model_validate(target_payload)
+    except ValidationError as exc:
+        raise InsuranceError(
+            f"Esquema de póliza inválido en '{path}': {exc.error_count()} errores."
+        ) from exc
+
+
 def _build_demo_renewal_pair() -> tuple[InsurancePolicyExtracted, InsurancePolicyExtracted]:
     """Construye un par determinista de póliza previa vs renovación para --demo."""
     previous = InsurancePolicyExtracted(
@@ -374,19 +441,21 @@ def run_insurance_renewal_comparison(
     current_pdf: Path | None = None,
     line: str = "auto",
     reference_date: date | None = None,
+    notice_date: date | None = None,
     provider: str | None = None,
     model: str | None = None,
     redactor: LocalNerRedactor | None = None,
     llm_client: StructuredLlmClient | None = None,
 ) -> InsuranceRenewalComparisonResult:
-    """Compara la renovación interanual en modo --demo o desde 2 PDFs con peseta[ai]."""
+    """Compara la renovación interanual en modo --demo o desde 2 PDFs/JSON."""
     if demo:
         prev_p, curr_p = _build_demo_renewal_pair()
-        ref = reference_date or date(2027, 12, 15)
+        ref = reference_date or date(2026, 12, 15)
         res = compare_insurance_renewals(
             prev_p,
             curr_p,
             reference_date=ref,
+            notice_date=notice_date,
             source="demo:renewal_fixture",
         )
         assert_no_pii(res.model_dump_json(), context="insurance renewal demo")
@@ -394,33 +463,64 @@ def run_insurance_renewal_comparison(
 
     if previous_pdf is None or current_pdf is None:
         raise InsuranceError(
-            "Indica --anterior y --renovacion (PDFs) o usa --demo para prueba offline."
+            "Indica --anterior y --renovacion (PDF o JSON) o usa --demo para prueba offline."
         )
 
-    from peseta_cli.ai.extractors import extract_policy_from_pdf
-    from peseta_cli.ai.providers import resolve_llm_client
+    safe_prev = validate_safe_input_path(previous_pdf, allowed_extensions=(".pdf", ".json"))
+    safe_curr = validate_safe_input_path(current_pdf, allowed_extensions=(".pdf", ".json"))
+    prev_is_json = safe_prev.suffix.lower() == ".json"
+    curr_is_json = safe_curr.suffix.lower() == ".json"
 
     ramo = normalize_line_of_business(line)
-    active_llm = llm_client or resolve_llm_client(provider=provider, model=model)
-    prev_policy, _, _ = extract_policy_from_pdf(
-        previous_pdf,
-        line_of_business=ramo,
-        llm_client=active_llm,
-        ner_redactor=redactor,
-    )
-    curr_policy, _, _ = extract_policy_from_pdf(
-        current_pdf,
-        line_of_business=ramo,
-        llm_client=active_llm,
-        ner_redactor=redactor,
-    )
+    active_llm: StructuredLlmClient | None = None
+    if not (prev_is_json and curr_is_json):
+        from peseta_cli.ai.providers import resolve_llm_client
+
+        active_llm = llm_client or resolve_llm_client(provider=provider, model=model)
+
+    if prev_is_json:
+        prev_policy = _load_policy_from_json(safe_prev)
+    else:
+        from peseta_cli.ai.extractors import extract_policy_from_pdf
+
+        assert active_llm is not None
+        prev_policy, _, _ = extract_policy_from_pdf(
+            safe_prev,
+            line_of_business=ramo,
+            llm_client=active_llm,
+            ner_redactor=redactor,
+        )
+
+    if curr_is_json:
+        curr_policy = _load_policy_from_json(safe_curr)
+    else:
+        from peseta_cli.ai.extractors import extract_policy_from_pdf
+
+        assert active_llm is not None
+        curr_policy, _, _ = extract_policy_from_pdf(
+            safe_curr,
+            line_of_business=ramo,
+            llm_client=active_llm,
+            ner_redactor=redactor,
+        )
+
+    if prev_is_json and curr_is_json:
+        source_label = "json_local"
+    elif prev_is_json or curr_is_json:
+        assert active_llm is not None
+        source_label = f"pdf_ai+json:{active_llm.provider_name}"
+    else:
+        assert active_llm is not None
+        source_label = f"pdf_ai:{active_llm.provider_name}"
+
     res = compare_insurance_renewals(
         prev_policy,
         curr_policy,
         reference_date=reference_date,
-        source=f"pdf_ai:{active_llm.provider_name}",
+        notice_date=notice_date,
+        source=source_label,
     )
-    assert_no_pii(res.model_dump_json(), context="insurance renewal pdf")
+    assert_no_pii(res.model_dump_json(), context="insurance renewal comparison")
     return res
 
 

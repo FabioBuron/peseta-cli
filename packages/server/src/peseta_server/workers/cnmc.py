@@ -320,6 +320,33 @@ def _select_active_electricity_period(
     return fallback
 
 
+def _deduplicate_electricity_offers(
+    records: list[CnmcOfferRecord],
+) -> list[CnmcOfferRecord]:
+    """Deduplica pares (marketer, tariff_name) conservando el más reciente y completo."""
+
+    def _score(rec: CnmcOfferRecord) -> tuple[date, int, int, int, str]:
+        cond = rec.conditions_json or {}
+        is_national = 1 if cond.get("territorio") in (None, "", "*****") else 0
+        has_notes = 1 if str(cond.get("notes") or "").strip() else 0
+        has_green = 1 if cond.get("energia_verde") is not None else 0
+        return (
+            rec.valid_from or date.min,
+            is_national,
+            has_notes,
+            has_green,
+            rec.offer_id,
+        )
+
+    best_by_pair: dict[tuple[str, str], CnmcOfferRecord] = {}
+    for rec in records:
+        key = (rec.marketer.strip().lower(), rec.tariff_name.strip().lower())
+        prev = best_by_pair.get(key)
+        if prev is None or _score(rec) > _score(prev):
+            best_by_pair[key] = rec
+    return list(best_by_pair.values())
+
+
 def parse_cnmc_public_electricity_offers(
     raw_offers: Any,
     *,
@@ -431,7 +458,7 @@ def parse_cnmc_public_electricity_offers(
                 valid_from=valid_from,
             )
         )
-    return records
+    return _deduplicate_electricity_offers(records)
 
 
 def _map_gas_toll(consumo_min: Decimal | None, consumo_max: Decimal | None) -> GasToll | None:
@@ -714,6 +741,7 @@ async def ingest_cnmc_payload(
             )
         )
 
+    valid_offers = _deduplicate_electricity_offers(valid_offers)
     if len(valid_offers) < min_valid_offers:
         reason = (
             f"Sanity check CNMC fallido: {len(valid_offers)} ofertas válidas "

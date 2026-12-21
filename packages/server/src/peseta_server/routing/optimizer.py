@@ -112,6 +112,11 @@ class FuelRouteOrchestrator:
 
         route_points = [origin_geo.point, *[wp.point for wp in waypoint_geos], dest_geo.point]
         base_route = await self.valhalla.base_route(route_points)
+        if base_route.uses_ferry:
+            warnings.append(
+                "La ruta incluye un tramo marítimo/ferry cuyo billete, coste y horario no están "
+                "contemplados en el cálculo de combustible."
+            )
         if base_route.distance_km == Decimal("0"):
             warnings.append(
                 "Origen y destino coinciden (0 km); se evalúan estaciones cercanas al punto "
@@ -197,6 +202,7 @@ class FuelRouteOrchestrator:
             if station.distance_from_origin_km <= _MAX_MATRIX_STATION_KM
         ]
         matrix_by_idx: dict[int, ValhallaMatrixEntry] = {}
+        matrix_omitted = False
         if near_indices:
             near_points = [
                 GeoPoint(lat=filtered[idx].lat, lon=filtered[idx].lon, label=filtered[idx].rotulo)
@@ -210,14 +216,16 @@ class FuelRouteOrchestrator:
                     if 0 <= entry.target_index < len(near_indices):
                         matrix_by_idx[near_indices[entry.target_index]] = entry
             except FuelError:
-                warnings.append(
-                    "Matriz rápida Valhalla omitida por límite de distancia o disponibilidad; "
-                    "preselección por precio en corredor y desvío exacto en /route."
-                )
+                matrix_omitted = True
         if len(near_indices) < len(filtered):
             warnings.append(
                 "Ruta superior a 350 km: preselección rápida por precio en corredor PostGIS "
-                "para surtidores lejanos antes de validar el desvío exacto en Valhalla /route."
+                "antes de validar el desvío exacto en Valhalla /route."
+            )
+        elif matrix_omitted:
+            warnings.append(
+                "Matriz rápida Valhalla omitida por límite de distancia o disponibilidad; "
+                "preselección por precio en corredor y desvío exacto en /route."
             )
 
         preliminary_ranked: list[tuple[Decimal, CorridorStation]] = []

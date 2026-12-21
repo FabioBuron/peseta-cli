@@ -661,5 +661,6 @@ def test_core_edge_branches_qr_datadis_maps_legal_and_fiscal() -> None:
         bono_social_discount_rate=Decimal("0.65"),
         bono_social_severe=True,
     )
-    assert sim.bono_social_discount_eur > Decimal("0.00")
+    # RD 897/2017: mercado libre indexado no recibe descuento de bono social (solo PVPC)
+    assert sim.bono_social_discount_eur == Decimal("0.00")
     assert sim.total_eur > Decimal("0.00")

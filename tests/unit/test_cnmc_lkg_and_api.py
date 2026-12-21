@@ -232,7 +232,12 @@ def test_server_miteco_worker_failover_on_503() -> None:
 
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as async_http:
-            res = await ingest_miteco(repo, http_client=async_http, urls=MITECO_STATIONS_URLS)
+            res = await ingest_miteco(
+                repo,
+                http_client=async_http,
+                urls=MITECO_STATIONS_URLS,
+                min_stations=1,
+            )
         assert res.persisted_count == 1
         assert res.fetched_at == datetime(2026, 12, 17, 8, 25, 57, tzinfo=UTC)
         assert any("failover" in w for w in res.warnings)

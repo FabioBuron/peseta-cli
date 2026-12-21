@@ -33,12 +33,14 @@ pytestmark = pytest.mark.unit
 def test_renewal_comparison_diffs_and_deadlines() -> None:
     """Detecta subida de prima, franquicia, recorte de cobertura, sublímite y exclusión."""
     prev, curr = _build_demo_renewal_pair()
-    res = compare_insurance_renewals(prev, curr, reference_date=date(2027, 12, 15))
+    res = compare_insurance_renewals(prev, curr, reference_date=date(2026, 12, 15))
     assert res.premium_delta.previous_eur == Decimal("492.00")
     assert res.premium_delta.current_eur == Decimal("568.50")
     assert res.premium_delta.delta_eur == Decimal("76.50")
     assert res.premium_delta.delta_pct == Decimal("15.55")
     assert res.general_deductible_delta_eur == Decimal("120.00")
+    assert res.legal_deadlines.expiry_date == date(2027, 2, 1)
+    assert res.legal_deadlines.policyholder_cancel_deadline == date(2027, 1, 1)
 
     cov_by_key = {c.coverage_key: c for c in res.coverage_changes}
     assert cov_by_key["vehiculo_sustitucion"].change_kind == "removed"
@@ -50,12 +52,12 @@ def test_renewal_comparison_diffs_and_deadlines() -> None:
     assert res.action_recommendation == "negociar"
 
     # Fuera de plazo ordinario
-    late = compare_insurance_renewals(prev, curr, reference_date=date(2028, 1, 10))
+    late = compare_insurance_renewals(prev, curr, reference_date=date(2027, 1, 10))
     assert late.action_recommendation == "fuera_de_plazo"
     assert late.warnings
 
     # Urgente con subida >5%
-    urgent = compare_insurance_renewals(prev, curr, reference_date=date(2027, 12, 25))
+    urgent = compare_insurance_renewals(prev, curr, reference_date=date(2026, 12, 25))
     assert urgent.action_recommendation == "cancelar_urgente"
 
 
@@ -330,7 +332,7 @@ def test_renewal_all_coverage_exclusion_branches_and_pdf_service(
             "general_conditions": curr.general_conditions.model_copy(update={"exclusions": []}),
         }
     )
-    res = compare_insurance_renewals(prev_ext, curr_ext, reference_date=date(2027, 11, 1))
+    res = compare_insurance_renewals(prev_ext, curr_ext, reference_date=date(2026, 11, 1))
     kinds = {c.coverage_key: c.change_kind for c in res.coverage_changes}
     assert kinds["ciber"] == "added"
     assert kinds["mascotas"] == "added"

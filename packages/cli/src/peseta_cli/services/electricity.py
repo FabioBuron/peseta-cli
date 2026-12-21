@@ -862,6 +862,13 @@ def run_electricity_simulation(
         if report.best_offer is not None
         else None
     )
+    if invoice_bs_active and invoice_bs_discount > Decimal("0"):
+        assumptions.append(
+            "Bono social eléctrico (RD 897/2017): el descuento de consumidor vulnerable aplica "
+            "exclusivamente a la tarifa regulada PVPC; las ofertas de mercado libre mantienen "
+            "únicamente la financiación obligatoria."
+        )
+
     all_warnings = list(dict.fromkeys([*warnings, *report.warnings]))
     data_freshness = pvpc_fetch.data_freshness or datetime(
         curated.updated_at.year,

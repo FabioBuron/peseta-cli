@@ -649,6 +649,7 @@ def test_vps_client_endpoints_errors_workers_and_optimizer_branches(
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(m_handler)),
             urls=["https://m1.local/miteco", "https://m2.local/miteco"],
             retry_delay=0.0,
+            min_stations=1,
         )
         assert res.persisted_count == 1
         assert any("failover" in w for w in res.warnings)
