@@ -179,14 +179,14 @@ jobs:
           packages-dir: dist/cli/
           skip-existing: true
 
-  publish-pypi:
-    name: Publish to PyPI (OIDC)
+  publish-pypi-core:
+    name: Publish peseta-core to PyPI (OIDC)
     needs: build
     if: (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/peseta
+      url: https://pypi.org/p/peseta-core
     permissions:
       id-token: write
     steps:
@@ -196,17 +196,28 @@ jobs:
           name: dist-core
           path: dist/core
 
-      - name: Download cli artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: dist-cli
-          path: dist/cli
-
       - name: Publish peseta-core to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/core/
           skip-existing: true
+
+  publish-pypi-cli:
+    name: Publish peseta to PyPI (OIDC)
+    needs: publish-pypi-core
+    if: (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-cli
+      url: https://pypi.org/p/peseta
+    permissions:
+      id-token: write
+    steps:
+      - name: Download cli artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-cli
+          path: dist/cli
 
       - name: Publish peseta to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
