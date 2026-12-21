@@ -13,7 +13,7 @@ Ambos paquetes cumplen **Core Metadata 2.3+** (SPDX `license = "MIT"`, `license-
 
 ## Pasos exactos en `pypi.org` (30 segundos, cero tokens)
 
-Entra en **https://pypi.org/manage/account/publishing/** → *Add a new pending publisher* y añade **DOS** entradas (una por paquete):
+Entra en **https://pypi.org/manage/account/publishing/** → *Add a new pending publisher* y añade **DOS** entradas (una por paquete). **PyPI exige unicidad sobre la tupla `(owner, repo, workflow, environment)`**, por lo que ambos paquetes publicados desde el mismo `release.yml` deben usar *environments* distintos (`pypi` y `pypi-cli`):
 
 ### Entrada 1 — `peseta-core`
 - **PyPI Project Name:** `peseta-core`
@@ -27,21 +27,23 @@ Entra en **https://pypi.org/manage/account/publishing/** → *Add a new pending 
 - **Owner:** `FabioBuron`
 - **Repository name:** `peseta-cli`
 - **Workflow name:** `release.yml`
-- **Environment name:** `pypi`
+- **Environment name:** `pypi-cli`
 
 *(Opcional para ensayos previos: repite ambos registros en **https://test.pypi.org/manage/account/publishing/** usando Environment name `testpypi` y lanza `workflow_dispatch` con `target: testpypi` desde GitHub Actions.)*
 
 ---
 
-## Environments en GitHub (opcional, recomendado)
-En `FabioBuron/peseta-cli` → **Settings → Environments**, crea:
-- `pypi` (puedes activar *Required reviewers* si deseas aprobación manual antes de publicar).
-- `testpypi`.
+## Environments en GitHub
+En `FabioBuron/peseta-cli` → **Settings → Environments**:
+- `pypi` (usado exclusivamente por `publish-pypi-core` para `peseta-core`).
+- `pypi-cli` (usado exclusivamente por `publish-pypi-cli` para `peseta`).
+- `testpypi` (opcional, para ensayos manuales).
 
 ## Orden de publicación garantizado en `.github/workflows/release.yml`
 1. El job `build` compila por separado `dist/core/*` y `dist/cli/*`, audita `METADATA` (cero `file://`, cero `@ `, cero deps prohibidas fuera de `extra == "ai"`, pin de `peseta-core`) y ejecuta `uvx` aislado.
 2. `github-release` crea el borrador de GitHub Release con los 4 artefactos + `SHA256SUMS.txt`.
-3. `publish-pypi` (o `publish-testpypi`) usa `permissions: id-token: write` y `pypa/gh-action-pypi-publish@release/v1` publicando **`peseta-core` primero** y **`peseta` después**, con `skip-existing: true` para reintentos idempotentes.
+3. `publish-pypi-core` (`environment: pypi`, `permissions: id-token: write`) publica **`peseta-core` primero** con `pypa/gh-action-pypi-publish@release/v1` y `skip-existing: true`.
+4. `publish-pypi-cli` (`needs: publish-pypi-core`, `environment: pypi-cli`, `permissions: id-token: write`) publica **`peseta` después** garantizando que la dependencia `peseta-core` ya está disponible en PyPI.
 
 Una vez publicado un tag estable (por ejemplo `v0.3.1`), cualquier usuario podrá ejecutar:
 
