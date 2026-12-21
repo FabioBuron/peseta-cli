@@ -345,6 +345,23 @@
       "title": "Insurer",
       "type": "string"
     },
+    "insurer_notice_alert": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Notice Alert"
+    },
+    "insurer_notice_violation": {
+      "default": false,
+      "title": "Insurer Notice Violation",
+      "type": "boolean"
+    },
     "legal_deadlines": {
       "$ref": "#/$defs/LegalNoticeDeadlines"
     },
@@ -356,6 +373,19 @@
       ],
       "title": "Line Of Business",
       "type": "string"
+    },
+    "notice_date": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notice Date"
     },
     "premium_delta": {
       "$ref": "#/$defs/PremiumDelta"

@@ -72,6 +72,7 @@ def create_app(
     allowed_hosts: list[str] | None = None,
     forwarded_allow_ips: str | None = None,
     route_timeout_sec: float | None = None,
+    miteco_stale_minutes: int | None = None,
 ) -> FastAPI:
     """Construye y configura la instancia de FastAPI con dependencias inyectables."""
     effective_cache_ttl = (
@@ -123,6 +124,11 @@ def create_app(
         if route_timeout_sec is not None
         else float(os.getenv("PESETA_ROUTE_TIMEOUT_SEC", str(DEFAULT_ROUTE_TIMEOUT_SEC)))
     )
+    effective_miteco_stale_minutes = (
+        miteco_stale_minutes
+        if miteco_stale_minutes is not None
+        else int(os.getenv("PESETA_MITECO_STALE_MINUTES", "120"))
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -165,6 +171,7 @@ def create_app(
         application.state.response_cache = TtlResponseCache(max_entries=256)
         application.state.cache_ttl_seconds = effective_cache_ttl
         application.state.route_timeout_sec = effective_route_timeout
+        application.state.miteco_stale_minutes = effective_miteco_stale_minutes
         try:
             yield
         finally:
@@ -182,6 +189,7 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.route_timeout_sec = effective_route_timeout
+    application.state.miteco_stale_minutes = effective_miteco_stale_minutes
     application.add_middleware(GZipMiddleware, minimum_size=512)
 
     @application.middleware("http")

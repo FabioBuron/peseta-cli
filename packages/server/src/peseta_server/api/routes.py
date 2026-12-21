@@ -232,6 +232,13 @@ def build_v1_router() -> APIRouter:
             warnings: list[str] = []
             if not valhalla_ok:
                 warnings.append("Motor Valhalla no disponible; rutas degradadas temporalmente.")
+            stale_minutes = int(getattr(request.app.state, "miteco_stale_minutes", 120))
+            miteco_age_s = _age_seconds(db_snap.last_miteco_at, now)
+            if miteco_age_s is not None and miteco_age_s > stale_minutes * 60:
+                age_min = miteco_age_s // 60
+                warnings.append(
+                    f"MITECO fuel snapshot stale (>{stale_minutes} min; antigüedad: {age_min} min)"
+                )
             if db_snap.cnmc_last_status == "rejected":
                 safe_err = redact_pii(db_snap.cnmc_last_error or "").redacted_text
                 warnings.append(

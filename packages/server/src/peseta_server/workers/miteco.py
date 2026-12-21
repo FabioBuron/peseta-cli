@@ -19,6 +19,7 @@ MITECO_STATIONS_URLS: tuple[str, ...] = (
     "PreciosCarburantes/EstacionesTerrestres/",
 )
 MITECO_STATIONS_URL = MITECO_STATIONS_URLS[0]
+DEFAULT_MIN_VALID_STATIONS = 1000
 _MADRID_TZ = ZoneInfo("Europe/Madrid")
 
 _MITECO_FUEL_FIELDS: tuple[tuple[str, str], ...] = (
@@ -149,6 +150,7 @@ async def ingest_miteco(
     now_utc: datetime | None = None,
     max_retries: int = 2,
     retry_delay: float = 0.2,
+    min_stations: int = DEFAULT_MIN_VALID_STATIONS,
 ) -> MitecoIngestResult:
     """Descarga el feed oficial MITECO (con failover entre mirrors) y actualiza fuel_stations."""
     fetched_at = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -162,7 +164,10 @@ async def ingest_miteco(
 
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT)
-    payload: Any = None
+    feed_ts: datetime | None = None
+    stations: list[MitecoStationRecord] = []
+    skipped = 0
+    warnings: list[str] = []
     last_exc: Exception | None = None
     failover_warnings: list[str] = []
     try:
@@ -181,7 +186,27 @@ async def ingest_miteco(
                 candidate_payload = resp.json()
                 if not isinstance(candidate_payload, dict):
                     raise ValueError("Respuesta MITECO inválida: raíz JSON no es objeto.")
-                payload = candidate_payload
+                raw_list = candidate_payload.get("ListaEESSPrecio")
+                if not isinstance(raw_list, list):
+                    raise ValueError("Payload MITECO inválido: falta la lista 'ListaEESSPrecio'.")
+                if len(raw_list) < min_stations:
+                    raise ValueError(
+                        f"Snapshot MITECO insuficiente: {len(raw_list)} estaciones "
+                        f"(mínimo requerido: {min_stations})."
+                    )
+                cand_ts = _parse_miteco_fecha(candidate_payload.get("Fecha"), fetched_at)
+                cand_stations, cand_skipped, cand_warnings = parse_miteco_payload(
+                    candidate_payload, now_utc=cand_ts
+                )
+                if len(cand_stations) < min_stations:
+                    raise ValueError(
+                        f"Estaciones MITECO válidas insuficientes: {len(cand_stations)} "
+                        f"(mínimo requerido: {min_stations})."
+                    )
+                feed_ts = cand_ts
+                stations = cand_stations
+                skipped = cand_skipped
+                warnings = cand_warnings
                 if idx > 0:
                     failover_warnings.append(
                         f"MITECO: failover aplicado hacia espejo oficial ({candidate_url})."
@@ -189,15 +214,13 @@ async def ingest_miteco(
                 break
             except (httpx.HTTPError, ValueError, TypeError) as exc:
                 last_exc = exc
-        if payload is None:
+        if feed_ts is None:
             assert last_exc is not None
             raise last_exc
     finally:
         if owns_client:
             await client.aclose()
 
-    feed_ts = _parse_miteco_fecha(payload.get("Fecha"), fetched_at)
-    stations, skipped, warnings = parse_miteco_payload(payload, now_utc=feed_ts)
     persisted = await repo.upsert_miteco_stations(stations, feed_ts.date())
     return MitecoIngestResult(
         parsed_count=len(stations),

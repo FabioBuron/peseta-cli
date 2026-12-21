@@ -17,9 +17,12 @@ from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimiz
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult, normalize_fuel_type
 from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError, GasSimulationOutput
-from peseta_core.insurance import InsuranceAuditResult, InsuranceRenewalComparisonResult
+from peseta_core.insurance import (
+    InsuranceAuditResult,
+    InsuranceRenewalComparisonResult,
+)
 from peseta_core.models.mcp import McpToolResponse
-from peseta_core.telco import TelcoOptimizationOutput
+from peseta_core.telco import TelcoOptimizationOutput, normalize_telco_networks
 
 
 def _configure_stderr_logging() -> None:
@@ -191,6 +194,8 @@ def optimize_telco_bundle(
     needs_landline: bool = False,
     no_permanence_only: bool = False,
     include_promos: bool = False,
+    networks: list[str] | None = None,
+    single_operator_only: bool = False,
     current_monthly_eur: float | None = None,
     top_n: int = 5,
     offline: bool = False,
@@ -203,6 +208,8 @@ def optimize_telco_bundle(
         needs_landline=needs_landline,
         no_permanence_only=no_permanence_only,
         include_promos=include_promos,
+        networks=normalize_telco_networks(networks) if networks else None,
+        single_operator_only=single_operator_only,
         current_monthly_eur=(
             Decimal(str(current_monthly_eur)) if current_monthly_eur is not None else None
         ),
@@ -227,17 +234,20 @@ def compare_insurance_renewals(
     current_pdf: str | None = None,
     line_of_business: str = "auto",
     reference_date: str | None = None,
+    notice_date: str | None = None,
 ) -> dict[str, Any]:
     """Compara renovación de seguro frente a la póliza del año anterior sin PII."""
     from datetime import UTC, datetime
 
     ref_dt = date.fromisoformat(reference_date.strip()) if reference_date else None
+    notice_dt = date.fromisoformat(notice_date.strip()) if notice_date else None
     result = run_insurance_renewal_comparison(
         demo=demo,
         previous_pdf=Path(previous_pdf) if previous_pdf else None,
         current_pdf=Path(current_pdf) if current_pdf else None,
         line=line_of_business,
         reference_date=ref_dt,
+        notice_date=notice_dt,
     )
     response = McpToolResponse[InsuranceRenewalComparisonResult](
         data=result,

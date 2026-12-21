@@ -260,7 +260,11 @@ def test_profile_cascade_precedence_cli_over_profile_over_factory(
     assert elec_from_profile.output.territory == "CANARIAS"
     assert elec_from_profile.output.report.power_recommendation.current_p1_kw == Decimal("3.45")
     assert elec_from_profile.output.best_simulation is not None
-    assert elec_from_profile.output.best_simulation.bono_social_discount_eur > Decimal("0")
+    # RD 897/2017: en modo offline solo hay mercado libre; el descuento aplica solo en PVPC
+    assert elec_from_profile.output.best_simulation.bono_social_discount_eur == Decimal("0.00")
+    assert any(
+        "exclusivamente a la tarifa regulada PVPC" in w for w in elec_from_profile.output.warnings
+    )
 
     # Con override explícito de CLI gana sobre el perfil
     elec_from_cli = run_electricity_simulation(

@@ -17,6 +17,41 @@ _PROVINCIAL_PLATE_RE = re.compile(r"^([A-Z]{1,2})([0-9]{4})([A-Z]{1,2})$")
 _NORM_SEP_RE = re.compile(r"[\s.-]+")
 _INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 _INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
+_NON_PLATE_UNIT_TOKENS: frozenset[str] = frozenset(
+    {
+        "kwh",
+        "mwh",
+        "gwh",
+        "twh",
+        "kwp",
+        "mwp",
+        "khz",
+        "mhz",
+        "ghz",
+        "rpm",
+        "ppm",
+        "bps",
+        "dbm",
+        "kgy",
+        "glp",
+        "pcs",
+        "gbp",
+        "chf",
+        "jpy",
+        "pln",
+        "czk",
+        "dkk",
+        "brl",
+        "cny",
+        "std",
+        "utc",
+        "cet",
+        "pdf",
+        "csv",
+        "xml",
+        "txt",
+    }
+)
 
 SPANISH_PROVINCE_PREFIXES = frozenset(
     {
@@ -153,7 +188,7 @@ def is_valid_spanish_plate(value: str) -> bool:
     """Valida matrícula española en formato moderno (0000 BBB) o provincial."""
     norm = normalize_identifier(value)
     if _MODERN_PLATE_RE.fullmatch(norm) is not None:
-        return True
+        return norm[4:].lower() not in _NON_PLATE_UNIT_TOKENS
     match = _PROVINCIAL_PLATE_RE.fullmatch(norm)
     if match is None:
         return False

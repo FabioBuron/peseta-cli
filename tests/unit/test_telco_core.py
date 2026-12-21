@@ -126,6 +126,7 @@ def test_telco_validation_bounds_and_infeasible_error() -> None:
             TelcoOptimizationRequest(
                 min_fiber_mbps=10000,
                 mobile_lines=[MobileLineRequirement(min_gb=50)],
+                no_permanence_only=True,
             ),
             load_curated_telco_offers(),
         )

@@ -331,6 +331,7 @@ def test_miteco_worker_retries_last_url_on_transient_503() -> None:
                 url="https://single-mirror.test/estaciones",
                 max_retries=1,
                 retry_delay=0.0,
+                min_stations=1,
             )
             assert res.persisted_count == 1
         assert calls == 2
