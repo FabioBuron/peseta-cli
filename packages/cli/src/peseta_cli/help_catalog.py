@@ -109,8 +109,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "CUPS se almacena únicamente como hash SHA-256 + máscara (ES00...XXXX) en SQLite.",
             "En PDF sin QR redacta PII en 2 capas (regex mod-23/529 + NER local) antes del LLM.",
-            "Si el VPS (PESETA_API_URL) no responde, degrada automáticamente a apidatos.ree.es "
-            "+ catálogo curado local (o caché SQLite con --offline).",
+            "Por defecto consulta en local apidatos.ree.es y la API pública CNMC (caché SQLite "
+            "compacta 24 h); cae a catálogo curado o caché con --offline.",
         ),
         examples=(
             ("Ejecutar demo offline en JSON estricto", "peseta luz --demo --json"),
@@ -420,6 +420,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "CUPS validado y enmascarado (ES00...XXXX); jamás se imprimen datos personales.",
             "En PDF sin QR exige peseta[ai] con redacción PII en 2 capas y grounding literal.",
+            "Por defecto descarga TUR BOE y mercado libre desde la API pública CNMC en local "
+            "(caché SQLite compacta 24 h) sin requerir configuración externa.",
             "El alias oculto `peseta gas simulate` sigue operativo para automatizaciones v0.2.0.",
         ),
         examples=(
@@ -591,7 +593,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Prohíbe llamadas al VPS; usa caché SQLite o catálogo curado.",
+                description="No realiza llamadas de red; usa caché SQLite local o catálogo curado.",
             ),
             ParamHelpSpec(
                 name="json",
@@ -635,8 +637,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         description=(
             "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
             "combustible consumido en el desvío real + valoración opcional del tiempo. "
-            "Evita la trampa de calzada contraria en autovías mediante doble pasada PostGIS "
-            "+ Valhalla en el VPS (PESETA_API_URL)."
+            "Funciona 100% en local (Valhalla público + Photon + MITECO provincial en paralelo "
+            "con caché SQLite liviana)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -652,10 +654,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
             "de abrir cualquier conexión HTTP en redirecciones.",
-            "Orden de resolución: VPS PESETA_API_URL (Valhalla+PostGIS doble pasada) -> "
-            "ORS_API_KEY (si configurada) -> Valhalla público FOSSGIS "
-            "(valhalla1.openstreetmap.de) + Photon + MITECO directo (degraded_mode=True, "
-            "sin API key) -> --demo offline.",
+            "Modo por defecto 100% local: Valhalla público FOSSGIS (valhalla1.openstreetmap.de) + "
+            "Photon + MITECO provincial con cachés SQLite acotadas (degraded_mode=False). "
+            "Opcionales: ORS_API_KEY, PESETA_VALHALLA_URL o --demo offline.",
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
@@ -816,7 +817,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Bloquea llamadas a VPS/ORS.",
+                description="Bloquea llamadas de red (usa --demo para probar offline).",
             ),
             ParamHelpSpec(
                 name="tui",
@@ -863,8 +864,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "en SQLite local (telco_optimizations)."
         ),
         privacy_and_fallback=(
-            "Consulta /v1/telco/catalog en el VPS y degrada a caché SQLite o catálogo curado "
-            "local (curated_fallback) con etiqueta explícita de fuente.",
+            "Funciona 100% en local con el catálogo curado incluido y caché SQLite local.",
             "Verifica assert_no_pii antes de emitir JSON o guardar el historial.",
         ),
         examples=(
@@ -1022,7 +1022,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Desactiva consultas VPS y usa caché local o curado.",
+                description="Usa únicamente caché SQLite local o catálogo curado sin red.",
             ),
             ParamHelpSpec(
                 name="json",

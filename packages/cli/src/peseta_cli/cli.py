@@ -1237,7 +1237,7 @@ def _execute_fuel(
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
             hint=(
-                "Comprueba la URL, PESETA_API_URL, PESETA_VALHALLA_URL o ORS_API_KEY, "
+                "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, "
                 "o prueba con '--demo'."
             ),
             json_output=json_output,
@@ -1875,7 +1875,10 @@ def gas_main_command(
     ] = False,
     offline: Annotated[
         bool,
-        typer.Option("--offline", help="No realiza llamadas al VPS; usa caché local o curado."),
+        typer.Option(
+            "--offline",
+            help="No realiza llamadas de red; usa caché SQLite local o catálogo curado.",
+        ),
     ] = False,
     demo: Annotated[
         bool,
@@ -2312,7 +2315,10 @@ def telco_command(
     ] = False,
     offline: Annotated[
         bool,
-        typer.Option("--offline", help="Desactivar VPS y usar caché SQLite o catálogo curado."),
+        typer.Option(
+            "--offline",
+            help="Usa únicamente caché SQLite local o catálogo curado sin red.",
+        ),
     ] = False,
     json_output: Annotated[
         bool,

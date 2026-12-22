@@ -150,13 +150,13 @@ def test_fuel_direct_valhalla_public_photon_and_miteco_cache(tmp_path: Path) -> 
     assert len(valhalla_calls) == 1
     assert miteco_calls >= 1
     calls_after_b1 = miteco_calls
-    assert b1.result.degraded_mode is True
-    assert b1.result.source == "fallback:valhalla_public+miteco_provincial"
+    assert b1.result.degraded_mode is False
+    assert b1.result.source == "local:valhalla_public+miteco_provincial"
     assert b1.result.best_stop is not None
     assert b1.result.best_stop.station_id == "V-101"
     assert any("OpenStreetMap contributors" in a for a in b1.result.assumptions)
     assert any("valhalla1.openstreetmap.de" in w for w in b1.result.warnings)
-    assert_no_pii(b1.result.model_dump_json(), context="valhalla direct fallback")
+    assert_no_pii(b1.result.model_dump_json(), context="valhalla direct local")
 
     b2 = run_fuel_optimization(
         origin="Palencia",
@@ -173,7 +173,7 @@ def test_fuel_direct_valhalla_public_photon_and_miteco_cache(tmp_path: Path) -> 
     )
     assert len(valhalla_calls) == 1
     assert miteco_calls == calls_after_b1
-    assert b2.result.source == "fallback:valhalla_public+sqlite_cache:miteco_provincial"
+    assert b2.result.source == "local:valhalla_public+sqlite_cache:miteco_provincial"
 
 
 def test_fuel_valhalla_direct_rejects_ferry_and_http_400(tmp_path: Path) -> None:

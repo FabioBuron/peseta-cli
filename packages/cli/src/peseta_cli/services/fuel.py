@@ -527,6 +527,7 @@ def _run_ors_miteco_fallback(
     ors_http_client: httpx.Client | None,
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
+    vps_fallback: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
@@ -603,6 +604,7 @@ def _run_valhalla_direct_fallback(
     geocoder_http_client: httpx.Client | None,
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
+    vps_fallback: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
@@ -692,7 +694,7 @@ def _run_valhalla_direct_fallback(
     if not miteco_res.stations:
         raise FuelError(
             "El feed oficial de MITECO no está disponible ahora mismo y no hay caché SQLite "
-            "local de gasolineras. Reintenta más tarde o configura PESETA_API_URL."
+            "local de gasolineras. Reintenta más tarde."
         )
 
     candidates = _project_miteco_stations_on_corridor(
@@ -709,17 +711,33 @@ def _run_valhalla_direct_fallback(
         if is_public_fossgis
         else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
     )
-    warnings = [
-        *initial_warnings,
-        "Fallback sin VPS (Valhalla directo + MITECO): no se aplicó doble pasada de sentido "
-        "de calzada en autovía; verifica el sentido antes de desviarte.",
-    ]
-    if is_public_fossgis:
-        warnings.append(
-            "Ruta calculada contra el servidor comunitario valhalla1.openstreetmap.de "
-            "(uso fair-use, no apto para producción intensiva); configura PESETA_API_URL o "
-            "PESETA_VALHALLA_URL propio para uso intensivo."
-        )
+    if vps_fallback:
+        warnings = [
+            *initial_warnings,
+            "Fallback sin VPS (Valhalla directo + MITECO): no se aplicó doble pasada de sentido "
+            "de calzada en autovía; verifica el sentido antes de desviarte.",
+        ]
+        if is_public_fossgis:
+            warnings.append(
+                "Ruta calculada contra el servidor comunitario valhalla1.openstreetmap.de "
+                "(uso fair-use, no apto para producción intensiva); configura PESETA_API_URL o "
+                "PESETA_VALHALLA_URL propio para uso intensivo."
+            )
+        source_prefix = "fallback"
+        effective_degraded = True
+    else:
+        warnings = [
+            *initial_warnings,
+            "Modo local (Valhalla + MITECO): sin doble pasada de sentido de calzada en autovía; "
+            "verifica el sentido antes de desviarte.",
+        ]
+        if is_public_fossgis:
+            warnings.append(
+                "Ruta calculada en valhalla1.openstreetmap.de (servicio comunitario OSM fair-use); "
+                "puedes configurar PESETA_VALHALLA_URL propio para uso intensivo."
+            )
+        source_prefix = "local"
+        effective_degraded = miteco_res.degraded_mode
 
     source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
     result = optimize_fuel_stops(
@@ -734,8 +752,8 @@ def _run_valhalla_direct_fallback(
         remaining_range_km=request.remaining_range_km,
         time_value_eur_h=request.time_value_eur_h,
         data_freshness=miteco_res.data_freshness,
-        source=f"fallback:{source_engine}+{miteco_res.source}",
-        degraded_mode=True,
+        source=f"{source_prefix}:{source_engine}+{miteco_res.source}",
+        degraded_mode=effective_degraded,
         extra_assumptions=[
             osm_attribution,
             "Desvío estimado linealmente (2x distancia al corredor) sin doble pasada en autovía.",
@@ -849,14 +867,14 @@ def run_fuel_optimization(
 
     if offline:
         raise FuelError(
-            "El cálculo real de rutas requiere conexión con el VPS (PESETA_API_URL), "
-            "Valhalla (PESETA_VALHALLA_URL) o ORS_API_KEY; usa --demo para probar offline."
+            "El cálculo real de rutas requiere conexión a internet; usa --demo para probar offline."
         )
 
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.storage.db import LocalDatabase
 
     warnings: list[str] = []
+    vps_failed = False
     active_vps = vps_client if vps_client is not None else VpsClient.from_env()
     if active_vps is not None:
         try:
@@ -879,7 +897,8 @@ def run_fuel_optimization(
         except VpsRateLimitedError:
             raise
         except VpsUnavailableError as exc:
-            warnings.append(f"VPS inaccesible ({exc}); intentando fallback local de rutas.")
+            vps_failed = True
+            warnings.append(f"VPS inaccesible ({exc}); usando cálculo local de rutas.")
 
     effective_ors = (
         ors_api_key if ors_api_key is not None else os.environ.get("ORS_API_KEY", "").strip()
@@ -894,6 +913,7 @@ def run_fuel_optimization(
             ors_http_client=ors_http_client,
             expand_http_client=expand_http_client,
             initial_warnings=warnings,
+            vps_fallback=vps_failed,
         )
     else:
         raw_valhalla = (
@@ -904,9 +924,8 @@ def run_fuel_optimization(
         cleaned_valhalla = raw_valhalla.strip()
         if not cleaned_valhalla or cleaned_valhalla.lower() in _VALHALLA_DISABLED_VALUES:
             raise FuelError(
-                "No hay backend de rutas disponible. Configura PESETA_API_URL (VPS propio), "
-                "PESETA_VALHALLA_URL (o quítalo para usar valhalla1.openstreetmap.de), "
-                "define ORS_API_KEY o ejecuta --demo."
+                "No hay motor de rutas activo. Retira PESETA_VALHALLA_URL=off "
+                "(o define una URL Valhalla propia / ORS_API_KEY) o ejecuta --demo."
             )
         effective_geocoder = (
             geocoder_url
@@ -924,6 +943,7 @@ def run_fuel_optimization(
             geocoder_http_client=geocoder_http_client,
             expand_http_client=expand_http_client,
             initial_warnings=warnings,
+            vps_fallback=vps_failed,
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")

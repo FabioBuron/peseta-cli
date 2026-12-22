@@ -42,6 +42,23 @@ from peseta_core.profile import (
 
 logger = logging.getLogger("peseta_cli.storage.db")
 
+_MAX_GEOCODE_CACHE_ROWS = 200
+_MAX_ROUTE_CACHE_ROWS = 100
+_PVPC_RETENTION_DAYS = 90
+_MITECO_RETENTION_HOURS = 24
+_MITECO_ALL_STATIONS_MAX_MINUTES = 60
+_GEOCODE_RETENTION_DAYS = 30
+_ROUTE_RETENTION_DAYS = 7
+
+
+def _compact_json_str(raw: str) -> str:
+    """Re-codifica JSON válido sin espacios extra para mantener SQLite compacto."""
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+    return json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
+
 
 def resolve_db_path(explicit_path: Path | None = None) -> Path:
     """Resuelve la ruta de la base SQLite local creando el directorio si no existe."""
@@ -81,7 +98,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -102,10 +119,18 @@ class LocalDatabase:
 
     def _init_schema(self) -> None:
         """Aplica migraciones idempotentes hasta SCHEMA_VERSION usando PRAGMA user_version."""
+        needs_compact = False
         with self._connection() as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
             row = conn.execute("PRAGMA user_version").fetchone()
             current_version = int(row[0]) if row is not None else 0
+            if current_version == 0:
+                table_row = conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT LIKE 'sqlite_%'"
+                ).fetchone()
+                if table_row is not None and int(table_row[0]) == 0:
+                    conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            conn.execute("PRAGMA journal_mode = WAL")
             if current_version >= self.SCHEMA_VERSION:
                 return
 
@@ -264,7 +289,33 @@ class LocalDatabase:
                     """
                 )
 
+            if current_version < 6:
+                existing_tables = {
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                now_utc = datetime.now(UTC)
+                if "cache_cnmc_lkg" in existing_tables:
+                    conn.execute("DELETE FROM cache_cnmc_lkg WHERE is_active = 0")
+                if "cache_miteco" in existing_tables:
+                    miteco_cutoff = (now_utc - timedelta(hours=_MITECO_RETENTION_HOURS)).isoformat()
+                    conn.execute("DELETE FROM cache_miteco WHERE fetched_at < ?", (miteco_cutoff,))
+                    all_cutoff = (
+                        now_utc - timedelta(minutes=_MITECO_ALL_STATIONS_MAX_MINUTES)
+                    ).isoformat()
+                    conn.execute(
+                        "DELETE FROM cache_miteco "
+                        "WHERE cache_key = 'all_stations' AND fetched_at < ?",
+                        (all_cutoff,),
+                    )
+                needs_compact = True
+
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+        if needs_compact:
+            self.compact_caches(reclaim_threshold_bytes=0)
 
     def get_schema_version(self) -> int:
         """Devuelve la versión actual del esquema SQLite (PRAGMA user_version)."""
@@ -437,10 +488,12 @@ class LocalDatabase:
         *,
         fetched_at: datetime | None = None,
     ) -> int:
-        """Guarda o actualiza precios horarios PVPC en la caché SQLite."""
+        """Guarda o actualiza precios horarios PVPC en la caché SQLite con retención 90 d."""
         if not points:
             return 0
-        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        ts_fetched = now_dt.isoformat()
+        pvpc_cutoff = (now_dt - timedelta(days=_PVPC_RETENTION_DAYS)).isoformat()
         rows = [
             (
                 geo_id,
@@ -461,6 +514,7 @@ class LocalDatabase:
                 """,
                 rows,
             )
+            conn.execute("DELETE FROM cache_pvpc WHERE fetched_at < ?", (pvpc_cutoff,))
         return len(rows)
 
     def get_cached_pvpc(
@@ -537,8 +591,9 @@ class LocalDatabase:
         *,
         fetched_at: datetime | None = None,
     ) -> None:
-        """Persiste el snapshot activo Last-Known-Good del catálogo CNMC."""
+        """Persiste solo el snapshot activo Last-Known-Good del catálogo CNMC (compacto)."""
         ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        compact = _compact_json_str(payload_json)
         with self._connection() as conn:
             conn.execute("UPDATE cache_cnmc_lkg SET is_active = 0 WHERE is_active = 1")
             conn.execute(
@@ -550,8 +605,9 @@ class LocalDatabase:
                     payload_json = excluded.payload_json,
                     is_active = 1
                 """,
-                (snapshot_id, ts_fetched, payload_json),
+                (snapshot_id, ts_fetched, compact),
             )
+            conn.execute("DELETE FROM cache_cnmc_lkg WHERE is_active = 0")
 
     def get_active_cnmc_lkg(self) -> tuple[str, datetime, str] | None:
         """Devuelve (snapshot_id, fetched_at, payload_json) del snapshot CNMC activo."""
@@ -581,8 +637,9 @@ class LocalDatabase:
         payload_json: str,
         fetched_at: datetime | None = None,
     ) -> None:
-        """Guarda un catálogo normalizado (electricity, gas, telco) en SQLite local."""
+        """Guarda un catálogo normalizado compacto (electricity, gas, telco) en SQLite local."""
         ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        compact = _compact_json_str(payload_json)
         with self._connection() as conn:
             conn.execute(
                 """
@@ -596,7 +653,7 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at,
                     payload_json = excluded.payload_json
                 """,
-                (kind, snapshot_id, catalog_source, ts_fetched, payload_json),
+                (kind, snapshot_id, catalog_source, ts_fetched, compact),
             )
 
     def _validate_or_evict_catalog_json(self, kind: str, payload_json: str) -> str | None:
@@ -683,8 +740,13 @@ class LocalDatabase:
         fetched_at: datetime | None = None,
         cache_key: str = "all_stations",
     ) -> None:
-        """Persiste el feed MITECO completo en SQLite local."""
-        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        """Persiste el feed MITECO compacto en SQLite local y poda entradas caducadas."""
+        now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        ts_fetched = now_dt.isoformat()
+        compact = _compact_json_str(payload_json)
+        cutoff_24h = (now_dt - timedelta(hours=_MITECO_RETENTION_HOURS)).isoformat()
+        all_cutoff = (now_dt - timedelta(minutes=_MITECO_ALL_STATIONS_MAX_MINUTES)).isoformat()
+        deleted_old = 0
         with self._connection() as conn:
             conn.execute(
                 """
@@ -694,8 +756,18 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at,
                     payload_json = excluded.payload_json
                 """,
-                (cache_key, ts_fetched, payload_json),
+                (cache_key, ts_fetched, compact),
             )
+            cur = conn.execute("DELETE FROM cache_miteco WHERE fetched_at < ?", (cutoff_24h,))
+            deleted_old += max(0, cur.rowcount)
+            if cache_key.startswith("prov:"):
+                cur_all = conn.execute(
+                    "DELETE FROM cache_miteco WHERE cache_key = 'all_stations' AND fetched_at < ?",
+                    (all_cutoff,),
+                )
+                deleted_old += max(0, cur_all.rowcount)
+        if deleted_old > 0:
+            self.compact_caches(now_utc=now_dt)
 
     def get_cached_miteco(
         self,
@@ -751,11 +823,13 @@ class LocalDatabase:
         *,
         fetched_at: datetime | None = None,
     ) -> None:
-        """Persiste la resolución de geocodificación en SQLite local."""
+        """Persiste la resolución de geocodificación en SQLite local (máx. 200 filas, 30 d)."""
         query_norm = query.strip().lower()
         if not query_norm:
             return
-        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        ts_fetched = now_dt.isoformat()
+        cutoff = (now_dt - timedelta(days=_GEOCODE_RETENTION_DAYS)).isoformat()
         with self._connection() as conn:
             conn.execute(
                 """
@@ -768,6 +842,18 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at
                 """,
                 (query_norm, float(point.lat), float(point.lon), point.label or query, ts_fetched),
+            )
+            conn.execute("DELETE FROM cache_geocode WHERE fetched_at < ?", (cutoff,))
+            conn.execute(
+                """
+                DELETE FROM cache_geocode
+                WHERE query_norm NOT IN (
+                    SELECT query_norm FROM cache_geocode
+                    ORDER BY fetched_at DESC
+                    LIMIT ?
+                )
+                """,
+                (_MAX_GEOCODE_CACHE_ROWS,),
             )
 
     def get_cached_geocode(
@@ -810,9 +896,14 @@ class LocalDatabase:
         *,
         fetched_at: datetime | None = None,
     ) -> None:
-        """Persiste geometría, distancia y duración de una ruta en SQLite local."""
-        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
-        poly_json = json.dumps([[lat, lon] for lat, lon in polyline], separators=(",", ":"))
+        """Persiste ruta compacta (5 dec ~1,1 m, máx. 100 filas, 7 d) en SQLite local."""
+        now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        ts_fetched = now_dt.isoformat()
+        cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
+        poly_json = json.dumps(
+            [[round(lat, 5), round(lon, 5)] for lat, lon in polyline],
+            separators=(",", ":"),
+        )
         with self._connection() as conn:
             conn.execute(
                 """
@@ -826,6 +917,143 @@ class LocalDatabase:
                 """,
                 (route_key, str(dist_km), str(dur_min), poly_json, ts_fetched),
             )
+            conn.execute("DELETE FROM cache_routes WHERE fetched_at < ?", (cutoff,))
+            conn.execute(
+                """
+                DELETE FROM cache_routes
+                WHERE route_key NOT IN (
+                    SELECT route_key FROM cache_routes
+                    ORDER BY fetched_at DESC
+                    LIMIT ?
+                )
+                """,
+                (_MAX_ROUTE_CACHE_ROWS,),
+            )
+
+    def compact_caches(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        reclaim_threshold_bytes: int = 512 * 1024,
+    ) -> dict[str, int]:
+        """Poda cachés caducadas/excedentes y recupera espacio libre en disco si supera umbral."""
+        now_dt = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        pvpc_cutoff = (now_dt - timedelta(days=_PVPC_RETENTION_DAYS)).isoformat()
+        miteco_cutoff = (now_dt - timedelta(hours=_MITECO_RETENTION_HOURS)).isoformat()
+        all_cutoff = (now_dt - timedelta(minutes=_MITECO_ALL_STATIONS_MAX_MINUTES)).isoformat()
+        geo_cutoff = (now_dt - timedelta(days=_GEOCODE_RETENTION_DAYS)).isoformat()
+        route_cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
+
+        removed: dict[str, int] = {
+            "cache_cnmc_lkg": 0,
+            "cache_miteco": 0,
+            "cache_pvpc": 0,
+            "cache_geocode": 0,
+            "cache_routes": 0,
+        }
+        with self._connection() as conn:
+            existing_tables = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if "cache_cnmc_lkg" in existing_tables:
+                removed["cache_cnmc_lkg"] = max(
+                    0,
+                    conn.execute("DELETE FROM cache_cnmc_lkg WHERE is_active = 0").rowcount,
+                )
+            if "cache_miteco" in existing_tables:
+                c_m1 = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_miteco WHERE fetched_at < ?", (miteco_cutoff,)
+                    ).rowcount,
+                )
+                c_m2 = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_miteco "
+                        "WHERE cache_key = 'all_stations' AND fetched_at < ?",
+                        (all_cutoff,),
+                    ).rowcount,
+                )
+                removed["cache_miteco"] = c_m1 + c_m2
+            if "cache_pvpc" in existing_tables:
+                removed["cache_pvpc"] = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_pvpc WHERE fetched_at < ?", (pvpc_cutoff,)
+                    ).rowcount,
+                )
+            if "cache_geocode" in existing_tables:
+                c_g1 = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_geocode WHERE fetched_at < ?", (geo_cutoff,)
+                    ).rowcount,
+                )
+                c_g2 = max(
+                    0,
+                    conn.execute(
+                        """
+                        DELETE FROM cache_geocode
+                        WHERE query_norm NOT IN (
+                            SELECT query_norm FROM cache_geocode
+                            ORDER BY fetched_at DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (_MAX_GEOCODE_CACHE_ROWS,),
+                    ).rowcount,
+                )
+                removed["cache_geocode"] = c_g1 + c_g2
+            if "cache_routes" in existing_tables:
+                c_r1 = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_routes WHERE fetched_at < ?", (route_cutoff,)
+                    ).rowcount,
+                )
+                c_r2 = max(
+                    0,
+                    conn.execute(
+                        """
+                        DELETE FROM cache_routes
+                        WHERE route_key NOT IN (
+                            SELECT route_key FROM cache_routes
+                            ORDER BY fetched_at DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (_MAX_ROUTE_CACHE_ROWS,),
+                    ).rowcount,
+                )
+                removed["cache_routes"] = c_r1 + c_r2
+
+            free_pages_row = conn.execute("PRAGMA freelist_count").fetchone()
+            page_size_row = conn.execute("PRAGMA page_size").fetchone()
+            auto_vac_row = conn.execute("PRAGMA auto_vacuum").fetchone()
+            free_bytes = (
+                int(free_pages_row[0]) * int(page_size_row[0])
+                if free_pages_row is not None and page_size_row is not None
+                else 0
+            )
+            auto_vac_mode = int(auto_vac_row[0]) if auto_vac_row is not None else 0
+
+        if free_bytes >= reclaim_threshold_bytes and free_bytes > 0:
+            vac_conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
+            try:
+                if auto_vac_mode == 2:
+                    vac_conn.execute("PRAGMA incremental_vacuum")
+                else:
+                    vac_conn.execute("VACUUM")
+            finally:
+                vac_conn.close()
+            removed["reclaimed_bytes"] = free_bytes
+        else:
+            removed["reclaimed_bytes"] = 0
+        return removed
 
     def get_cached_route(
         self,
