@@ -148,9 +148,10 @@ def test_fuel_direct_valhalla_public_photon_and_miteco_cache(tmp_path: Path) -> 
         geocoder_http_client=photon_client,
     )
     assert len(valhalla_calls) == 1
-    assert miteco_calls == 1
+    assert miteco_calls >= 1
+    calls_after_b1 = miteco_calls
     assert b1.result.degraded_mode is True
-    assert b1.result.source == "fallback:valhalla_public+miteco_direct"
+    assert b1.result.source == "fallback:valhalla_public+miteco_provincial"
     assert b1.result.best_stop is not None
     assert b1.result.best_stop.station_id == "V-101"
     assert any("OpenStreetMap contributors" in a for a in b1.result.assumptions)
@@ -170,9 +171,9 @@ def test_fuel_direct_valhalla_public_photon_and_miteco_cache(tmp_path: Path) -> 
         geocoder_url="https://photon.komoot.io/api",
         geocoder_http_client=photon_client,
     )
-    assert len(valhalla_calls) == 2
-    assert miteco_calls == 1
-    assert b2.result.source == "fallback:valhalla_public+sqlite_cache:miteco"
+    assert len(valhalla_calls) == 1
+    assert miteco_calls == calls_after_b1
+    assert b2.result.source == "fallback:valhalla_public+sqlite_cache:miteco_provincial"
 
 
 def test_fuel_valhalla_direct_rejects_ferry_and_http_400(tmp_path: Path) -> None:
@@ -451,16 +452,21 @@ def test_project_miteco_stations_on_corridor_scales_with_11400_stations() -> Non
     assert Decimal("0.45") <= cands[0].route_progress <= Decimal("0.55")
 
 
-def test_mcp_7_tools_parity_manual_elec_qr_gas_5g_telco_and_cancellation() -> None:
-    """Las 7 tools MCP cubren luz manual/filtros, gas QR único aviso, 5G telco y baja 22.3."""
+def test_mcp_7_tools_parity_manual_elec_qr_gas_5g_telco_and_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Las 10 tools MCP cubren luz manual/filtros, gas QR, 5G telco, baja 22.3 y perfil."""
     import asyncio
 
     from peseta_cli.mcp import create_mcp_server
 
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "mcp_parity.db"))
+
     async def _exercise() -> None:
         server = create_mcp_server()
         tools = await server.list_tools()
-        assert len(tools) == 7
+        assert len(tools) == 10
 
         # 1. Luz manual en MCP (offline sin llamar a REE)
         elec_manual = await server.call_tool(

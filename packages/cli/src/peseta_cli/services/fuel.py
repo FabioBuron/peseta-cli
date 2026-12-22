@@ -6,6 +6,7 @@ import io
 import math
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -549,7 +550,12 @@ def _run_ors_miteco_fallback(
             client.close()
 
     m_client = miteco_client or MitecoClient(db=db)
-    miteco_res = m_client.fetch_stations(offline=False)
+    if hasattr(m_client, "fetch_stations_for_corridor"):
+        miteco_res = m_client.fetch_stations_for_corridor(
+            polyline, request.fuel_type, offline=False
+        )
+    else:
+        miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
 
     candidates = _project_miteco_stations_on_corridor(
@@ -611,30 +617,77 @@ def _run_valhalla_direct_fallback(
         initial_warnings=initial_warnings,
     )
 
-    owns_geo = geocoder_http_client is None
-    geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
-    try:
-        origin_pt = _photon_geocode(origin_str, safe_geocoder_url, geo_client)
-        dest_pt = _photon_geocode(dest_str, safe_geocoder_url, geo_client)
-        wp_pts = [_photon_geocode(wp, safe_geocoder_url, geo_client) for wp in waypoints_str]
-    finally:
-        if owns_geo:
-            geo_client.close()
+    all_queries = [origin_str, *waypoints_str, dest_str]
+    resolved_pts: dict[str, GeoPoint] = {}
+    uncached_queries: list[str] = []
+    for q in all_queries:
+        cleaned_q = q.strip()
+        if cleaned_q in resolved_pts:
+            continue
+        if direct := _parse_direct_coords(cleaned_q):
+            resolved_pts[cleaned_q] = direct
+            continue
+        cached_pt = db.get_cached_geocode(cleaned_q)
+        if cached_pt is not None:
+            resolved_pts[cleaned_q] = cached_pt
+            continue
+        if cleaned_q not in uncached_queries:
+            uncached_queries.append(cleaned_q)
 
-    owns_val = valhalla_http_client is None
-    val_client = valhalla_http_client or httpx.Client(timeout=20.0)
-    try:
-        dist_km, dur_min, polyline = _valhalla_public_route(
-            [origin_pt, *wp_pts, dest_pt],
-            safe_valhalla_url,
-            val_client,
-        )
-    finally:
-        if owns_val:
-            val_client.close()
+    if uncached_queries:
+        owns_geo = geocoder_http_client is None
+        if owns_geo and len(uncached_queries) > 1:
+            def _fetch_one(raw_q: str) -> tuple[str, GeoPoint]:
+                with httpx.Client(timeout=15.0) as worker_client:
+                    return raw_q, _photon_geocode(raw_q, safe_geocoder_url, worker_client)
+
+            with ThreadPoolExecutor(max_workers=min(4, len(uncached_queries))) as pool:
+                for raw_q, pt in pool.map(_fetch_one, uncached_queries):
+                    resolved_pts[raw_q] = pt
+                    db.save_geocode_cache(raw_q, pt)
+        else:
+            geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
+            try:
+                for raw_q in uncached_queries:
+                    pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
+                    resolved_pts[raw_q] = pt
+                    db.save_geocode_cache(raw_q, pt)
+            finally:
+                if owns_geo:
+                    geo_client.close()
+
+    origin_pt = resolved_pts[origin_str.strip()]
+    dest_pt = resolved_pts[dest_str.strip()]
+    wp_pts = [resolved_pts[wp.strip()] for wp in waypoints_str]
+    all_pts = [origin_pt, *wp_pts, dest_pt]
+
+    route_key = f"valhalla:{safe_valhalla_url}:" + "|".join(
+        f"{p.lat:.5f},{p.lon:.5f}" for p in all_pts
+    )
+    cached_route = db.get_cached_route(route_key)
+    if cached_route is not None:
+        dist_km, dur_min, polyline = cached_route
+    else:
+        owns_val = valhalla_http_client is None
+        val_client = valhalla_http_client or httpx.Client(timeout=20.0)
+        try:
+            dist_km, dur_min, polyline = _valhalla_public_route(
+                all_pts,
+                safe_valhalla_url,
+                val_client,
+            )
+            db.save_route_cache(route_key, dist_km, dur_min, polyline)
+        finally:
+            if owns_val:
+                val_client.close()
 
     m_client = miteco_client or MitecoClient(db=db)
-    miteco_res = m_client.fetch_stations(offline=False)
+    if hasattr(m_client, "fetch_stations_for_corridor"):
+        miteco_res = m_client.fetch_stations_for_corridor(
+            polyline, request.fuel_type, offline=False
+        )
+    else:
+        miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
     if not miteco_res.stations:
         raise FuelError(
@@ -706,6 +759,7 @@ def run_fuel_optimization(
     time_value_eur_h: Decimal = Decimal("0.00"),
     include_qr: bool = True,
     offline: bool = False,
+    use_profile: bool = True,
     db: LocalDatabase | None = None,
     vps_client: VpsClient | None = None,
     miteco_client: MitecoClient | None = None,
@@ -755,8 +809,12 @@ def run_fuel_optimization(
         )
 
     from peseta_cli.services.profile import load_profile_readonly
+    from peseta_core.profile import factory_profile_snapshot
 
-    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    if use_profile:
+        profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
     resolved_fuel = (
         normalize_fuel_type(fuel_type)
         if fuel_type is not None

@@ -180,6 +180,7 @@ def run_gas_simulation(
     vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
+    use_profile: bool = True,
 ) -> GasSimulationBundle:
     """Ejecuta la simulación determinista de Gas Natural (QR CNMC, PDF, kWh, m3 o --demo)."""
     if top_n < 1:
@@ -199,9 +200,13 @@ def run_gas_simulation(
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.profile import factory_profile_snapshot
 
     database = db or LocalDatabase()
-    profile_snap = database.get_user_profile() if db is not None else load_profile_readonly()
+    if use_profile:
+        profile_snap = database.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
     extra_assumptions: list[str] = []
     extra_warnings: list[str] = []
 

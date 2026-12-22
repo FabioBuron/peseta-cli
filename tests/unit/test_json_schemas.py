@@ -61,8 +61,12 @@ def test_cli_demo_json_outputs_validate_against_versioned_schemas(
     jsonschema.validate(instance=payload, schema=schema)
 
 
-def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas() -> None:
-    """Las 7 tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
+def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Las tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "schemas_mcp.db"))
     mcp_schema = _load_schema("mcp.schema.json")
     tool_vertical_schemas = (
         ("simulate_electricity_20td", "electricity.schema.json"),
@@ -86,6 +90,14 @@ def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas() -> None:
             jsonschema.validate(
                 instance=envelope["data"], schema=_load_schema(vertical_schema_file)
             )
+
+        prof_res = await server.call_tool("get_user_profile", {})
+        assert not prof_res.is_error
+        prof_raw = prof_res.content[0].text  # type: ignore[union-attr]
+        assert_no_pii(prof_raw, context="schema-check:get_user_profile")
+        prof_env = json.loads(prof_raw)
+        jsonschema.validate(instance=prof_env, schema=mcp_schema)
+        jsonschema.validate(instance=prof_env["data"], schema=_load_schema("profile.schema.json"))
 
     asyncio.run(_exercise())
 

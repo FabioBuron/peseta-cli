@@ -3195,6 +3195,13 @@ def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
         src = snapshot.sources.get(field_name, "fabrica")
         src_badge = "[bold green]perfil[/bold green]" if src == "perfil" else "[dim]fabrica[/dim]"
         table.add_row(field_name, formatted, src_badge)
+    policy_labels = {
+        "ask": "ask (preguntar antes)",
+        "always": "always (usar siempre)",
+        "never": "never (ignorar/nuevo)",
+    }
+    policy_val = policy_labels.get(snapshot.mcp_profile_policy, snapshot.mcp_profile_policy)
+    table.add_row("mcp_profile_policy", policy_val, "[cyan]mcp[/cyan]")
     console.print(table)
 
 
@@ -3205,10 +3212,39 @@ def perfil_root_callback(
         bool,
         typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
     ] = False,
+    open_tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la pestaña interactiva Perfil en la TUI."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Muestra o gestiona la configuración local de preferencias de peseta."""
     if ctx.invoked_subcommand is not None:
         return
+    if open_tui:
+        if json_output:
+            _fail(
+                "No puedes combinar --json y --tui.",
+                code=2,
+                error_code="CONFLICTING_OPTIONS",
+                hint="Usa 'peseta perfil --json' o 'peseta perfil --tui' por separado.",
+                json_output=True,
+            )
+        if _is_non_interactive(no_input):
+            _fail(
+                "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+                code=2,
+                error_code="NON_INTERACTIVE_TTY_REQUIRED",
+                hint="Usa 'peseta perfil --json' o retira '--no-input'.",
+                json_output=json_output,
+            )
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(initial_tab="tab-profile").run()
+        raise typer.Exit()
     from peseta_cli.services.profile import show_profile
 
     snap = show_profile()
@@ -3224,8 +3260,37 @@ def mostrar_perfil_command(
         bool,
         typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
     ] = False,
+    open_tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la pestaña interactiva Perfil en la TUI."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Muestra los valores activos del perfil local y si proceden de SQLite o fábrica."""
+    if open_tui:
+        if json_output:
+            _fail(
+                "No puedes combinar --json y --tui.",
+                code=2,
+                error_code="CONFLICTING_OPTIONS",
+                hint="Usa 'peseta perfil mostrar --json' o 'peseta perfil mostrar --tui'.",
+                json_output=True,
+            )
+        if _is_non_interactive(no_input):
+            _fail(
+                "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+                code=2,
+                error_code="NON_INTERACTIVE_TTY_REQUIRED",
+                hint="Usa 'peseta perfil mostrar --json' o retira '--no-input'.",
+                json_output=json_output,
+            )
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(initial_tab="tab-profile").run()
+        raise typer.Exit()
     from peseta_cli.services.profile import show_profile
 
     snap = show_profile()
@@ -3274,6 +3339,13 @@ def configurar_perfil_command(
         Decimal | None,
         typer.Option("--potencia-p2", help="Potencia contratada P2 (kW, > 0 y <= 15)."),
     ] = None,
+    politica_mcp: Annotated[
+        str | None,
+        typer.Option(
+            "--politica-mcp",
+            help="Política MCP ante perfil guardado: ask (preguntar), always o never.",
+        ),
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Devuelve el perfil actualizado en JSON estricto."),
@@ -3293,6 +3365,7 @@ def configurar_perfil_command(
             litros_repostaje=litros,
             potencia_p1_kw=potencia_p1,
             potencia_p2_kw=potencia_p2,
+            mcp_profile_policy=politica_mcp,
         )
     except ProfileValidationError as exc:
         _fail(

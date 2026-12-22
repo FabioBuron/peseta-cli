@@ -1208,12 +1208,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         summary="Configura territorio, bono social, vehículo y potencia persistidos en SQLite.",
         description=(
             "Gestiona las preferencias locales no sensibles almacenadas en la tabla singleton "
-            "`user_profile` (SQLite user_version=2). Permite consulta (`mostrar`), actualización "
-            "parcial (`configurar`) y restauración a fábrica (`reset`)."
+            "`user_profile` (SQLite user_version=5). Permite consulta (`mostrar`), actualización "
+            "parcial (`configurar`, incluida `--politica-mcp`), restauración (`reset`) y "
+            "edición interactiva en la pestaña Perfil de la TUI (`--tui`)."
         ),
         legacy_aliases=(),
         autodetected_formats=(
-            "Subcomandos: `mostrar`, `configurar`, `reset` (o `peseta perfil` para mostrar).",
+            "Subcomandos: `mostrar`, `configurar`, `reset` (o `peseta perfil [--tui]`).",
         ),
         profile_integration=(
             "Este comando gestiona el perfil de origen usado en cascada por `luz`, `gas` y `ruta`."
@@ -1401,14 +1402,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         panel="Integraciones y Agentes",
         summary="Servidor MCP stdio y configurador seguro de clientes (Claude, Cursor, etc.).",
         description=(
-            "Expone las 7 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
+            "Expone las 10 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
             "contaminando stdout) e instala la configuración JSON mediante merge seguro con .bak."
         ),
         legacy_aliases=(),
         autodetected_formats=(
             "Subcomandos: `serve` (JSON-RPC stdio) y `config --target <cliente>`.",
         ),
-        profile_integration="Las tools MCP comparten los servicios locales de peseta.",
+        profile_integration=(
+            "Incluye get_user_profile, save_user_profile y reset_user_profile; con política "
+            "'ask', luz/gas/ruta preguntan si usar el perfil guardado, siempre o datos nuevos."
+        ),
         privacy_and_fallback=(
             "Cada respuesta MCP envuelve McpToolResponse validado con assert_no_pii.",
         ),

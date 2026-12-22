@@ -26,15 +26,18 @@ from peseta_core.electricity.simulator import (
     MaximeterPeakPoint,
 )
 from peseta_core.fiscal.rules import Territory
+from peseta_core.fuel import GeoPoint
 from peseta_core.privacy import assert_no_pii
 from peseta_core.privacy.validators import normalize_identifier
 from peseta_core.profile import (
     PROFILE_FIELDS,
+    McpProfilePolicy,
     ProfileFieldSource,
     ProfileSnapshot,
     ProfileValidationError,
     UserProfile,
     factory_profile_snapshot,
+    normalize_mcp_profile_policy,
 )
 
 logger = logging.getLogger("peseta_cli.storage.db")
@@ -78,7 +81,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -228,6 +231,36 @@ class LocalDatabase:
                         strategy TEXT NOT NULL,
                         catalog_source TEXT NOT NULL
                     )
+                    """
+                )
+
+            if current_version < 5:
+                cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+                }
+                if cols and "mcp_profile_policy" not in cols:
+                    conn.execute(
+                        "ALTER TABLE user_profile "
+                        "ADD COLUMN mcp_profile_policy TEXT NOT NULL DEFAULT 'ask'"
+                    )
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS cache_geocode (
+                        query_norm TEXT PRIMARY KEY,
+                        lat REAL NOT NULL,
+                        lon REAL NOT NULL,
+                        label TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS cache_routes (
+                        route_key TEXT PRIMARY KEY,
+                        dist_km TEXT NOT NULL,
+                        dur_min TEXT NOT NULL,
+                        polyline_json TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL
+                    );
                     """
                 )
 
@@ -711,6 +744,121 @@ class LocalDatabase:
             datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
         )
 
+    def save_geocode_cache(
+        self,
+        query: str,
+        point: GeoPoint,
+        *,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Persiste la resolución de geocodificación en SQLite local."""
+        query_norm = query.strip().lower()
+        if not query_norm:
+            return
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_geocode (query_norm, lat, lon, label, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(query_norm) DO UPDATE SET
+                    lat = excluded.lat,
+                    lon = excluded.lon,
+                    label = excluded.label,
+                    fetched_at = excluded.fetched_at
+                """,
+                (query_norm, float(point.lat), float(point.lon), point.label or query, ts_fetched),
+            )
+
+    def get_cached_geocode(
+        self,
+        query: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_days: int = 7,
+    ) -> GeoPoint | None:
+        """Recupera un punto geocodificado vigente según TTL."""
+        query_norm = query.strip().lower()
+        if not query_norm:
+            return None
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT lat, lon, label, fetched_at
+                FROM cache_geocode
+                WHERE query_norm = ?
+                """,
+                (query_norm,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        except ValueError:
+            return None
+        if current_now - fetched > timedelta(days=ttl_days):
+            return None
+        return GeoPoint(lat=float(row["lat"]), lon=float(row["lon"]), label=str(row["label"]))
+
+    def save_route_cache(
+        self,
+        route_key: str,
+        dist_km: Decimal,
+        dur_min: Decimal,
+        polyline: Sequence[tuple[float, float]],
+        *,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Persiste geometría, distancia y duración de una ruta en SQLite local."""
+        ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        poly_json = json.dumps([[lat, lon] for lat, lon in polyline], separators=(",", ":"))
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_routes (route_key, dist_km, dur_min, polyline_json, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(route_key) DO UPDATE SET
+                    dist_km = excluded.dist_km,
+                    dur_min = excluded.dur_min,
+                    polyline_json = excluded.polyline_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (route_key, str(dist_km), str(dur_min), poly_json, ts_fetched),
+            )
+
+    def get_cached_route(
+        self,
+        route_key: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_hours: int = 24,
+    ) -> tuple[Decimal, Decimal, list[tuple[float, float]]] | None:
+        """Recupera una ruta cacheada en SQLite si no supera el TTL."""
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT dist_km, dur_min, polyline_json, fetched_at
+                FROM cache_routes
+                WHERE route_key = ?
+                """,
+                (route_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+            if current_now - fetched > timedelta(hours=ttl_hours):
+                return None
+            raw_poly = json.loads(str(row["polyline_json"]))
+            polyline = [(float(pt[0]), float(pt[1])) for pt in raw_poly]
+            return Decimal(str(row["dist_km"])), Decimal(str(row["dur_min"])), polyline
+        except (ValueError, TypeError, IndexError):
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_routes WHERE route_key = ?", (route_key,))
+            return None
+
     def save_policy_audit(
         self,
         *,
@@ -780,7 +928,8 @@ class LocalDatabase:
             row = conn.execute(
                 """
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
-                       litros_repostaje, potencia_p1_kw, potencia_p2_kw, updated_at
+                       litros_repostaje, potencia_p1_kw, potencia_p2_kw,
+                       mcp_profile_policy, updated_at
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -800,14 +949,25 @@ class LocalDatabase:
 
         profile = UserProfile(**raw_values)
         updated_raw = str(row["updated_at"])
+        raw_policy = row["mcp_profile_policy"]
+        policy: McpProfilePolicy = (
+            normalize_mcp_profile_policy(str(raw_policy)) if raw_policy is not None else "ask"
+        )
+        has_saved_prefs = any(row[field] is not None for field in PROFILE_FIELDS)
         return ProfileSnapshot(
             profile=profile,
-            persisted=True,
+            persisted=has_saved_prefs,
+            mcp_profile_policy=policy,
             updated_at=datetime.fromisoformat(updated_raw).astimezone(UTC),
             sources=sources,
         )
 
-    def upsert_user_profile(self, updates: dict[str, Any]) -> ProfileSnapshot:
+    def upsert_user_profile(
+        self,
+        updates: dict[str, Any],
+        *,
+        mcp_profile_policy: McpProfilePolicy | None = None,
+    ) -> ProfileSnapshot:
         """Valida y persiste parcialmente campos en el perfil singleton (id = 1)."""
         unknown = set(updates) - set(PROFILE_FIELDS)
         if unknown:
@@ -817,20 +977,30 @@ class LocalDatabase:
             existing = conn.execute(
                 """
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
-                       litros_repostaje, potencia_p1_kw, potencia_p2_kw
+                       litros_repostaje, potencia_p1_kw, potencia_p2_kw,
+                       mcp_profile_policy
                 FROM user_profile
                 WHERE id = 1
                 """
             ).fetchone()
             merged: dict[str, Any] = {}
+            existing_policy: McpProfilePolicy = "ask"
             if existing is not None:
                 for field in PROFILE_FIELDS:
                     if existing[field] is not None:
                         merged[field] = str(existing[field])
+                if existing["mcp_profile_policy"] is not None:
+                    existing_policy = normalize_mcp_profile_policy(
+                        str(existing["mcp_profile_policy"])
+                    )
 
             for field, val in updates.items():
                 if val is not None:
                     merged[field] = val
+
+            resolved_policy: McpProfilePolicy = (
+                mcp_profile_policy if mcp_profile_policy is not None else existing_policy
+            )
 
             try:
                 validated = UserProfile(**merged)
@@ -849,9 +1019,10 @@ class LocalDatabase:
                 """
                 INSERT INTO user_profile (
                     id, territorio, bono_social, carburante, consumo_l_100km,
-                    litros_repostaje, potencia_p1_kw, potencia_p2_kw, updated_at
+                    litros_repostaje, potencia_p1_kw, potencia_p2_kw,
+                    mcp_profile_policy, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     territorio = excluded.territorio,
                     bono_social = excluded.bono_social,
@@ -860,6 +1031,7 @@ class LocalDatabase:
                     litros_repostaje = excluded.litros_repostaje,
                     potencia_p1_kw = excluded.potencia_p1_kw,
                     potencia_p2_kw = excluded.potencia_p2_kw,
+                    mcp_profile_policy = excluded.mcp_profile_policy,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -870,10 +1042,15 @@ class LocalDatabase:
                     stored_cols["litros_repostaje"],
                     stored_cols["potencia_p1_kw"],
                     stored_cols["potencia_p2_kw"],
+                    resolved_policy,
                     now_iso,
                 ),
             )
         return self.get_user_profile()
+
+    def set_mcp_profile_policy(self, policy: McpProfilePolicy) -> ProfileSnapshot:
+        """Persiste únicamente la política MCP preservando el resto del perfil."""
+        return self.upsert_user_profile({}, mcp_profile_policy=policy)
 
     def reset_user_profile(self) -> ProfileSnapshot:
         """Elimina el perfil guardado devolviendo los valores por defecto de fábrica."""

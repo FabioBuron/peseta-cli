@@ -136,7 +136,7 @@ def test_server_telco_catalog_etag_vps_cache_and_sqlite_v4(tmp_path: Path) -> No
             """
         )
     migrated = LocalDatabase(v3_path)
-    assert migrated.get_schema_version() == 4
+    assert migrated.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert "telco_optimizations" in migrated.list_tables()
 
 
