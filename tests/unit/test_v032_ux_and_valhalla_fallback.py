@@ -242,7 +242,7 @@ def test_miteco_empty_200_fails_over_to_mirror(tmp_path: Path) -> None:
 
 def test_telco_dual_network_excludes_digi_convergent_without_movistar() -> None:
     """Excluir movistar o filtrar --red sin movistar descarta Digi convergente (móvil Movistar)."""
-    runner = CliRunner()
+    runner = CliRunner(env={"NO_COLOR": "1", "COLUMNS": "140"})
 
     res_excl = runner.invoke(
         app,
@@ -321,12 +321,15 @@ def test_telco_dual_network_excludes_digi_convergent_without_movistar() -> None:
 
 def test_seguros_baja_neutral_insurer_fecha_aviso_and_clean_usage() -> None:
     """seguros baja usa placeholder neutral, eleva art. 22.3 LCS y limpia usage del subcomando."""
-    runner = CliRunner()
+    runner = CliRunner(env={"NO_COLOR": "1", "COLUMNS": "140"})
+
+    import re
 
     res_help = runner.invoke(app, ["seguros", "baja", "--help"])
     assert res_help.exit_code == 0
-    assert "[pdf_actual]" not in res_help.stdout
-    assert "Usage: peseta seguros baja" in res_help.stdout
+    plain_help = re.sub(r"\x1b\[[0-9;]*m", "", res_help.stdout)
+    assert "[pdf_actual]" not in plain_help
+    assert "Usage: peseta seguros baja" in plain_help
 
     res_json = runner.invoke(
         app,
@@ -580,7 +583,7 @@ def test_cli_polish_conflicts_deduped_warnings_and_tui_guards(
         PolicyParticularConditions,
     )
 
-    runner = CliRunner()
+    runner = CliRunner(env={"NO_COLOR": "1", "COLUMNS": "140"})
 
     # 1. peseta --demo --json en TTY simulada -> exit 2 CONFLICTING_OPTIONS
     monkeypatch.setattr("peseta_cli.cli._stdin_is_tty", lambda: True)

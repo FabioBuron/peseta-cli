@@ -942,9 +942,12 @@ def test_verify_detour_valhalla_top3_cache_429_and_wiring(
     )
 
     # Wiring CLI y MCP
-    help_res = CliRunner().invoke(app, ["ruta", "--help"])
+    import re
+
+    help_res = CliRunner(env={"NO_COLOR": "1", "COLUMNS": "140"}).invoke(app, ["ruta", "--help"])
     assert help_res.exit_code == 0
-    assert "--verificar-desvio" in help_res.stdout
+    plain_help = re.sub(r"\x1b\[[0-9;]*m", "", help_res.stdout)
+    assert "--verificar-desvio" in plain_help
 
     async def _check_mcp() -> None:
         server = create_mcp_server()
