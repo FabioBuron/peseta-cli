@@ -61,3 +61,20 @@ Resultados finales verificados (`v0.3.1` tras hotfix de auditoría end-to-end):
 - `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`** (`TREE_CLEAN=True`; *(nota: `jsonschema` y `pyyaml` aparecen únicamente como dependencias transitivas de `fastmcp`/`mcp`, sin deps prohibidas de servidor, ML/NLP/PDF, Langfuse ni dev).*).
 - Controles añadidos en hotfix `v0.3.1`: *denylist* de unidades de 3 letras (`kwh`, `mwh`, `rpm`, etc.) sin debilitar detección adversarial de matrículas; validación segura anti-symlink/traversal/límite `5 MiB` para entradas `.json` en `peseta seguros comparar`; sanitización de URL interna `http://valhalla:8002/...` en errores HTTP/CLI de rutas; rechazo de snapshots MITECO vacíos (`< 1000` estaciones).
 - Cobertura (`397 passed, 36 deselected` unitarios + `30/30` integración live): **`peseta_core`: `97,42%`** (`3.288/3.375`), `peseta_cli`: `92,05%` (`3.844/4.176`), `peseta_server`: `93,33%` (`2.056/2.203`), **global: `94,20%`** (`9.188/9.754` stmts).
+
+---
+
+## 6. Re-auditoría `v0.4.0` (Local-First, `User-Agent`, SQLite v6 y MCP `10` tools)
+
+| Superficie nueva `v0.4.0` | Control aplicado | Verificación |
+| :--- | :--- | :--- |
+| **Clientes HTTP directos (`MitecoClient`, `ReePvpcClient`, `CnmcPublicClient`, `maps_resolver`, `VpsClient`, Photon/Valhalla)** | `User-Agent` identificativo ligado a `__version__` (`peseta-cli/0.4.0`), failover entre mirrors oficiales MITECO, rechazo de ferry y corte inmediato ante `HTTP 429` | `test_http_clients_send_identifying_user_agent`, `test_local_cnmc_and_sqlite_hygiene.py` |
+| **Parser CNMC compartido (`peseta_core.cnmc`)** | Validación Pydantic estricta, caché LKG local (solo 1 snapshot activo) y degradación elegante a caché *stale* o curado sin fugas | `test_cnmc_public_client_populates_both_caches_and_degrades_gracefully` |
+| **SQLite v6 autogestionado** | `PRAGMA auto_vacuum = INCREMENTAL`, poda por TTL y topes de filas (`cache_geocode` ≤ 200, `cache_routes` ≤ 100), compactación segura (`compact_caches`) y sin CUPS en claro | `test_sqlite_v6_hygiene_pruning_caps_and_disk_reclaim` |
+| **MCP `10` tools y `seguros baja`** | `profile_mode` (`ask`/`use_saved`/`always`/`new`) antes de aplicar preferencias guardadas, `assert_no_pii` *fail-closed*, placeholder `[NOMBRE_ASEGURADORA]` y art. 22.3 LCS | `test_mcp_profile_confirmation_workflow`, `test_seguros_baja_neutral_insurer_fecha_aviso_and_clean_usage` |
+
+Resultados verificados (`v0.4.0`):
+- `uv run bandit -r packages/core/src packages/cli/src packages/server/src -ll`: **`26.853` líneas escaneadas — `0 High`, `0 Medium`, `35 Low`, `0 #nosec`**.
+- `uv run pip-audit --desc`: **`No known vulnerabilities found` (`0 CVEs`)** (retirada `fpdf2` redundante de `dependency-groups.dev` — se conserva en `evals` — eliminando `pillow 13.0.0` / `CVE-2026-137940` del entorno por defecto sin necesidad de `--ignore-vuln`).
+- `uv export --package peseta --no-dev --no-hashes --no-header`: **`BASE_EXPORT_CLEAN=True`** (`TREE_CLEAN=True`).
+- Cobertura (`420 passed, 36 deselected` unitarios): **`peseta_core`: `96,42%`** (`3.613/3.747`), `peseta_cli`: `89,85%` (`5.004/5.569`), `peseta_server`: `93,70%` (`1.932/2.062`), **global: `92,71%`** (`10.549/11.378` stmts).

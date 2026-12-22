@@ -8,10 +8,16 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
+from peseta_cli import __version__
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
 from peseta_core.electricity.simulator import HourlyPricePoint
 from peseta_core.fiscal.rules import Territory
+
+
+def _ree_user_agent() -> str:
+    return f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+
 
 REE_PVPC_ENDPOINT = "https://apidatos.ree.es/es/datos/mercados/precios-mercados-tiempo-real"
 
@@ -148,7 +154,11 @@ class ReePvpcClient:
             "geo_limit": geo_limit,
             "geo_ids": str(geo_id),
         }
-        response = client.get(REE_PVPC_ENDPOINT, params=params)
+        response = client.get(
+            REE_PVPC_ENDPOINT,
+            params=params,
+            headers={"Accept": "application/json", "User-Agent": _ree_user_agent()},
+        )
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):

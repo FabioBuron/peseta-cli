@@ -374,9 +374,7 @@ def _verify_top_candidates_with_valhalla(
     lb_by_id = {
         c.station_id: round_eur(request.liters_to_refuel * c.price_eur_l) for c in all_reachable
     }
-    wp_part = (
-        "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
-    )
+    wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
     verified: list[StationCandidate] = []
     best_verified_net_cost: Decimal | None = None
     proved_optimal = False
@@ -501,8 +499,7 @@ def _downsample_polyline(
 ) -> list[tuple[float, float]]:
     """Simplifica la polilínea conservando extremos y vértices separados >= min_step_m."""
     return [
-        (lat, lon)
-        for _, lat, lon in _downsample_polyline_indexed(polyline, min_step_m=min_step_m)
+        (lat, lon) for _, lat, lon in _downsample_polyline_indexed(polyline, min_step_m=min_step_m)
     ]
 
 
@@ -977,6 +974,7 @@ def _run_valhalla_direct_fallback(
     if uncached_queries:
         owns_geo = geocoder_http_client is None
         if owns_geo and len(uncached_queries) > 1:
+
             def _fetch_one(raw_q: str) -> tuple[str, GeoPoint]:
                 with httpx.Client(timeout=15.0) as worker_client:
                     return raw_q, _photon_geocode(raw_q, safe_geocoder_url, worker_client)

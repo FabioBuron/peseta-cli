@@ -384,9 +384,7 @@ def run_gas_simulation(
         if cached is not None:
             snap_id, cached_src, cached_at, raw_json = cached
             active_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw_json)
-            norm_gas_src: GasCatalogSource = (
-                "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
-            )
+            norm_gas_src: GasCatalogSource = "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
             source_label = f"sqlite:{norm_gas_src}:{snap_id}"
             catalog_source = norm_gas_src
             updated_dt = cached_at

@@ -73,9 +73,7 @@ def _escape_markup(text: str) -> str:
 
 def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str | None, str]:
     """Inspecciona el estado operativo (modo, servidor opcional y [ai]) sin imports pesados."""
-    mode_label = (
-        "--demo (100% offline)" if demo else "Local-First (CNMC · REE · MITECO · Valhalla)"
-    )
+    mode_label = "--demo (100% offline)" if demo else "Local-First (CNMC · REE · MITECO · Valhalla)"
     api_url = os.environ.get("PESETA_API_URL", "").strip()
     if demo or not api_url:
         vps_status: str | None = None
@@ -1600,9 +1598,7 @@ class PesetaApp(App[None]):
             else "[dim]Valores de fábrica (sin guardar)[/dim]"
         )
         updated_txt = (
-            snap.updated_at.strftime("%Y-%m-%d %H:%M UTC")
-            if snap.updated_at is not None
-            else "—"
+            snap.updated_at.strftime("%Y-%m-%d %H:%M UTC") if snap.updated_at is not None else "—"
         )
         self.query_one("#profile-status-banner", Static).update(
             f"Estado: {state_lbl} · Actualizado: {updated_txt} · "

@@ -30,6 +30,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 
 | Módulo | Responsabilidad |
 | :--- | :--- |
+| `peseta_core.cnmc` | Parser puro compartido de la API pública OpenAPI 3.0.1 de la CNMC (electricidad 2.0TD, gas RL.1–RL.3 y TUR BOE), reutilizado por CLI local y servidor. |
 | `peseta_core.electricity` | Calendario tarifario 2.0TD, parser QR oficial CNMC (`qr.py`), lectura de CSV horarios y cuartohorarios de Datadis (`datadis.py`) y simulador exacto PVPC vs mercado libre (`simulator.py`). |
 | `peseta_core.gas` | Parser QR oficial CNMC de gas (`qr.py`), modelos (`models.py`) y simulador TUR BOE vs mercado libre para `RL.1`/`RL.2`/`RL.3` (`simulator.py`). |
 | `peseta_core.fuel` | Modelos y optimizador económico de paradas de repostaje en ruta (`optimizer.py`, `maps.py`). |
@@ -49,7 +50,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 ## Contratos clave
 
 1. **Aritmética `Decimal` al céntimo:** todos los importes, potencias, consumos, impuestos, franquicias y ahorros evitan coma flotante binaria (`float`) en los cálculos financieros.
-2. **Contratos Pydantic v2 sin *drift*:** los modelos alimentan directamente los **11 JSON Schemas** exportados en [`docs/schemas/`](https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas).
+2. **Contratos Pydantic v2 sin *drift*:** los modelos alimentan directamente los **11 JSON Schemas** exportados en https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas.
 3. **Privacidad *fail-closed* (`peseta_core.privacy`):** `redact_pii` y `assert_no_pii` bloquean DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos antes de persistir o emitir salidas para agentes y LLMs.
 
 ---
@@ -57,6 +58,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 ## Documentación adicional
 
 - **Benchmarks deterministas:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/BENCHMARKS.md
+- **Notas de lanzamiento (`v0.4.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.4.0.md
 - **Informe Hard Eval (`v0.3.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/HARD_EVAL_REPORT_v0.3.1.md
 - **Changelog:** https://github.com/FabioBuron/peseta-cli/blob/main/CHANGELOG.md
 - **Publicación PyPI OIDC:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/PYPI_TRUSTED_PUBLISHING.md

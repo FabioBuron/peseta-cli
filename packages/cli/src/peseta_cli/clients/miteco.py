@@ -11,8 +11,14 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel, Field
 
+from peseta_cli import __version__
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.fuel.models import FuelType
+
+
+def _miteco_user_agent() -> str:
+    return f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+
 
 MITECO_STATIONS_URLS: tuple[str, ...] = (
     "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/"
@@ -199,10 +205,7 @@ def provinces_for_polyline(
         hi_lon = p_max_lon + pad_deg
         if any(
             not (
-                s_max_lat < lo_lat
-                or s_min_lat > hi_lat
-                or s_max_lon < lo_lon
-                or s_min_lon > hi_lon
+                s_max_lat < lo_lat or s_min_lat > hi_lat or s_max_lon < lo_lon or s_min_lon > hi_lon
             )
             for s_min_lat, s_max_lat, s_min_lon, s_max_lon in seg_boxes
         ):
@@ -349,7 +352,13 @@ class MitecoClient:
         try:
             for idx, candidate_url in enumerate(self.urls):
                 try:
-                    resp = client.get(candidate_url, headers={"Accept": "application/json"})
+                    resp = client.get(
+                        candidate_url,
+                        headers={
+                            "Accept": "application/json",
+                            "User-Agent": _miteco_user_agent(),
+                        },
+                    )
                     resp.raise_for_status()
                     payload = resp.json()
                     if not isinstance(payload, dict):
@@ -398,7 +407,13 @@ class MitecoClient:
             for idx, tmpl in enumerate(MITECO_PROVINCE_PRODUCT_URL_TEMPLATES):
                 url = tmpl.format(province_id=province_id, product_id=product_id)
                 try:
-                    resp = client.get(url, headers={"Accept": "application/json"})
+                    resp = client.get(
+                        url,
+                        headers={
+                            "Accept": "application/json",
+                            "User-Agent": _miteco_user_agent(),
+                        },
+                    )
                     resp.raise_for_status()
                     payload = resp.json()
                     if not isinstance(payload, dict):

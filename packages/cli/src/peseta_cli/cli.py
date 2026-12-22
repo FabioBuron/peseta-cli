@@ -1191,9 +1191,7 @@ def _execute_fuel(
         if open_tui and not demo and not offline:
             from rich.console import Console
 
-            with Console(stderr=True).status(
-                "Calculando ruta y consultando gasolineras MITECO..."
-            ):
+            with Console(stderr=True).status("Calculando ruta y consultando gasolineras MITECO..."):
                 bundle = run_fuel_optimization(
                     demo=demo,
                     origin=from_location,
@@ -1240,10 +1238,7 @@ def _execute_fuel(
             f"Error optimizando carburante en ruta: {exc}",
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
-            hint=(
-                "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, "
-                "o prueba con '--demo'."
-            ),
+            hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
             json_output=json_output,
             cause=exc,
         )
