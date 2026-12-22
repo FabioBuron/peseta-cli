@@ -16,6 +16,7 @@ ProfileTerritory = Literal["peninsula", "baleares", "canarias", "ceuta", "melill
 BonoSocialLevel = Literal["ninguno", "vulnerable", "vulnerable_severo"]
 ProfileFuelType = Literal["G95E5", "G98E5", "GOA", "GOA+", "GLP"]
 ProfileFieldSource = Literal["perfil", "fabrica"]
+McpProfilePolicy = Literal["ask", "always", "never"]
 
 PROFILE_FIELDS: tuple[str, ...] = (
     "territorio",
@@ -48,6 +49,17 @@ _BONO_SOCIAL_ALIASES: dict[str, BonoSocialLevel] = {
     "vulnerable": "vulnerable",
     "vulnerablesevero": "vulnerable_severo",
     "severo": "vulnerable_severo",
+}
+
+_MCP_POLICY_ALIASES: dict[str, McpProfilePolicy] = {
+    "ask": "ask",
+    "preguntar": "ask",
+    "always": "always",
+    "siempre": "always",
+    "never": "never",
+    "nunca": "never",
+    "nuevo": "never",
+    "ignorar": "never",
 }
 
 _TERRITORY_DEFAULT_CP: dict[ProfileTerritory, str] = {
@@ -95,6 +107,17 @@ def normalize_bono_social(raw: str) -> BonoSocialLevel:
         raise ProfileValidationError(
             f"Nivel de bono social inválido: {raw!r}. "
             "Valores válidos: ninguno, vulnerable, vulnerable_severo."
+        )
+    return resolved
+
+
+def normalize_mcp_profile_policy(raw: str) -> McpProfilePolicy:
+    """Normaliza la política de uso de perfil en servidor MCP."""
+    resolved = _MCP_POLICY_ALIASES.get(_ascii_key(raw))
+    if resolved is None:
+        raise ProfileValidationError(
+            f"Política MCP inválida: {raw!r}. "
+            "Valores válidos: ask (preguntar), always (siempre), never (nunca/nuevo)."
         )
     return resolved
 
@@ -160,6 +183,7 @@ class ProfileSnapshot(BaseModel):
     schema_version: str = "1.0"
     profile: UserProfile
     persisted: bool = False
+    mcp_profile_policy: McpProfilePolicy = "ask"
     updated_at: datetime | None = None
     sources: dict[str, ProfileFieldSource] = Field(default_factory=_default_factory_sources)
 
@@ -169,6 +193,7 @@ def factory_profile_snapshot() -> ProfileSnapshot:
     return ProfileSnapshot(
         profile=UserProfile(),
         persisted=False,
+        mcp_profile_policy="ask",
         updated_at=None,
         sources=_default_factory_sources(),
     )

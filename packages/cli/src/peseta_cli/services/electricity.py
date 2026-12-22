@@ -261,6 +261,7 @@ def run_electricity_simulation(
     vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
+    use_profile: bool = True,
 ) -> ElectricitySimulationBundle:
     """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR, CSV Datadis o consumo manual."""
     if top_n < 1:
@@ -314,8 +315,12 @@ def run_electricity_simulation(
         raise ElectricityError("El importe actual de factura no puede ser negativo.")
 
     from peseta_cli.services.profile import load_profile_readonly
+    from peseta_core.profile import factory_profile_snapshot
 
-    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    if use_profile:
+        profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
     cli_bono_override = normalize_bono_social(bono_social) if bono_social is not None else None
     cli_territory_cp = (
         profile_territory_to_postal_code(normalize_profile_territory(territorio))

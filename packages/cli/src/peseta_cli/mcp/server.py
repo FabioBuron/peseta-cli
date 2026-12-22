@@ -5,7 +5,7 @@ import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastmcp import FastMCP
 from pydantic import Field
@@ -17,6 +17,12 @@ from peseta_cli.services.insurance import (
     run_insurance_audit,
     run_insurance_cancellation_letter,
     run_insurance_renewal_comparison,
+)
+from peseta_cli.services.profile import (
+    configure_profile,
+    reset_profile,
+    set_mcp_profile_policy,
+    show_profile,
 )
 from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
@@ -30,7 +36,92 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.profile import ProfileSnapshot
 from peseta_core.telco import TelcoOptimizationOutput, normalize_telco_networks
+
+_ProfileMode = Literal["ask", "use_saved", "always", "new"]
+
+_MCP_INSTRUCTIONS = (
+    "Servidor MCP de peseta (local-first, cero PII). "
+    "Dispone de gestión de perfil local mediante get_user_profile, save_user_profile y "
+    "reset_user_profile. Antes de ejecutar simulaciones reales (luz, gas o ruta) cuando exista "
+    "un perfil guardado con política 'ask', la tool devolverá action_required="
+    "'choose_profile_mode': pregunta al usuario si quiere usar el perfil guardado solo esta vez "
+    "(profile_mode='use_saved'), siempre (profile_mode='always') o usar datos nuevos "
+    "(profile_mode='new'), y vuelve a invocar la tool con esa elección."
+)
+
+
+def _resolve_mcp_profile_decision(
+    *,
+    demo: bool,
+    profile_mode: str | None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Determina si aplicar el perfil guardado o pedir confirmación previa al usuario."""
+    if demo:
+        return False, None
+
+    snap = show_profile()
+    if not snap.persisted:
+        if profile_mode == "always":
+            set_mcp_profile_policy("always")
+        elif profile_mode == "new":
+            return False, None
+        return False, None
+
+    if profile_mode == "always":
+        set_mcp_profile_policy("always")
+        return True, None
+    if profile_mode == "use_saved":
+        return True, None
+    if profile_mode == "new":
+        return False, None
+
+    should_ask = profile_mode == "ask" or (
+        profile_mode is None and snap.mcp_profile_policy == "ask"
+    )
+    if should_ask:
+        envelope = McpToolResponse[dict[str, Any]](
+            data={
+                "action_required": "choose_profile_mode",
+                "message": (
+                    "Existe un perfil guardado en peseta. Pregunta al usuario si quiere usarlo "
+                    "solo esta vez, siempre, o usar datos nuevos."
+                ),
+                "saved_profile": snap.model_dump(mode="json"),
+                "options": [
+                    {
+                        "profile_mode": "use_saved",
+                        "label": "Usar perfil guardado solo esta vez",
+                    },
+                    {
+                        "profile_mode": "always",
+                        "label": "Usar perfil guardado siempre (no volver a preguntar)",
+                    },
+                    {
+                        "profile_mode": "new",
+                        "label": "Usar datos nuevos / ignorar perfil guardado",
+                    },
+                ],
+                "hint": (
+                    "Vuelve a invocar esta tool indicando profile_mode ('use_saved', 'always' "
+                    "o 'new'), o llama a save_user_profile para crear/actualizar el perfil."
+                ),
+            },
+            data_freshness=snap.updated_at or datetime.now(UTC),
+            source="profile_confirmation_required",
+            degraded_mode=False,
+            taxes_included=True,
+            assumptions=[
+                "Confirmación solicitada porque existe un perfil local con política MCP 'ask'.",
+            ],
+            warnings=[],
+        )
+        return False, envelope.to_safe_dict()
+
+    if snap.mcp_profile_policy == "always":
+        return True, None
+    return False, None
 
 
 def _configure_stderr_logging() -> None:
@@ -60,8 +151,23 @@ def simulate_electricity_20td(
     bono_social: str | None = None,
     no_permanence_only: bool = False,
     offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Simula ofertas eléctricas 2.0TD y potencia óptima devolviendo McpToolResponse sin PII."""
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
     bundle = run_electricity_simulation(
         demo=demo,
         qr_input=qr_input,
@@ -79,6 +185,7 @@ def simulate_electricity_20td(
         bono_social=bono_social,
         sin_permanencia=no_permanence_only,
         offline=offline,
+        use_profile=use_profile,
     )
     out = bundle.output
     response = McpToolResponse[ElectricitySimulationOutput](
@@ -99,15 +206,30 @@ def optimize_fuel_route(
     destination: str | None = None,
     waypoints: list[str] | None = None,
     maps_url: str | None = None,
-    fuel_type: str = "G95E5",
-    liters: float = 40.0,
-    consumption_l_per_100km: float = 6.5,
+    fuel_type: str | None = None,
+    liters: float | None = None,
+    consumption_l_per_100km: float | None = None,
     remaining_range_km: float | None = None,
     time_value_eur_h: float = 0.0,
     offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Optimiza paradas de repostaje en ruta devolviendo McpToolResponse sin PII."""
-    normalized_fuel = normalize_fuel_type(fuel_type)
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    normalized_fuel = normalize_fuel_type(fuel_type) if fuel_type is not None else None
     bundle = run_fuel_optimization(
         demo=demo,
         origin=origin,
@@ -115,14 +237,19 @@ def optimize_fuel_route(
         waypoints=waypoints,
         maps_url=maps_url,
         fuel_type=normalized_fuel,
-        liters_to_refuel=Decimal(str(liters)),
-        consumption_l_per_100km=Decimal(str(consumption_l_per_100km)),
+        liters_to_refuel=Decimal(str(liters)) if liters is not None else None,
+        consumption_l_per_100km=(
+            Decimal(str(consumption_l_per_100km))
+            if consumption_l_per_100km is not None
+            else None
+        ),
         remaining_range_km=(
             Decimal(str(remaining_range_km)) if remaining_range_km is not None else None
         ),
         time_value_eur_h=Decimal(str(time_value_eur_h)),
         include_qr=False,
         offline=offline,
+        use_profile=use_profile,
     )
     res = bundle.result
     response = McpToolResponse[FuelRouteOptimizationResult](
@@ -183,8 +310,23 @@ def simulate_gas_tur(
     no_permanence_only: bool = False,
     regulated_only: bool = False,
     offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Simula Gas Natural (QR CNMC, RL.1/RL.2/RL.3, TUR BOE e IEH) en McpToolResponse sin PII."""
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
     try:
         parsed_start = date.fromisoformat(start_date.strip()) if start_date else None
         parsed_end = date.fromisoformat(end_date.strip()) if end_date else None
@@ -207,6 +349,7 @@ def simulate_gas_tur(
         sin_permanencia=no_permanence_only,
         solo_regulada=regulated_only,
         offline=offline,
+        use_profile=use_profile,
     )
     out = bundle.output
     response = McpToolResponse[GasSimulationOutput](
@@ -359,9 +502,75 @@ def generate_cancellation_letter(
     return response.to_safe_dict()
 
 
+def get_user_profile() -> dict[str, Any]:
+    """Devuelve el perfil local guardado (o valores de fábrica) y la política MCP sin PII."""
+    snap = show_profile()
+    response = McpToolResponse[ProfileSnapshot](
+        data=snap,
+        data_freshness=snap.updated_at or datetime.now(UTC),
+        source="sqlite:user_profile" if snap.persisted else "factory_defaults",
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=[
+            "El perfil local no almacena PII (sin CUPS, DNI, IBAN ni direcciones).",
+            "mcp_profile_policy controla el comportamiento: 'ask', 'always' o 'never'.",
+        ],
+        warnings=[],
+    )
+    return response.to_safe_dict()
+
+
+def save_user_profile(
+    territorio: str | None = None,
+    bono_social: str | None = None,
+    carburante: str | None = None,
+    consumo_l_100km: float | None = None,
+    litros_repostaje: float | None = None,
+    potencia_p1_kw: float | None = None,
+    potencia_p2_kw: float | None = None,
+    mcp_profile_policy: str | None = None,
+) -> dict[str, Any]:
+    """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
+    snap = configure_profile(
+        territorio=territorio,
+        bono_social=bono_social,
+        carburante=carburante,
+        consumo_l_100km=Decimal(str(consumo_l_100km)) if consumo_l_100km is not None else None,
+        litros_repostaje=Decimal(str(litros_repostaje)) if litros_repostaje is not None else None,
+        potencia_p1_kw=Decimal(str(potencia_p1_kw)) if potencia_p1_kw is not None else None,
+        potencia_p2_kw=Decimal(str(potencia_p2_kw)) if potencia_p2_kw is not None else None,
+        mcp_profile_policy=mcp_profile_policy,
+    )
+    response = McpToolResponse[ProfileSnapshot](
+        data=snap,
+        data_freshness=snap.updated_at or datetime.now(UTC),
+        source="sqlite:user_profile",
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=["Preferencias persistidas en SQLite local sin PII."],
+        warnings=[],
+    )
+    return response.to_safe_dict()
+
+
+def reset_user_profile() -> dict[str, Any]:
+    """Elimina el perfil guardado en SQLite y restaura valores de fábrica y política 'ask'."""
+    snap = reset_profile()
+    response = McpToolResponse[ProfileSnapshot](
+        data=snap,
+        data_freshness=datetime.now(UTC),
+        source="factory_defaults",
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=["Perfil restaurado a valores de fábrica y política MCP 'ask'."],
+        warnings=[],
+    )
+    return response.to_safe_dict()
+
+
 def create_mcp_server() -> FastMCP:
     """Construye la instancia de FastMCP con todas las tools registradas."""
-    server = FastMCP("peseta")
+    server = FastMCP("peseta", instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
     server.tool()(optimize_fuel_route)
     server.tool()(audit_insurance_policies)
@@ -369,6 +578,9 @@ def create_mcp_server() -> FastMCP:
     server.tool()(optimize_telco_bundle)
     server.tool()(compare_insurance_renewals)
     server.tool()(generate_cancellation_letter)
+    server.tool()(get_user_profile)
+    server.tool()(save_user_profile)
+    server.tool()(reset_user_profile)
     return server
 
 

@@ -2,7 +2,7 @@
 
 import importlib.util
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import ClassVar
 
 from rich.text import Text
@@ -10,7 +10,18 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Footer, Header, Static, TabbedContent, TabPane
+from textual.widgets import (
+    Button,
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Label,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from peseta_cli.services.electricity import ElectricitySimulationBundle, run_electricity_simulation
 from peseta_cli.services.fuel import (
@@ -20,6 +31,7 @@ from peseta_cli.services.fuel import (
 )
 from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
 from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
+from peseta_cli.services.profile import configure_profile, load_profile_readonly, reset_profile
 from peseta_cli.services.telco import run_telco_optimization
 from peseta_core.fuel import RankedFuelStop, StationCandidate
 from peseta_core.insurance import (
@@ -27,6 +39,7 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
     PolicyComparisonItem,
 )
+from peseta_core.profile import ProfileSnapshot, ProfileValidationError
 from peseta_core.telco import TelcoCombination, TelcoOptimizationOutput
 
 _MODE_LABELS = {
@@ -120,7 +133,8 @@ class HelpModalScreen(ModalScreen[None]):
         content = (
             "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
-            "  • [bold]1 / 2 / 3 / 4 / 5[/bold]  Cambiar entre Luz, Ruta, Seguros, Gas y Telco\n"
+            "  • [bold]1 / 2 / 3 / 4 / 5 / 6[/bold]  "
+            "Cambiar entre Luz, Ruta, Seguros, Gas, Telco y Perfil\n"
             "  • [bold]↑ / ↓[/bold]              Navegar por filas de tarifas, paradas o pólizas\n"
             "  • [bold]r[/bold]                  Alternar detalle de subperiodos fiscales\n"
             "  • [bold]m[/bold]                  Ver QR de Google Maps completo (pestaña Ruta)\n"
@@ -131,7 +145,8 @@ class HelpModalScreen(ModalScreen[None]):
             "  2. [cyan]Ruta (Carburantes)[/cyan]: paradas en ruta con desvío real y QR Maps\n"
             "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
             "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
-            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n\n"
+            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n"
+            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche y MCP)\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             f"  • VPS:         {self._vps_status}\n"
@@ -218,6 +233,7 @@ class PesetaApp(App[None]):
         Binding("3", "show_tab('tab-insurance')", "Seguros"),
         Binding("4", "show_tab('tab-gas')", "Gas"),
         Binding("5", "show_tab('tab-telco')", "Telco"),
+        Binding("6", "show_tab('tab-profile')", "Perfil"),
     ]
 
     DEFAULT_CSS: ClassVar[str] = """
@@ -291,6 +307,71 @@ class PesetaApp(App[None]):
 
     .detail-box:last-child {
         margin-right: 0;
+    }
+
+    #profile-status-banner {
+        height: 1;
+        background: #1e293b;
+        color: #e2e8f0;
+        padding: 0 1;
+        margin: 0 1;
+    }
+
+    #profile-form-row {
+        height: 1fr;
+        min-height: 12;
+        margin: 1 1 0 1;
+        overflow-y: auto;
+    }
+
+    .profile-col {
+        width: 1fr;
+        height: auto;
+        border: round #38bdf8;
+        background: #1e293b;
+        padding: 0 1;
+        margin-right: 1;
+    }
+
+    .profile-col:last-child {
+        margin-right: 0;
+    }
+
+    .profile-col-title {
+        height: 1;
+        text-style: bold;
+        color: #38bdf8;
+    }
+
+    .profile-field-row {
+        height: 3;
+        align: left middle;
+    }
+
+    .profile-label {
+        width: 15;
+        height: 3;
+        content-align: left middle;
+        color: #cbd5e1;
+    }
+
+    .profile-control {
+        width: 1fr;
+    }
+
+    #profile-actions {
+        height: 3;
+        margin: 1 1 0 1;
+    }
+
+    #profile-actions Button {
+        margin-right: 2;
+    }
+
+    #profile-feedback {
+        height: 1;
+        padding: 0 1;
+        margin: 0 1;
     }
     """
 
@@ -391,6 +472,110 @@ class PesetaApp(App[None]):
                     yield Static("", id="telco-detail-panel", classes="detail-box")
                     yield Static("", id="telco-warnings-panel", classes="detail-box")
 
+            with TabPane("Perfil", id="tab-profile"):
+                yield Static("", id="profile-status-banner")
+                with Horizontal(id="profile-form-row"):
+                    with Vertical(classes="profile-col"):
+                        yield Static("Hogar y Fiscalidad", classes="profile-col-title")
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Territorio", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Península", "peninsula"),
+                                    ("Baleares", "baleares"),
+                                    ("Canarias", "canarias"),
+                                    ("Ceuta", "ceuta"),
+                                    ("Melilla", "melilla"),
+                                ],
+                                value="peninsula",
+                                allow_blank=False,
+                                id="profile-territorio",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Bono social", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Ninguno", "ninguno"),
+                                    ("Vulnerable", "vulnerable"),
+                                    ("Vulnerable severo", "vulnerable_severo"),
+                                ],
+                                value="ninguno",
+                                allow_blank=False,
+                                id="profile-bono-social",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Pot. P1 (kW)", classes="profile-label")
+                            yield Input(
+                                value="4.6",
+                                placeholder="ej. 3.45",
+                                id="profile-p1",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Pot. P2 (kW)", classes="profile-label")
+                            yield Input(
+                                value="4.6",
+                                placeholder="ej. 3.45",
+                                id="profile-p2",
+                                classes="profile-control",
+                            )
+                    with Vertical(classes="profile-col"):
+                        yield Static("Vehículo y Política MCP", classes="profile-col-title")
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Carburante", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Gasolina 95 (G95E5)", "G95E5"),
+                                    ("Gasolina 98 (G98E5)", "G98E5"),
+                                    ("Gasóleo A (GOA)", "GOA"),
+                                    ("Gasóleo+ (GOA+)", "GOA+"),
+                                    ("GLP", "GLP"),
+                                ],
+                                value="G95E5",
+                                allow_blank=False,
+                                id="profile-carburante",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Consumo L/100", classes="profile-label")
+                            yield Input(
+                                value="6.5",
+                                placeholder="ej. 5.8",
+                                id="profile-consumo",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Litros/repost.", classes="profile-label")
+                            yield Input(
+                                value="40",
+                                placeholder="ej. 45",
+                                id="profile-litros",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Política MCP", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Preguntar (ask)", "ask"),
+                                    ("Usar siempre (always)", "always"),
+                                    ("Ignorar/nuevo (never)", "never"),
+                                ],
+                                value="ask",
+                                allow_blank=False,
+                                id="profile-mcp-policy",
+                                classes="profile-control",
+                            )
+                with Horizontal(id="profile-actions"):
+                    yield Button("Guardar perfil", id="btn-profile-save", variant="success")
+                    yield Button("Recargar", id="btn-profile-reload")
+                    yield Button("Restablecer fábrica", id="btn-profile-reset", variant="error")
+                yield Static(
+                    "[dim]Los cambios se guardan localmente en SQLite sin PII.[/dim]",
+                    id="profile-feedback",
+                )
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -421,6 +606,8 @@ class PesetaApp(App[None]):
             profile = f"Renovación: {self._renewal_result.insurer}"
         elif self._cancellation_result is not None:
             profile = f"Baja art. 22 LCS: {self._cancellation_result.insurer}"
+        elif self._initial_tab == "tab-profile":
+            profile = "Perfil de preferencias local"
         else:
             profile = "Sesión vacía"
         if self._demo:
@@ -441,6 +628,7 @@ class PesetaApp(App[None]):
         self._render_insurance_view()
         self._render_gas_view()
         self._render_telco_view()
+        self._load_profile_into_form()
 
         focus_map = {
             "tab-electricity": "#tariffs-table",
@@ -448,8 +636,13 @@ class PesetaApp(App[None]):
             "tab-insurance": "#insurance-table",
             "tab-gas": "#gas-table",
             "tab-telco": "#telco-table",
+            "tab-profile": "#profile-territorio",
         }
-        self.query_one(focus_map.get(self._initial_tab, "#tariffs-table"), DataTable).focus()
+        target_selector = focus_map.get(self._initial_tab, "#tariffs-table")
+        if target_selector == "#profile-territorio":
+            self.query_one(target_selector, Select).focus()
+        else:
+            self.query_one(target_selector, DataTable).focus()
 
     def _render_global_summary(self) -> None:
         elec_sav = Decimal("0.00")
@@ -1400,6 +1593,82 @@ class PesetaApp(App[None]):
         )
         widget.update("\n".join(lines))
 
+    def _update_profile_banner(self, snap: ProfileSnapshot) -> None:
+        state_lbl = (
+            "[bold #4ade80]Guardado en SQLite local[/bold #4ade80]"
+            if snap.persisted
+            else "[dim]Valores de fábrica (sin guardar)[/dim]"
+        )
+        updated_txt = (
+            snap.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+            if snap.updated_at is not None
+            else "—"
+        )
+        self.query_one("#profile-status-banner", Static).update(
+            f"Estado: {state_lbl} · Actualizado: {updated_txt} · "
+            f"Política MCP: [bold #38bdf8]{snap.mcp_profile_policy}[/bold #38bdf8]"
+        )
+
+    def _load_profile_into_form(self, snap: ProfileSnapshot | None = None) -> None:
+        active = snap if snap is not None else load_profile_readonly()
+        prof = active.profile
+        self.query_one("#profile-territorio", Select).value = prof.territorio
+        self.query_one("#profile-bono-social", Select).value = prof.bono_social
+        self.query_one("#profile-carburante", Select).value = prof.carburante
+        self.query_one("#profile-mcp-policy", Select).value = active.mcp_profile_policy
+        self.query_one("#profile-p1", Input).value = str(prof.potencia_p1_kw)
+        self.query_one("#profile-p2", Input).value = str(prof.potencia_p2_kw)
+        self.query_one("#profile-consumo", Input).value = str(prof.consumo_l_100km)
+        self.query_one("#profile-litros", Input).value = str(prof.litros_repostaje)
+        self._update_profile_banner(active)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Gestiona acciones de guardar, recargar y restablecer en la pestaña Perfil."""
+        feedback = self.query_one("#profile-feedback", Static)
+        btn_id = event.button.id
+        if btn_id == "btn-profile-reload":
+            snap = load_profile_readonly()
+            self._load_profile_into_form(snap)
+            feedback.update("[#38bdf8]Perfil recargado desde disco.[/]")
+            return
+        if btn_id == "btn-profile-reset":
+            try:
+                snap = reset_profile()
+                self._load_profile_into_form(snap)
+                feedback.update("[#4ade80]Perfil restablecido a valores de fábrica.[/]")
+            except OSError as exc:
+                feedback.update(
+                    f"[#f87171]Error restableciendo perfil: {_escape_markup(str(exc))}[/]"
+                )
+            return
+        if btn_id == "btn-profile-save":
+            try:
+                p1 = Decimal(self.query_one("#profile-p1", Input).value.strip().replace(",", "."))
+                p2 = Decimal(self.query_one("#profile-p2", Input).value.strip().replace(",", "."))
+                cons = Decimal(
+                    self.query_one("#profile-consumo", Input).value.strip().replace(",", ".")
+                )
+                lit = Decimal(
+                    self.query_one("#profile-litros", Input).value.strip().replace(",", ".")
+                )
+                snap = configure_profile(
+                    territorio=str(self.query_one("#profile-territorio", Select).value),
+                    bono_social=str(self.query_one("#profile-bono-social", Select).value),
+                    carburante=str(self.query_one("#profile-carburante", Select).value),
+                    consumo_l_100km=cons,
+                    litros_repostaje=lit,
+                    potencia_p1_kw=p1,
+                    potencia_p2_kw=p2,
+                    mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
+                )
+            except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:
+                feedback.update(
+                    f"[#f87171]Error validando/guardando perfil: {_escape_markup(str(exc))}[/]"
+                )
+                return
+            self._load_profile_into_form(snap)
+            feedback.update("[#4ade80]Perfil guardado localmente en SQLite (sin PII).[/]")
+
     def action_toggle_breakdown_mode(self) -> None:
         """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
         self._detailed_breakdown = not self._detailed_breakdown
@@ -1422,6 +1691,8 @@ class PesetaApp(App[None]):
             self.query_one("#gas-table", DataTable).focus()
         elif tab_id == "tab-telco":
             self.query_one("#telco-table", DataTable).focus()
+        elif tab_id == "tab-profile":
+            self.query_one("#profile-territorio", Select).focus()
 
     def action_show_qr_modal(self) -> None:
         """Abre la pantalla modal con el QR de Google Maps completo (tecla m)."""

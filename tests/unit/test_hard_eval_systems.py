@@ -395,7 +395,7 @@ def test_mcp_stdio_black_box_fuzzing_valid_jsonrpc_and_no_pii() -> None:
     assert len(raw_lines) == 7, f"Respuestas incompletas: {raw_lines}"
 
     tools = responses_by_id[2]["result"]["tools"]
-    assert len(tools) == 7
+    assert len(tools) == 10
     assert "result" in responses_by_id[3]
     assert "result" in responses_by_id[7]
     # Las entradas extremas / SSRF / tipo erróneo nunca matan al proceso MCP

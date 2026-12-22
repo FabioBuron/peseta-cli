@@ -221,6 +221,9 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
             "optimize_telco_bundle",
             "compare_insurance_renewals",
             "generate_cancellation_letter",
+            "get_user_profile",
+            "save_user_profile",
+            "reset_user_profile",
         }
 
         expected_envelope_keys = {
