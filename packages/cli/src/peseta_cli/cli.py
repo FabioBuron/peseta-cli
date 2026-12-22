@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from datetime import date
 
     from typer._click.core import Context as ClickContext
+    from typer._click.core import Parameter as ClickParameter
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.electricity import ElectricitySimulationBundle
@@ -118,6 +119,12 @@ class _PesetaHelpGroup(TyperGroup):
 class _GasDualGroup(_PesetaHelpGroup):
     """Permite `peseta gas [ENTRADA]` plano y conserva `peseta gas simulate` oculto."""
 
+    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+        params = super().get_params(ctx)
+        if ctx.command is not self:
+            return [p for p in params if p.name != "entrada"]
+        return params
+
     def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
@@ -139,6 +146,12 @@ class _GasDualGroup(_PesetaHelpGroup):
 
 class _SegurosDualGroup(_PesetaHelpGroup):
     """Permite `peseta seguros [PDF]` plano y los subcomandos `comparar` y `baja`."""
+
+    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+        params = super().get_params(ctx)
+        if ctx.command is not self:
+            return [p for p in params if p.name != "pdf_actual"]
+        return params
 
     def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
@@ -314,6 +327,18 @@ def main(
                     "o retira '--no-input'."
                 ),
                 json_output=json_output,
+            )
+        if json_output:
+            _fail(
+                "No puedes combinar --demo y --json en el comando raíz.",
+                code=2,
+                error_code="CONFLICTING_OPTIONS",
+                hint=(
+                    "Usa 'peseta luz --demo --json', 'peseta gas --demo --json', "
+                    "'peseta ruta --demo --json', 'peseta telco --demo --json' "
+                    "o 'peseta informe --demo --json'."
+                ),
+                json_output=True,
             )
         from peseta_cli.tui.app import PesetaApp
 
@@ -570,6 +595,7 @@ def _execute_electricity(
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
+    verify_detour: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
     no_input: bool = False,
@@ -1090,6 +1116,7 @@ def _execute_fuel(
     json_output: bool = False,
     no_qr: bool = False,
     offline: bool = False,
+    verify_detour: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
     no_input: bool = False,
@@ -1161,20 +1188,41 @@ def _execute_fuel(
     from peseta_core.privacy import PiiLeakError
 
     try:
-        bundle = run_fuel_optimization(
-            demo=demo,
-            origin=from_location,
-            destination=to_location,
-            waypoints=via,
-            maps_url=maps_url,
-            fuel_type=fuel,
-            liters_to_refuel=liters,
-            consumption_l_per_100km=consumption,
-            remaining_range_km=range_km,
-            time_value_eur_h=time_value,
-            include_qr=not no_qr and not json_output,
-            offline=offline,
-        )
+        if open_tui and not demo and not offline:
+            from rich.console import Console
+
+            with Console(stderr=True).status("Calculando ruta y consultando gasolineras MITECO..."):
+                bundle = run_fuel_optimization(
+                    demo=demo,
+                    origin=from_location,
+                    destination=to_location,
+                    waypoints=via,
+                    maps_url=maps_url,
+                    fuel_type=fuel,
+                    liters_to_refuel=liters,
+                    consumption_l_per_100km=consumption,
+                    remaining_range_km=range_km,
+                    time_value_eur_h=time_value,
+                    include_qr=not no_qr and not json_output,
+                    offline=offline,
+                    verify_detour=verify_detour,
+                )
+        else:
+            bundle = run_fuel_optimization(
+                demo=demo,
+                origin=from_location,
+                destination=to_location,
+                waypoints=via,
+                maps_url=maps_url,
+                fuel_type=fuel,
+                liters_to_refuel=liters,
+                consumption_l_per_100km=consumption,
+                remaining_range_km=range_km,
+                time_value_eur_h=time_value,
+                include_qr=not no_qr and not json_output,
+                offline=offline,
+                verify_detour=verify_detour,
+            )
         if report_md is not None:
             from peseta_core.reporting import render_markdown_report
 
@@ -1190,7 +1238,7 @@ def _execute_fuel(
             f"Error optimizando carburante en ruta: {exc}",
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
-            hint="Comprueba la URL, PESETA_API_URL o ORS_API_KEY, o prueba con '--demo'.",
+            hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
             json_output=json_output,
             cause=exc,
         )
@@ -1284,6 +1332,17 @@ def ruta_command(
         bool,
         typer.Option("--offline", help="No realiza llamadas de red externas."),
     ] = False,
+    verificar_desvio: Annotated[
+        bool,
+        typer.Option(
+            "--verificar-desvio",
+            "--verify-detour",
+            help=(
+                "Verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound, máx. 5, caché SQLite)."
+            ),
+        ),
+    ] = False,
     informe_md: Annotated[
         Path | None,
         typer.Option(
@@ -1319,6 +1378,7 @@ def ruta_command(
         json_output=json_output,
         no_qr=sin_qr,
         offline=offline,
+        verify_detour=verificar_desvio,
         report_md=informe_md,
         open_tui=tui,
         no_input=no_input,
@@ -1379,6 +1439,16 @@ def optimize_fuel_command(
         bool,
         typer.Option("--offline", help="No realiza llamadas de red externas."),
     ] = False,
+    verify_detour: Annotated[
+        bool,
+        typer.Option(
+            "--verify-detour",
+            help=(
+                "Verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound, máx. 5, caché SQLite)."
+            ),
+        ),
+    ] = False,
     report_md: Annotated[
         Path | None,
         typer.Option("--report-md", dir_okay=False, help="Exporta informe Markdown a esta ruta."),
@@ -1399,6 +1469,7 @@ def optimize_fuel_command(
         json_output=json_output,
         no_qr=no_qr,
         offline=offline,
+        verify_detour=verify_detour,
         report_md=report_md,
     )
 
@@ -1826,7 +1897,10 @@ def gas_main_command(
     ] = False,
     offline: Annotated[
         bool,
-        typer.Option("--offline", help="No realiza llamadas al VPS; usa caché local o curado."),
+        typer.Option(
+            "--offline",
+            help="No realiza llamadas de red; usa caché SQLite local o catálogo curado.",
+        ),
     ] = False,
     demo: Annotated[
         bool,
@@ -2080,6 +2154,14 @@ def _print_telco_summary(out: Any) -> None:
     req_parts = [f"fibra >= {req.min_fiber_mbps} Mbps", f"líneas: {lines_txt}", f"fijo: {fijo_txt}"]
     if req.networks:
         req_parts.append(f"red: {', '.join(req.networks)}")
+    if req.excluded_networks:
+        req_parts.append(f"sin red: {', '.join(req.excluded_networks)}")
+    if req.requires_5g:
+        req_parts.append("5G")
+    if req.no_permanence_only:
+        req_parts.append("sin permanencia")
+    if req.include_promos:
+        req_parts.append("con promos (1er año)")
     if req.single_operator_only:
         req_parts.append("solo un operador")
     summary_lines = [
@@ -2205,6 +2287,16 @@ def telco_command(
             ),
         ),
     ] = None,
+    excluir_red: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--excluir-red",
+            help=(
+                "Excluir redes físicas (fibra o móvil): movistar, orange, vodafone, masorange "
+                "o digi (repetible o separado por comas)."
+            ),
+        ),
+    ] = None,
     solo_un_operador: Annotated[
         bool,
         typer.Option(
@@ -2245,11 +2337,18 @@ def telco_command(
     ] = False,
     offline: Annotated[
         bool,
-        typer.Option("--offline", help="Desactivar VPS y usar caché SQLite o catálogo curado."),
+        typer.Option(
+            "--offline",
+            help="Usa únicamente caché SQLite local o catálogo curado sin red.",
+        ),
     ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emitir TelcoOptimizationOutput en JSON estricto."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la comparativa Telco en la TUI interactiva."),
     ] = False,
     no_input: Annotated[
         bool,
@@ -2257,7 +2356,6 @@ def telco_command(
     ] = False,
 ) -> None:
     """Optimiza combinaciones de fibra, fijo y líneas móviles entre 11 operadores."""
-    del no_input
     from decimal import Decimal, InvalidOperation
 
     from pydantic import ValidationError
@@ -2266,6 +2364,23 @@ def telco_command(
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
     from peseta_core.telco import TelcoError, normalize_telco_networks
+
+    if json_output and tui:
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     if moviles is not None and movil is not None:
         _fail(
@@ -2303,6 +2418,7 @@ def telco_command(
 
     try:
         parsed_networks = normalize_telco_networks(red) if red else None
+        parsed_excluded_networks = normalize_telco_networks(excluir_red) if excluir_red else None
         line_reqs = parse_mobile_lines_spec(effective_moviles) if not demo else None
         result = run_telco_optimization(
             demo=demo,
@@ -2313,6 +2429,7 @@ def telco_command(
             no_permanence_only=sin_permanencia,
             include_promos=incluir_promos,
             networks=parsed_networks,
+            excluded_networks=parsed_excluded_networks,
             single_operator_only=solo_un_operador,
             current_monthly_eur=parsed_actual,
             top_n=top,
@@ -2325,11 +2442,15 @@ def telco_command(
             json_output=json_output,
         )
     except (TelcoError, ValidationError, ValueError) as exc:
+        if isinstance(exc, ValidationError) and exc.errors():
+            clean_msg = str(exc.errors()[0].get("msg", exc)).removeprefix("Value error, ")
+        else:
+            clean_msg = str(exc)
         _fail(
-            f"Error de validación en optimización telco: {exc}",
+            f"Error de validación en optimización telco: {clean_msg}",
             code=2,
             error_code="TELCO_VALIDATION_ERROR",
-            hint="Prueba con 'peseta telco --demo' o revisa --fibra, --moviles y --top.",
+            hint="Prueba con 'peseta telco --demo' o revisa --fibra, --moviles, --red y --top.",
             json_output=json_output,
             cause=exc,
         )
@@ -2345,6 +2466,12 @@ def telco_command(
 
     if json_output:
         sys.stdout.write(result.model_dump_json(indent=2) + "\n")
+        return
+
+    if tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, telco_output=result, initial_tab="tab-telco").run()
         return
 
     _print_telco_summary(result)
@@ -2512,6 +2639,14 @@ def seguros_comparar_command(
         bool,
         typer.Option("--json", help="Emitir InsuranceRenewalComparisonResult en JSON."),
     ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la comparativa de renovación en la TUI interactiva."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Compara tu renovación frente a la póliza del año anterior (PDF o JSON, art. 22 LCS)."""
     from datetime import date as _date
@@ -2524,6 +2659,23 @@ def seguros_comparar_command(
     from peseta_cli.services.insurance import run_insurance_renewal_comparison
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
+
+    if json_output and tui:
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
 
     if anterior_pos is not None and anterior is not None and anterior_pos != anterior:
         _fail(
@@ -2606,6 +2758,12 @@ def seguros_comparar_command(
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
 
+    if tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(demo=demo, renewal_result=res, initial_tab="tab-insurance").run()
+        return
+
     console = Console()
     pd = res.premium_delta
     pct_txt = f" ({pd.delta_pct:+.2f}%)" if pd.delta_pct is not None else ""
@@ -2632,6 +2790,8 @@ def seguros_comparar_command(
             tbl.add_row(f"exclusion_{ex.change_kind}", ex.category, ex.summary)
         console.print(tbl)
     for w in res.warnings:
+        if res.insurer_notice_alert is not None and w == res.insurer_notice_alert:
+            continue
         console.print(f"[yellow]Aviso:[/yellow] {w}")
 
 
@@ -2644,7 +2804,7 @@ def seguros_baja_command(
     aseguradora: Annotated[
         str,
         typer.Option("--aseguradora", help="Nombre de la aseguradora."),
-    ] = "Aseguradora Demo S.A.",
+    ] = "[NOMBRE_ASEGURADORA]",
     ramo: Annotated[
         str,
         typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
@@ -2652,6 +2812,16 @@ def seguros_baja_command(
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de envío/referencia ISO YYYY-MM-DD."),
+    ] = None,
+    fecha_aviso: Annotated[
+        str | None,
+        typer.Option(
+            "--fecha-aviso",
+            help=(
+                "Fecha en que la aseguradora notificó subida o cambios "
+                "(ISO YYYY-MM-DD, art. 22.3 LCS)."
+            ),
+        ),
     ] = None,
     motivo: Annotated[
         str | None,
@@ -2672,6 +2842,14 @@ def seguros_baja_command(
         bool,
         typer.Option("--json", help="Emitir CancellationLetterResult en JSON estricto."),
     ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la carta de baja art. 22 LCS en la TUI interactiva."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
+    ] = False,
 ) -> None:
     """Genera una carta formal de no renovación conforme al art. 22 Ley 50/1980 (LCS)."""
     from datetime import date as _date
@@ -2680,14 +2858,33 @@ def seguros_baja_command(
     from peseta_core.insurance import DeliveryChannel, InsuranceError
     from peseta_core.privacy import PiiLeakError
 
+    if json_output and tui:
+        _fail(
+            "No puedes combinar --json y --tui.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa '--json' para automatización o '--tui' en terminal interactiva.",
+            json_output=json_output,
+        )
+    if tui and _is_non_interactive(no_input):
+        _fail(
+            "La interfaz --tui requiere una terminal TTY interactiva.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Retira '--tui' o ejecuta con '--json'.",
+            json_output=json_output,
+        )
+
     try:
         exp_date = _date.fromisoformat(vencimiento.strip())
         ref_date = (
             _date.fromisoformat(fecha_referencia.strip()) if fecha_referencia is not None else None
         )
+        notice_dt = _date.fromisoformat(fecha_aviso.strip()) if fecha_aviso is not None else None
     except ValueError as exc:
         _fail(
-            "Fecha inválida. Usa formato ISO YYYY-MM-DD en --vencimiento/--fecha-referencia.",
+            "Fecha inválida. Usa formato ISO YYYY-MM-DD en "
+            "--vencimiento/--fecha-referencia/--fecha-aviso.",
             code=2,
             error_code="INVALID_DATE",
             hint="Ejemplo: --vencimiento 2027-06-30",
@@ -2711,6 +2908,7 @@ def seguros_baja_command(
             ramo=ramo,
             expiry_date=exp_date,
             reference_date=ref_date,
+            notice_date=notice_dt,
             reason=motivo,
             delivery_channel=cast("DeliveryChannel", canal),
             save_to=guardar,
@@ -2736,6 +2934,12 @@ def seguros_baja_command(
 
     if json_output:
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    if tui:
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(cancellation_result=res, initial_tab="tab-insurance").run()
         return
 
     for warn in res.warnings:
@@ -3019,6 +3223,13 @@ def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
         src = snapshot.sources.get(field_name, "fabrica")
         src_badge = "[bold green]perfil[/bold green]" if src == "perfil" else "[dim]fabrica[/dim]"
         table.add_row(field_name, formatted, src_badge)
+    policy_labels = {
+        "ask": "ask (preguntar antes)",
+        "always": "always (usar siempre)",
+        "never": "never (ignorar/nuevo)",
+    }
+    policy_val = policy_labels.get(snapshot.mcp_profile_policy, snapshot.mcp_profile_policy)
+    table.add_row("mcp_profile_policy", policy_val, "[cyan]mcp[/cyan]")
     console.print(table)
 
 
@@ -3029,10 +3240,39 @@ def perfil_root_callback(
         bool,
         typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
     ] = False,
+    open_tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la pestaña interactiva Perfil en la TUI."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Muestra o gestiona la configuración local de preferencias de peseta."""
     if ctx.invoked_subcommand is not None:
         return
+    if open_tui:
+        if json_output:
+            _fail(
+                "No puedes combinar --json y --tui.",
+                code=2,
+                error_code="CONFLICTING_OPTIONS",
+                hint="Usa 'peseta perfil --json' o 'peseta perfil --tui' por separado.",
+                json_output=True,
+            )
+        if _is_non_interactive(no_input):
+            _fail(
+                "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+                code=2,
+                error_code="NON_INTERACTIVE_TTY_REQUIRED",
+                hint="Usa 'peseta perfil --json' o retira '--no-input'.",
+                json_output=json_output,
+            )
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(initial_tab="tab-profile").run()
+        raise typer.Exit()
     from peseta_cli.services.profile import show_profile
 
     snap = show_profile()
@@ -3048,8 +3288,37 @@ def mostrar_perfil_command(
         bool,
         typer.Option("--json", help="Devuelve el perfil actual en JSON estricto."),
     ] = False,
+    open_tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre la pestaña interactiva Perfil en la TUI."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Muestra los valores activos del perfil local y si proceden de SQLite o fábrica."""
+    if open_tui:
+        if json_output:
+            _fail(
+                "No puedes combinar --json y --tui.",
+                code=2,
+                error_code="CONFLICTING_OPTIONS",
+                hint="Usa 'peseta perfil mostrar --json' o 'peseta perfil mostrar --tui'.",
+                json_output=True,
+            )
+        if _is_non_interactive(no_input):
+            _fail(
+                "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+                code=2,
+                error_code="NON_INTERACTIVE_TTY_REQUIRED",
+                hint="Usa 'peseta perfil mostrar --json' o retira '--no-input'.",
+                json_output=json_output,
+            )
+        from peseta_cli.tui.app import PesetaApp
+
+        PesetaApp(initial_tab="tab-profile").run()
+        raise typer.Exit()
     from peseta_cli.services.profile import show_profile
 
     snap = show_profile()
@@ -3098,6 +3367,13 @@ def configurar_perfil_command(
         Decimal | None,
         typer.Option("--potencia-p2", help="Potencia contratada P2 (kW, > 0 y <= 15)."),
     ] = None,
+    politica_mcp: Annotated[
+        str | None,
+        typer.Option(
+            "--politica-mcp",
+            help="Política MCP ante perfil guardado: ask (preguntar), always o never.",
+        ),
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Devuelve el perfil actualizado en JSON estricto."),
@@ -3117,6 +3393,7 @@ def configurar_perfil_command(
             litros_repostaje=litros,
             potencia_p1_kw=potencia_p1,
             potencia_p2_kw=potencia_p2,
+            mcp_profile_policy=politica_mcp,
         )
     except ProfileValidationError as exc:
         _fail(

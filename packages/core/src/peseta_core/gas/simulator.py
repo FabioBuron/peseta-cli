@@ -221,7 +221,7 @@ def compare_gas_tariffs(
         baseline_total = round_eur(consumption.current_bill_eur)
         baseline_annualized = round_eur(baseline_total * _DAYS_365 / Decimal(billing_days))
         assumptions.append(
-            f"Importe base actual tomado del usuario (--current-eur): {baseline_total:.2f} EUR."
+            f"Importe base actual tomado del usuario (--importe-actual): {baseline_total:.2f} EUR."
         )
     elif baseline_tariff is not None:
         baseline_sim = simulate_gas_bill(
@@ -252,7 +252,7 @@ def compare_gas_tariffs(
         baseline_total = ref_sim.total_eur
         baseline_annualized = ref_sim.annualized_eur
         assumptions.append(
-            "Sin importe actual (--current-eur); referencia base tomada de tarifa de mercado "
+            "Sin importe actual (--importe-actual); referencia base tomada de tarifa de mercado "
             f"libre '{ref_sim.marketer} - {ref_sim.tariff_name}'."
         )
 

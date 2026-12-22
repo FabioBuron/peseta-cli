@@ -40,6 +40,7 @@ from peseta_core.profile import (
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
     from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.clients.cnmc import CnmcPublicClient
     from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
@@ -258,9 +259,11 @@ def run_electricity_simulation(
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
     ree_client: ReePvpcClient | None = None,
+    cnmc_client: CnmcPublicClient | None = None,
     vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
+    use_profile: bool = True,
 ) -> ElectricitySimulationBundle:
     """Ejecuta simulación 2.0TD desde --demo, QR, PDF sin QR, CSV Datadis o consumo manual."""
     if top_n < 1:
@@ -302,8 +305,8 @@ def run_electricity_simulation(
         and not has_manual_kwh
     ):
         raise ElectricityError(
-            "Debes indicar --demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
-            "(--kwh-p1/--kwh-p2/--kwh-p3)."
+            "Debes indicar demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
+            "(kwh_p1/kwh_p2/kwh_p3 / --kwh-p1/--kwh-p2/--kwh-p3)."
         )
     if billing_days < 1:
         raise ElectricityError("El número de días del periodo (--dias) debe ser >= 1.")
@@ -314,8 +317,12 @@ def run_electricity_simulation(
         raise ElectricityError("El importe actual de factura no puede ser negativo.")
 
     from peseta_cli.services.profile import load_profile_readonly
+    from peseta_core.profile import factory_profile_snapshot
 
-    profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    if use_profile:
+        profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
     cli_bono_override = normalize_bono_social(bono_social) if bono_social is not None else None
     cli_territory_cp = (
         profile_territory_to_postal_code(normalize_profile_territory(territorio))
@@ -389,18 +396,23 @@ def run_electricity_simulation(
 
     if postal_code is not None:
         resolved_cp = postal_code
+        explicit_cp: str | None = postal_code
         territory = territory_from_postal_code(resolved_cp)
     elif cli_territory_cp is not None:
         resolved_cp = cli_territory_cp
+        explicit_cp = None
         territory = territory_from_postal_code(resolved_cp)
     elif qr_invoice is not None:
         resolved_cp = qr_invoice.postal_code
+        explicit_cp = qr_invoice.postal_code
         territory = qr_invoice.territory
     elif pdf_invoice is not None and pdf_invoice.postal_code is not None:
         resolved_cp = pdf_invoice.postal_code.value
+        explicit_cp = pdf_invoice.postal_code.value
         territory = territory_from_postal_code(resolved_cp)
     else:
         resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
+        explicit_cp = None
         territory = territory_from_postal_code(resolved_cp)
         if profile_snap.sources["territorio"] == "perfil":
             assumptions.append(
@@ -697,10 +709,11 @@ def run_electricity_simulation(
     elif offline:
         cached_cat = database.get_stale_catalog_cache("electricity")
         if cached_cat is not None:
-            snap_id, _, cached_at, raw_lkg_json = cached_cat
+            snap_id, cached_src, cached_at, raw_lkg_json = cached_cat
             market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
-            catalog_source = "vps_lkg"
+            norm_cat_src: CatalogSource = "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
+            cnmc_source_label = f"sqlite:{norm_cat_src}:{snap_id}"
+            catalog_source = norm_cat_src
             catalog_updated_at = cached_at
         else:
             cached_lkg = database.get_active_cnmc_lkg()
@@ -710,6 +723,18 @@ def run_electricity_simulation(
                 cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
                 catalog_source = "vps_lkg"
                 catalog_updated_at = cached_at
+    else:
+        from peseta_cli.clients.cnmc import CnmcPublicClient
+
+        local_cnmc = cnmc_client or CnmcPublicClient(db=database)
+        cnmc_res, cnmc_warns, cnmc_degraded = local_cnmc.fetch_electricity_tariffs(offline=False)
+        warnings.extend(cnmc_warns)
+        degraded_mode = degraded_mode or cnmc_degraded
+        if cnmc_res is not None and cnmc_res.tariffs:
+            market_tariffs = cnmc_res.tariffs
+            cnmc_source_label = cnmc_res.source
+            catalog_source = cnmc_res.catalog_source
+            catalog_updated_at = cnmc_res.data_freshness or catalog_updated_at
 
     tariffs_to_compare: list[ElectricityTariff] = []
     hourly_prices: list[HourlyPricePoint] | None = None
@@ -869,13 +894,33 @@ def run_electricity_simulation(
             "únicamente la financiación obligatoria."
         )
 
-    all_warnings = list(dict.fromkeys([*warnings, *report.warnings]))
+    _pvpc_detailed_warning = (
+        "PVPC estimado con promedios horarios oficiales del periodo al no disponer de "
+        "curva horaria Datadis."
+    )
+    _pvpc_generic_warning = (
+        "PVPC simulado con precios medios por periodo al no disponer de curva horaria."
+    )
+    filtered_report_warnings = [
+        w
+        for w in report.warnings
+        if not (_pvpc_detailed_warning in warnings and w == _pvpc_generic_warning)
+    ]
+    all_warnings = list(dict.fromkeys([*warnings, *filtered_report_warnings]))
     data_freshness = pvpc_fetch.data_freshness or datetime(
         curated.updated_at.year,
         curated.updated_at.month,
         curated.updated_at.day,
         tzinfo=UTC,
     )
+
+    territory_labels = {
+        "PENINSULA_BALEARES": "Península/Baleares",
+        "CANARIAS": "Canarias",
+        "CEUTA": "Ceuta",
+        "MELILLA": "Melilla",
+    }
+    label_target = cups_masked or explicit_cp or territory_labels.get(territory, territory)
 
     output = ElectricitySimulationOutput(
         input_mode=input_mode,
@@ -901,5 +946,5 @@ def run_electricity_simulation(
     return ElectricitySimulationBundle(
         output=output,
         simulations_by_offer=simulations_by_offer,
-        profile_label=f"Suministro 2.0TD ({cups_masked or resolved_cp})",
+        profile_label=f"Suministro 2.0TD ({label_target})",
     )

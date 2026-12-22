@@ -65,6 +65,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Estado actual del perfil incluyendo metadatos de origen por campo.",
   "properties": {
+    "mcp_profile_policy": {
+      "default": "ask",
+      "enum": [
+        "ask",
+        "always",
+        "never"
+      ],
+      "title": "Mcp Profile Policy",
+      "type": "string"
+    },
     "persisted": {
       "default": false,
       "title": "Persisted",

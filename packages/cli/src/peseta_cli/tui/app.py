@@ -2,14 +2,26 @@
 
 import importlib.util
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import ClassVar
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Footer, Header, Static, TabbedContent, TabPane
+from textual.widgets import (
+    Button,
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Label,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from peseta_cli.services.electricity import ElectricitySimulationBundle, run_electricity_simulation
 from peseta_cli.services.fuel import (
@@ -19,9 +31,15 @@ from peseta_cli.services.fuel import (
 )
 from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
 from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
+from peseta_cli.services.profile import configure_profile, load_profile_readonly, reset_profile
 from peseta_cli.services.telco import run_telco_optimization
 from peseta_core.fuel import RankedFuelStop, StationCandidate
-from peseta_core.insurance import PolicyComparisonItem
+from peseta_core.insurance import (
+    CancellationLetterResult,
+    InsuranceRenewalComparisonResult,
+    PolicyComparisonItem,
+)
+from peseta_core.profile import ProfileSnapshot, ProfileValidationError
 from peseta_core.telco import TelcoCombination, TelcoOptimizationOutput
 
 _MODE_LABELS = {
@@ -31,17 +49,36 @@ _MODE_LABELS = {
     "pvpc": "Regulada PVPC",
 }
 
+_DEADLINE_STATUS_ES = {
+    "SAFE": "EN PLAZO",
+    "URGENT": "URGENTE",
+    "WINDOW_CLOSED": "FUERA DE PLAZO",
+}
 
-def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str, str]:
-    """Inspecciona el estado operativo (modo, VPS y extra [ai]) sin importar librerías pesadas."""
-    mode_label = "--demo (100% offline)" if demo else "Live (datos locales/públicos)"
+_SEVERITY_ES = {
+    "high": "ALTA",
+    "medium": "MEDIA",
+    "low": "BAJA",
+}
+
+
+def _truncate(text: str, max_len: int) -> str:
+    return text if len(text) <= max_len else f"{text[: max_len - 1]}…"
+
+
+def _escape_markup(text: str) -> str:
+    """Escapa corchetes (incluidos marcadores en MAYÚSCULAS como [DNI/NIE]) en Textual."""
+    return text.replace("[", r"\[")
+
+
+def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str | None, str]:
+    """Inspecciona el estado operativo (modo, servidor opcional y [ai]) sin imports pesados."""
+    mode_label = "--demo (100% offline)" if demo else "Local-First (CNMC · REE · MITECO · Valhalla)"
     api_url = os.environ.get("PESETA_API_URL", "").strip()
-    if demo:
-        vps_status = "Inactivo en --demo (offline)"
-    elif not api_url:
-        vps_status = "Sin PESETA_API_URL (fallback directo REE/MITECO)"
+    if demo or not api_url:
+        vps_status: str | None = None
     elif degraded:
-        vps_status = f"Degradado (fallback activo sobre {api_url})"
+        vps_status = f"Degradado (modo local activo sobre {api_url})"
     else:
         vps_status = f"Configurado ({api_url})"
 
@@ -83,7 +120,7 @@ class HelpModalScreen(ModalScreen[None]):
     }
     """
 
-    def __init__(self, *, mode_label: str, vps_status: str, ai_status: str) -> None:
+    def __init__(self, *, mode_label: str, vps_status: str | None = None, ai_status: str) -> None:
         super().__init__()
         self._mode_label = mode_label
         self._vps_status = vps_status
@@ -94,9 +131,11 @@ class HelpModalScreen(ModalScreen[None]):
         content = (
             "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
-            "  • [bold]1 / 2 / 3 / 4 / 5[/bold]  Cambiar entre Luz, Ruta, Seguros, Gas y Telco\n"
+            "  • [bold]1 / 2 / 3 / 4 / 5 / 6[/bold]  "
+            "Cambiar entre Luz, Ruta, Seguros, Gas, Telco y Perfil\n"
             "  • [bold]↑ / ↓[/bold]              Navegar por filas de tarifas, paradas o pólizas\n"
             "  • [bold]r[/bold]                  Alternar detalle de subperiodos fiscales\n"
+            "  • [bold]m[/bold]                  Ver QR de Google Maps completo (pestaña Ruta)\n"
             "  • [bold]?[/bold]                  Abrir o cerrar esta pantalla de ayuda\n"
             "  • [bold]q[/bold]                  Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
@@ -104,11 +143,12 @@ class HelpModalScreen(ModalScreen[None]):
             "  2. [cyan]Ruta (Carburantes)[/cyan]: paradas en ruta con desvío real y QR Maps\n"
             "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
             "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
-            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n\n"
+            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n"
+            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche y MCP)\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
-            f"  • VPS:         {self._vps_status}\n"
-            f"  • peseta\\[ai]:  {self._ai_status}\n\n"
+            + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
+            + f"  • peseta\\[ai]:  {self._ai_status}\n\n"
             "[dim]Pulsa Esc, ? o Enter para cerrar esta ventana.[/dim]"
         )
         with Vertical(id="help-dialog"):
@@ -119,6 +159,64 @@ class HelpModalScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
+class QrModalScreen(ModalScreen[None]):
+    """Pantalla modal que muestra el QR de Google Maps completo sin recorte."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "dismiss_modal", "Cerrar"),
+        Binding("m", "dismiss_modal", "Cerrar"),
+        Binding("enter", "dismiss_modal", "Cerrar"),
+    ]
+
+    DEFAULT_CSS: ClassVar[str] = """
+    QrModalScreen {
+        align: center middle;
+        background: rgba(15, 23, 42, 0.85);
+    }
+
+    #qr-dialog {
+        width: auto;
+        max-width: 96%;
+        height: auto;
+        max-height: 94%;
+        border: round #38bdf8;
+        background: #1e293b;
+        color: #e2e8f0;
+        padding: 0 2;
+        overflow-y: auto;
+    }
+
+    #qr-modal-body {
+        width: auto;
+        height: auto;
+    }
+    """
+
+    def __init__(self, *, title: str, qr_text: str) -> None:
+        super().__init__()
+        self._title = title
+        self._qr_text = qr_text
+
+    def compose(self) -> ComposeResult:
+        """Compone el cuadro modal con el código QR completo."""
+        qr_lines = self._qr_text.splitlines()
+        max_qr_cols = max((len(line) for line in qr_lines), default=40)
+        target_w = min(114, max(len(self._title), max_qr_cols, 34) + 6)
+        content = (
+            f"[bold #38bdf8]{_escape_markup(self._title)}[/bold #38bdf8]\n"
+            f"{self._qr_text}\n"
+            "[dim]Pulsa Esc, m o Enter para cerrar.[/dim]"
+        )
+        dialog = Vertical(id="qr-dialog")
+        dialog.styles.width = target_w
+        with dialog:
+            yield Static(content, id="qr-modal-body")
+
+    def action_dismiss_modal(self) -> None:
+        """Cierra la modal del QR sin salir de la aplicación."""
+        self.dismiss(None)
+
+
 class PesetaApp(App[None]):
     """Aplicación TUI principal de peseta (Electricidad 2.0TD, Carburantes, Seguros y Gas)."""
 
@@ -126,12 +224,14 @@ class PesetaApp(App[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Salir"),
         Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
+        Binding("m", "show_qr_modal", "QR Ruta"),
         Binding("question_mark", "show_help", "Ayuda", key_display="?"),
         Binding("1", "show_tab('tab-electricity')", "Luz"),
         Binding("2", "show_tab('tab-fuel')", "Ruta"),
         Binding("3", "show_tab('tab-insurance')", "Seguros"),
         Binding("4", "show_tab('tab-gas')", "Gas"),
         Binding("5", "show_tab('tab-telco')", "Telco"),
+        Binding("6", "show_tab('tab-profile')", "Perfil"),
     ]
 
     DEFAULT_CSS: ClassVar[str] = """
@@ -148,7 +248,7 @@ class PesetaApp(App[None]):
         margin: 0 1;
     }
 
-    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row {
+    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row, #telco-kpi-row {
         height: 5;
         margin: 0 1;
     }
@@ -171,17 +271,26 @@ class PesetaApp(App[None]):
         margin: 0 1;
     }
 
-    #tariffs-table, #fuel-table, #insurance-table, #gas-table {
+    #tariffs-table, #fuel-table, #insurance-table, #gas-table, #telco-table {
         height: 9;
         min-height: 6;
         border: round #475569;
         background: #0f172a;
     }
 
-    #details-row, #fuel-details-row, #insurance-details-row, #gas-details-row {
+    #fuel-table {
+        height: 7;
+        min-height: 5;
+    }
+
+    #details-row, #fuel-details-row, #insurance-details-row, #gas-details-row, #telco-details-row {
         height: 1fr;
         min-height: 6;
         margin-top: 1;
+    }
+
+    #fuel-details-row {
+        margin-top: 0;
     }
 
     .detail-box {
@@ -197,6 +306,71 @@ class PesetaApp(App[None]):
     .detail-box:last-child {
         margin-right: 0;
     }
+
+    #profile-status-banner {
+        height: 1;
+        background: #1e293b;
+        color: #e2e8f0;
+        padding: 0 1;
+        margin: 0 1;
+    }
+
+    #profile-form-row {
+        height: 1fr;
+        min-height: 12;
+        margin: 1 1 0 1;
+        overflow-y: auto;
+    }
+
+    .profile-col {
+        width: 1fr;
+        height: auto;
+        border: round #38bdf8;
+        background: #1e293b;
+        padding: 0 1;
+        margin-right: 1;
+    }
+
+    .profile-col:last-child {
+        margin-right: 0;
+    }
+
+    .profile-col-title {
+        height: 1;
+        text-style: bold;
+        color: #38bdf8;
+    }
+
+    .profile-field-row {
+        height: 3;
+        align: left middle;
+    }
+
+    .profile-label {
+        width: 15;
+        height: 3;
+        content-align: left middle;
+        color: #cbd5e1;
+    }
+
+    .profile-control {
+        width: 1fr;
+    }
+
+    #profile-actions {
+        height: 3;
+        margin: 1 1 0 1;
+    }
+
+    #profile-actions Button {
+        margin-right: 2;
+    }
+
+    #profile-feedback {
+        height: 1;
+        padding: 0 1;
+        margin: 0 1;
+    }
     """
 
     def __init__(
@@ -206,6 +380,8 @@ class PesetaApp(App[None]):
         bundle: ElectricitySimulationBundle | None = None,
         fuel_bundle: FuelOptimizationBundle | None = None,
         insurance_bundle: InsuranceAuditBundle | None = None,
+        renewal_result: InsuranceRenewalComparisonResult | None = None,
+        cancellation_result: CancellationLetterResult | None = None,
         gas_bundle: GasSimulationBundle | None = None,
         telco_output: TelcoOptimizationOutput | None = None,
         initial_tab: str = "tab-electricity",
@@ -215,6 +391,8 @@ class PesetaApp(App[None]):
         self._bundle = bundle
         self._fuel_bundle = fuel_bundle
         self._insurance_bundle = insurance_bundle
+        self._renewal_result = renewal_result
+        self._cancellation_result = cancellation_result
         self._gas_bundle = gas_bundle
         self._telco_output = telco_output
         self._initial_tab = initial_tab
@@ -228,6 +406,8 @@ class PesetaApp(App[None]):
             str, tuple[str, RankedFuelStop | None, StationCandidate | None]
         ] = {}
         self._insurance_rows_by_id: dict[str, PolicyComparisonItem | None] = {}
+        self._active_qr_title: str | None = None
+        self._active_qr_text: str | None = None
 
     def compose(self) -> ComposeResult:
         """Compone la barra de resumen global y las 4 pestañas verticales."""
@@ -290,6 +470,110 @@ class PesetaApp(App[None]):
                     yield Static("", id="telco-detail-panel", classes="detail-box")
                     yield Static("", id="telco-warnings-panel", classes="detail-box")
 
+            with TabPane("Perfil", id="tab-profile"):
+                yield Static("", id="profile-status-banner")
+                with Horizontal(id="profile-form-row"):
+                    with Vertical(classes="profile-col"):
+                        yield Static("Hogar y Fiscalidad", classes="profile-col-title")
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Territorio", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Península", "peninsula"),
+                                    ("Baleares", "baleares"),
+                                    ("Canarias", "canarias"),
+                                    ("Ceuta", "ceuta"),
+                                    ("Melilla", "melilla"),
+                                ],
+                                value="peninsula",
+                                allow_blank=False,
+                                id="profile-territorio",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Bono social", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Ninguno", "ninguno"),
+                                    ("Vulnerable", "vulnerable"),
+                                    ("Vulnerable severo", "vulnerable_severo"),
+                                ],
+                                value="ninguno",
+                                allow_blank=False,
+                                id="profile-bono-social",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Pot. P1 (kW)", classes="profile-label")
+                            yield Input(
+                                value="4.6",
+                                placeholder="ej. 3.45",
+                                id="profile-p1",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Pot. P2 (kW)", classes="profile-label")
+                            yield Input(
+                                value="4.6",
+                                placeholder="ej. 3.45",
+                                id="profile-p2",
+                                classes="profile-control",
+                            )
+                    with Vertical(classes="profile-col"):
+                        yield Static("Vehículo y Política MCP", classes="profile-col-title")
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Carburante", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Gasolina 95 (G95E5)", "G95E5"),
+                                    ("Gasolina 98 (G98E5)", "G98E5"),
+                                    ("Gasóleo A (GOA)", "GOA"),
+                                    ("Gasóleo+ (GOA+)", "GOA+"),
+                                    ("GLP", "GLP"),
+                                ],
+                                value="G95E5",
+                                allow_blank=False,
+                                id="profile-carburante",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Consumo L/100", classes="profile-label")
+                            yield Input(
+                                value="6.5",
+                                placeholder="ej. 5.8",
+                                id="profile-consumo",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Litros/repost.", classes="profile-label")
+                            yield Input(
+                                value="40",
+                                placeholder="ej. 45",
+                                id="profile-litros",
+                                classes="profile-control",
+                            )
+                        with Horizontal(classes="profile-field-row"):
+                            yield Label("Política MCP", classes="profile-label")
+                            yield Select(
+                                [
+                                    ("Preguntar (ask)", "ask"),
+                                    ("Usar siempre (always)", "always"),
+                                    ("Ignorar/nuevo (never)", "never"),
+                                ],
+                                value="ask",
+                                allow_blank=False,
+                                id="profile-mcp-policy",
+                                classes="profile-control",
+                            )
+                with Horizontal(id="profile-actions"):
+                    yield Button("Guardar perfil", id="btn-profile-save", variant="success")
+                    yield Button("Recargar", id="btn-profile-reload")
+                    yield Button("Restablecer fábrica", id="btn-profile-reset", variant="error")
+                yield Static(
+                    "[dim]Los cambios se guardan localmente en SQLite sin PII.[/dim]",
+                    id="profile-feedback",
+                )
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -305,7 +589,25 @@ class PesetaApp(App[None]):
         if self._telco_output is None and self._demo:
             self._telco_output = run_telco_optimization(demo=True)
 
-        profile = self._bundle.profile_label if self._bundle is not None else "Sesión vacía"
+        if self._bundle is not None:
+            profile = self._bundle.profile_label
+        elif self._gas_bundle is not None:
+            profile = self._gas_bundle.scenario_label
+        elif self._fuel_bundle is not None:
+            profile = f"Ruta: {self._fuel_bundle.scenario_label}"
+        elif self._telco_output is not None:
+            profile = f"Telco: {', '.join(self._telco_output.best_overall.operators)}"
+        elif self._insurance_bundle is not None:
+            ins_name = self._insurance_bundle.result.current_policy.particular_conditions.insurer
+            profile = f"Seguros: {ins_name}"
+        elif self._renewal_result is not None:
+            profile = f"Renovación: {self._renewal_result.insurer}"
+        elif self._cancellation_result is not None:
+            profile = f"Baja art. 22 LCS: {self._cancellation_result.insurer}"
+        elif self._initial_tab == "tab-profile":
+            profile = "Perfil de preferencias local"
+        else:
+            profile = "Sesión vacía"
         if self._demo:
             self.sub_title = f"MODO DEMO OFFLINE · {profile}"
         else:
@@ -324,6 +626,7 @@ class PesetaApp(App[None]):
         self._render_insurance_view()
         self._render_gas_view()
         self._render_telco_view()
+        self._load_profile_into_form()
 
         focus_map = {
             "tab-electricity": "#tariffs-table",
@@ -331,8 +634,13 @@ class PesetaApp(App[None]):
             "tab-insurance": "#insurance-table",
             "tab-gas": "#gas-table",
             "tab-telco": "#telco-table",
+            "tab-profile": "#profile-territorio",
         }
-        self.query_one(focus_map.get(self._initial_tab, "#tariffs-table"), DataTable).focus()
+        target_selector = focus_map.get(self._initial_tab, "#tariffs-table")
+        if target_selector == "#profile-territorio":
+            self.query_one(target_selector, Select).focus()
+        else:
+            self.query_one(target_selector, DataTable).focus()
 
     def _render_global_summary(self) -> None:
         elec_sav = Decimal("0.00")
@@ -364,9 +672,9 @@ class PesetaApp(App[None]):
         combined = elec_sav + gas_sav + ins_sav + telco_sav
         badge = "DEMO OFFLINE" if self._demo else "LIVE"
         self.query_one("#global-summary-bar", Static).update(
-            f"[bold #4ade80]Ahorro anual combinado: {combined:.2f} EUR/año[/bold #4ade80] "
-            f"[dim](Luz {elec_sav:.2f} + Gas {gas_sav:.2f} + Seguros {ins_sav:.2f} + "
-            f"Telco {telco_sav:.2f} | Ruta +{fuel_sav:.2f} EUR)[/dim] · "
+            f"[bold #4ade80]Ahorro anual: {combined:.2f}€[/bold #4ade80] "
+            f"[dim](Luz {elec_sav:.2f}·Gas {gas_sav:.2f}·Seg {ins_sav:.2f}·"
+            f"Telco {telco_sav:.2f}|Ruta +{fuel_sav:.2f}€)[/dim] · "
             f"[bold #38bdf8]\\[{badge}][/bold #38bdf8] · [dim]? Ayuda[/dim]"
         )
 
@@ -422,7 +730,7 @@ class PesetaApp(App[None]):
         conf_label = (
             "[green]EXACTA (Maxímetro)[/green]"
             if power.confidence == "exact"
-            else "[yellow]ORIENTATIVA (Sin maxímetro)[/yellow]"
+            else "[yellow]ORIENTATIVA (sin max.)[/yellow]"
         )
         self.query_one("#kpi-power", Static).update(
             f"[bold #38bdf8]Potencia contratada[/bold #38bdf8]\n"
@@ -519,13 +827,13 @@ class PesetaApp(App[None]):
         table: DataTable[str] = self.query_one("#fuel-table", DataTable)
         table.clear(columns=True)
         table.add_columns(
-            "Estado",
+            "Est.",
             "Estación",
             "Municipio",
-            "Precio €/L",
-            "Dist. origen",
+            "€/L",
+            "Km",
             "Desvío",
-            "Coste neto",
+            "Neto",
         )
         self._fuel_rows_by_id = {}
 
@@ -588,36 +896,36 @@ class PesetaApp(App[None]):
         ranked_ids = {stop.station_id for stop in res.stops}
         for stop in res.stops:
             if stop.rank == 1:
-                status = "#1 ÓPTIMA"
+                status = "#1 ÓPT."
             elif stop.extra_km >= Decimal("5.0"):
-                status = f"#{stop.rank} PENALIZADA"
+                status = f"#{stop.rank} PENAL."
             else:
-                status = f"#{stop.rank} VÁLIDA"
+                status = f"#{stop.rank} OK"
             self._fuel_rows_by_id[stop.station_id] = (status, stop, None)
             table.add_row(
                 status,
-                stop.rotulo,
-                stop.municipality,
+                _truncate(stop.rotulo, 18),
+                _truncate(stop.municipality, 14),
                 f"{stop.price_eur_l:.3f}",
-                f"{stop.distance_from_origin_km:.1f} km",
-                f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} m",
-                f"{stop.net_cost_eur:.2f} EUR",
+                f"{stop.distance_from_origin_km:.1f}",
+                f"+{stop.extra_km:.1f}/{stop.extra_min:.1f}m",
+                f"{stop.net_cost_eur:.2f}€",
                 key=stop.station_id,
             )
 
         for cand in self._fuel_bundle.all_candidates:
             if cand.station_id in ranked_ids:
                 continue
-            status = "DESCARTADA (Autonomía)"
+            status = "FUERA"
             self._fuel_rows_by_id[cand.station_id] = (status, None, cand)
             table.add_row(
                 status,
-                cand.rotulo,
-                cand.municipality,
+                _truncate(cand.rotulo, 18),
+                _truncate(cand.municipality, 14),
                 f"{cand.price_eur_l:.3f}",
-                f"{cand.distance_from_origin_km:.1f} km",
-                f"+{cand.extra_km:.1f} km",
-                "Fuera rango",
+                f"{cand.distance_from_origin_km:.1f}",
+                f"+{cand.extra_km:.1f}km",
+                "Rango",
                 key=cand.station_id,
             )
 
@@ -650,8 +958,11 @@ class PesetaApp(App[None]):
             detail_widget.update("\n".join(detail_lines))
 
             qr_text = render_qr_unicode(stop.google_maps_url)
+            self._active_qr_title = f"QR Maps — {stop.rotulo}"
+            self._active_qr_text = qr_text
             qr_widget.update(
-                f"[bold #38bdf8]QR Google Maps ({stop.rotulo})[/bold #38bdf8]\n{qr_text}"
+                f"[bold #38bdf8]QR Maps[/bold #38bdf8] [dim](tecla 'm' = QR completo)[/dim]\n"
+                f"{qr_text}"
             )
             return
 
@@ -662,7 +973,7 @@ class PesetaApp(App[None]):
                 else None
             )
             detail_widget.update(
-                f"[bold #f87171]{cand.rotulo}[/bold #f87171] ({status})\n"
+                f"[bold #f87171]{cand.rotulo}[/bold #f87171] ({status} — DESCARTADA)\n"
                 f"{cand.address} · {cand.municipality} ({cand.province})\n"
                 f"Distancia desde origen: {cand.distance_from_origin_km:.1f} km "
                 f"(límite seguro 90% autonomía: {safe_km} km).\n"
@@ -671,11 +982,16 @@ class PesetaApp(App[None]):
             best_url = res.best_stop.google_maps_url if res.best_stop else ""
             if best_url and res.best_stop is not None:
                 qr_text = render_qr_unicode(best_url)
+                self._active_qr_title = f"QR Parada óptima ({res.best_stop.rotulo})"
+                self._active_qr_text = qr_text
                 qr_widget.update(
-                    f"[bold #38bdf8]QR Parada óptima ({res.best_stop.rotulo})[/bold #38bdf8]\n"
+                    f"[bold #38bdf8]QR Parada óptima ({res.best_stop.rotulo})[/bold #38bdf8] "
+                    f"[dim](tecla 'm' = QR completo)[/dim]\n"
                     f"{qr_text}"
                 )
             else:
+                self._active_qr_title = None
+                self._active_qr_text = None
                 qr_widget.update("Sin parada válida para generar QR.")
 
     def _render_insurance_view(self) -> None:
@@ -693,6 +1009,12 @@ class PesetaApp(App[None]):
         self._insurance_rows_by_id = {}
 
         if self._insurance_bundle is None:
+            if self._renewal_result is not None:
+                self._render_renewal_view()
+                return
+            if self._cancellation_result is not None:
+                self._render_cancellation_view()
+                return
             self.query_one("#ins-kpi-current", Static).update(
                 "[bold #38bdf8]Póliza actual[/bold #38bdf8]\nEjecuta 'peseta seguros' o '--demo'"
             )
@@ -734,7 +1056,7 @@ class PesetaApp(App[None]):
             self.query_one("#ins-kpi-savings", Static).update(
                 f"[bold #4ade80]Ahorro bruto máx.[/bold #4ade80]\n"
                 f"[bold #4ade80]{res.best_annual_savings_eur:+.2f} EUR/año[/bold #4ade80]\n"
-                f"[dim]Presupuesto #{best.rank} frente a actual[/dim]"
+                f"[dim]Oferta #{best.rank} vs actual[/dim]"
             )
         else:
             self.query_one("#ins-kpi-best", Static).update(
@@ -745,11 +1067,12 @@ class PesetaApp(App[None]):
             )
 
         status_color = "#f87171" if deadlines.status != "SAFE" else "#4ade80"
+        status_es = _DEADLINE_STATUS_ES.get(deadlines.status, deadlines.status)
         self.query_one("#ins-kpi-deadline", Static).update(
-            f"[bold {status_color}]Preaviso legal ({deadlines.status})[/bold {status_color}]\n"
+            f"[bold {status_color}]Preaviso ({status_es})[/bold {status_color}]\n"
             f"[bold]{deadlines.policyholder_cancel_deadline.isoformat()}[/bold] "
             f"({deadlines.days_until_cancel_deadline} d)\n"
-            f"[dim]Vence: {deadlines.expiry_date.isoformat()} · Art. 22 LCS[/dim]"
+            f"[dim]Vence {deadlines.expiry_date.isoformat()} · Art.22[/dim]"
         )
 
         curr_ded = (
@@ -791,6 +1114,125 @@ class PesetaApp(App[None]):
         initial_key = res.comparisons[0].quote_id if res.comparisons else "current"
         self._render_insurance_row_detail(initial_key)
 
+    def _render_renewal_view(self) -> None:
+        assert self._renewal_result is not None
+        res = self._renewal_result
+        pd = res.premium_delta
+        dl = res.legal_deadlines
+        table: DataTable[str] = self.query_one("#insurance-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns("Tipo", "Elemento", "Detalle")
+        pct_txt = f"{pd.delta_pct:+.2f}%" if pd.delta_pct is not None else "—"
+        status_color = "#f87171" if dl.status != "SAFE" else "#4ade80"
+        status_es = _DEADLINE_STATUS_ES.get(dl.status, dl.status)
+        self.query_one("#ins-kpi-current", Static).update(
+            f"[bold #38bdf8]Prima anterior ({res.line_of_business})[/bold #38bdf8]\n"
+            f"[bold]{pd.previous_eur:.2f} EUR/año[/bold]\n"
+            f"[dim]{_truncate(res.insurer, 22)}[/dim]"
+        )
+        self.query_one("#ins-kpi-best", Static).update(
+            f"[bold #38bdf8]Prima renovación[/bold #38bdf8]\n"
+            f"[bold]{pd.current_eur:.2f} EUR/año[/bold]\n"
+            f"[dim]Rec.: {res.action_recommendation}[/dim]"
+        )
+        self.query_one("#ins-kpi-savings", Static).update(
+            f"[bold #fbbf24]Variación prima[/bold #fbbf24]\n"
+            f"[bold]{pd.delta_eur:+.2f} EUR[/bold]\n"
+            f"[dim]{pct_txt}[/dim]"
+        )
+        self.query_one("#ins-kpi-deadline", Static).update(
+            f"[bold {status_color}]Preaviso ({status_es})[/bold {status_color}]\n"
+            f"[bold]{dl.policyholder_cancel_deadline.isoformat()}[/bold]\n"
+            f"[dim]Vence {dl.expiry_date.isoformat()} · Art.22[/dim]"
+        )
+        for idx, ch in enumerate(res.coverage_changes):
+            table.add_row(ch.change_kind, ch.name, ch.details, key=f"cov-{idx}")
+        for idx, ex in enumerate(res.exclusion_changes):
+            table.add_row(f"exclusion_{ex.change_kind}", ex.category, ex.summary, key=f"exc-{idx}")
+        if not res.coverage_changes and not res.exclusion_changes:
+            table.add_row("sin_cambios", "Coberturas", "Sin cambios detectados", key="none")
+
+        detail_lines = [
+            f"[bold #38bdf8]Renovación — {res.insurer} ({res.line_of_business})[/bold #38bdf8]",
+            f"Prima: {pd.previous_eur:.2f} → {pd.current_eur:.2f} EUR ({pd.delta_eur:+.2f} EUR)",
+            f"Límite baja tomador (1m): {dl.policyholder_cancel_deadline.isoformat()}",
+            f"Límite preaviso aseguradora (2m): {dl.insurer_notice_deadline.isoformat()}",
+            f"Recomendación: [bold]{res.action_recommendation}[/bold] "
+            f"— {_escape_markup(res.recommendation_reason)}",
+        ]
+        self.query_one("#ins-detail-panel", Static).update("\n".join(detail_lines))
+
+        warn_lines = ["[bold #fbbf24]Alertas legales y avisos[/bold #fbbf24]"]
+        if res.insurer_notice_alert:
+            warn_lines.append(
+                f"• [bold #f87171]{_escape_markup(res.insurer_notice_alert)}[/bold #f87171]"
+            )
+        for w in res.warnings:
+            if res.insurer_notice_alert and w == res.insurer_notice_alert:
+                continue
+            warn_lines.append(f"• [yellow]{_escape_markup(w)}[/yellow]")
+        for a in res.assumptions:
+            warn_lines.append(f"• [dim]{_escape_markup(a)}[/dim]")
+        self.query_one("#ins-exclusions-panel", Static).update("\n".join(warn_lines))
+
+    def _render_cancellation_view(self) -> None:
+        assert self._cancellation_result is not None
+        res = self._cancellation_result
+        dl = res.legal_deadlines
+        table: DataTable[str] = self.query_one("#insurance-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns("Hito legal", "Fecha", "Detalle")
+        status_color = "#f87171" if res.window_status != "en_plazo" else "#4ade80"
+        status_es = _DEADLINE_STATUS_ES.get(dl.status, res.window_status.upper())
+        self.query_one("#ins-kpi-current", Static).update(
+            f"[bold #38bdf8]Aseguradora ({res.ramo})[/bold #38bdf8]\n"
+            f"[bold]{_truncate(res.insurer, 22)}[/bold]\n"
+            "[dim]Art. 22 LCS[/dim]"
+        )
+        self.query_one("#ins-kpi-best", Static).update(
+            f"[bold #38bdf8]Vencimiento[/bold #38bdf8]\n"
+            f"[bold]{dl.expiry_date.isoformat()}[/bold]\n"
+            f"[dim]Ref.: {dl.reference_date.isoformat()}[/dim]"
+        )
+        self.query_one("#ins-kpi-savings", Static).update(
+            f"[bold {status_color}]Estado plazo[/bold {status_color}]\n"
+            f"[bold]{status_es}[/bold]\n"
+            f"[dim]Incumpl. 22.3: {'sí' if res.insurer_notice_breach else 'no'}[/dim]"
+        )
+        self.query_one("#ins-kpi-deadline", Static).update(
+            f"[bold #38bdf8]Canal envío[/bold #38bdf8]\n"
+            f"[bold]{_truncate(res.delivery_channel, 20)}[/bold]\n"
+            f"[dim]Baja 1m: {dl.policyholder_cancel_deadline.isoformat()}[/dim]"
+        )
+        table.add_row(
+            "Preaviso tomador (1m)",
+            dl.policyholder_cancel_deadline.isoformat(),
+            "Límite ordinario art. 22.2 LCS",
+            key="dl-1m",
+        )
+        table.add_row(
+            "Preaviso aseguradora (2m)",
+            dl.insurer_notice_deadline.isoformat(),
+            "Límite notificación cambios art. 22.3 LCS",
+            key="dl-2m",
+        )
+        if res.notice_date is not None:
+            table.add_row(
+                "Aviso recibido",
+                res.notice_date.isoformat(),
+                "Incumple art. 22.3 LCS" if res.insurer_notice_breach else "En plazo",
+                key="dl-notice",
+            )
+
+        self.query_one("#ins-detail-panel", Static).update(Text(res.letter_markdown))
+        side_lines = ["[bold #fbbf24]Checklist y avisos art. 22 LCS[/bold #fbbf24]"]
+        for w in res.warnings:
+            side_lines.append(f"• [bold #f87171]{_escape_markup(w)}[/bold #f87171]")
+        side_lines.append("\n[bold]Pasos recomendados:[/bold]")
+        for step in res.checklist:
+            side_lines.append(f"• {_escape_markup(step)}")
+        self.query_one("#ins-exclusions-panel", Static).update("\n".join(side_lines))
+
     def _render_insurance_row_detail(self, row_key: str) -> None:
         if self._insurance_bundle is None or row_key not in self._insurance_rows_by_id:
             return
@@ -826,7 +1268,7 @@ class PesetaApp(App[None]):
                 f"Prima anual: {item.annual_premium_eur:.2f} EUR "
                 f"(Ahorro: [bold]{item.annual_savings_eur:+.2f} EUR/año[/bold])",
                 f"Preaviso legal tomador: {deadlines.policyholder_cancel_deadline.isoformat()} "
-                f"[{deadlines.status}]",
+                f"[{_DEADLINE_STATUS_ES.get(deadlines.status, deadlines.status)}]",
             ]
             if item.coverage_alerts:
                 detail_lines.append(
@@ -859,8 +1301,9 @@ class PesetaApp(App[None]):
         if policy.general_conditions.exclusions:
             for exc in policy.general_conditions.exclusions:
                 sev_color = "#f87171" if exc.severity == "high" else "#fbbf24"
+                sev_label = _SEVERITY_ES.get(exc.severity, exc.severity.upper())
                 excl_lines.append(
-                    f"• [{sev_color}]{exc.severity.upper()}[/{sev_color}] "
+                    f"• [{sev_color}]{sev_label}[/{sev_color}] "
                     f"{exc.category} (pág. {exc.page_number}): {exc.summary}"
                 )
                 excl_lines.append(f'  [dim]Cita literal: "{exc.source_quote}"[/dim]')
@@ -1059,7 +1502,7 @@ class PesetaApp(App[None]):
                 "[bold #4ade80]Ahorro anual telco[/bold #4ade80]\n—"
             )
             self.query_one("#telco-kpi-split", Static).update(
-                "[bold #38bdf8]Split vs único op.[/bold #38bdf8]\n—"
+                "[bold #38bdf8]Multiop. vs 1 op.[/bold #38bdf8]\n—"
             )
             self.query_one("#telco-detail-panel", Static).update(
                 "Sin optimización telco cargada en esta sesión."
@@ -1092,7 +1535,7 @@ class PesetaApp(App[None]):
             else "—"
         )
         self.query_one("#telco-kpi-split", Static).update(
-            f"[bold #38bdf8]Split vs único op.[/bold #38bdf8]\n"
+            f"[bold #38bdf8]Multiop. vs 1 op.[/bold #38bdf8]\n"
             f"[bold]{delta_txt}[/bold]\n"
             f"[dim]Fuente: {out.catalog_source}[/dim]"
         )
@@ -1148,6 +1591,80 @@ class PesetaApp(App[None]):
         )
         widget.update("\n".join(lines))
 
+    def _update_profile_banner(self, snap: ProfileSnapshot) -> None:
+        state_lbl = (
+            "[bold #4ade80]Guardado en SQLite local[/bold #4ade80]"
+            if snap.persisted
+            else "[dim]Valores de fábrica (sin guardar)[/dim]"
+        )
+        updated_txt = (
+            snap.updated_at.strftime("%Y-%m-%d %H:%M UTC") if snap.updated_at is not None else "—"
+        )
+        self.query_one("#profile-status-banner", Static).update(
+            f"Estado: {state_lbl} · Actualizado: {updated_txt} · "
+            f"Política MCP: [bold #38bdf8]{snap.mcp_profile_policy}[/bold #38bdf8]"
+        )
+
+    def _load_profile_into_form(self, snap: ProfileSnapshot | None = None) -> None:
+        active = snap if snap is not None else load_profile_readonly()
+        prof = active.profile
+        self.query_one("#profile-territorio", Select).value = prof.territorio
+        self.query_one("#profile-bono-social", Select).value = prof.bono_social
+        self.query_one("#profile-carburante", Select).value = prof.carburante
+        self.query_one("#profile-mcp-policy", Select).value = active.mcp_profile_policy
+        self.query_one("#profile-p1", Input).value = str(prof.potencia_p1_kw)
+        self.query_one("#profile-p2", Input).value = str(prof.potencia_p2_kw)
+        self.query_one("#profile-consumo", Input).value = str(prof.consumo_l_100km)
+        self.query_one("#profile-litros", Input).value = str(prof.litros_repostaje)
+        self._update_profile_banner(active)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Gestiona acciones de guardar, recargar y restablecer en la pestaña Perfil."""
+        feedback = self.query_one("#profile-feedback", Static)
+        btn_id = event.button.id
+        if btn_id == "btn-profile-reload":
+            snap = load_profile_readonly()
+            self._load_profile_into_form(snap)
+            feedback.update("[#38bdf8]Perfil recargado desde disco.[/]")
+            return
+        if btn_id == "btn-profile-reset":
+            try:
+                snap = reset_profile()
+                self._load_profile_into_form(snap)
+                feedback.update("[#4ade80]Perfil restablecido a valores de fábrica.[/]")
+            except OSError as exc:
+                feedback.update(
+                    f"[#f87171]Error restableciendo perfil: {_escape_markup(str(exc))}[/]"
+                )
+            return
+        if btn_id == "btn-profile-save":
+            try:
+                p1 = Decimal(self.query_one("#profile-p1", Input).value.strip().replace(",", "."))
+                p2 = Decimal(self.query_one("#profile-p2", Input).value.strip().replace(",", "."))
+                cons = Decimal(
+                    self.query_one("#profile-consumo", Input).value.strip().replace(",", ".")
+                )
+                lit = Decimal(
+                    self.query_one("#profile-litros", Input).value.strip().replace(",", ".")
+                )
+                snap = configure_profile(
+                    territorio=str(self.query_one("#profile-territorio", Select).value),
+                    bono_social=str(self.query_one("#profile-bono-social", Select).value),
+                    carburante=str(self.query_one("#profile-carburante", Select).value),
+                    consumo_l_100km=cons,
+                    litros_repostaje=lit,
+                    potencia_p1_kw=p1,
+                    potencia_p2_kw=p2,
+                    mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
+                )
+            except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:
+                feedback.update(
+                    f"[#f87171]Error validando/guardando perfil: {_escape_markup(str(exc))}[/]"
+                )
+                return
+            self._load_profile_into_form(snap)
+            feedback.update("[#4ade80]Perfil guardado localmente en SQLite (sin PII).[/]")
+
     def action_toggle_breakdown_mode(self) -> None:
         """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
         self._detailed_breakdown = not self._detailed_breakdown
@@ -1170,6 +1687,19 @@ class PesetaApp(App[None]):
             self.query_one("#gas-table", DataTable).focus()
         elif tab_id == "tab-telco":
             self.query_one("#telco-table", DataTable).focus()
+        elif tab_id == "tab-profile":
+            self.query_one("#profile-territorio", Select).focus()
+
+    def action_show_qr_modal(self) -> None:
+        """Abre la pantalla modal con el QR de Google Maps completo (tecla m)."""
+        if self._active_qr_text is None:
+            return
+        self.push_screen(
+            QrModalScreen(
+                title=self._active_qr_title or "QR Google Maps",
+                qr_text=self._active_qr_text,
+            )
+        )
 
     def action_show_help(self) -> None:
         """Abre la pantalla modal de ayuda y estado del entorno (tecla ?)."""

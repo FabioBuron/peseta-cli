@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from peseta_cli import __version__
 from peseta_core.electricity.simulator import CatalogSource, ElectricityTariff, HourlyPricePoint
 from peseta_core.fuel.models import (
     FuelError,
@@ -111,6 +112,9 @@ class VpsClient:
                 f"{self.base_url}{path}",
                 params=params,
                 json=json_body,
+                headers={
+                    "User-Agent": f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+                },
             )
             if resp.status_code == 429:
                 retry_after = _parse_retry_after_header(resp.headers.get("retry-after"))

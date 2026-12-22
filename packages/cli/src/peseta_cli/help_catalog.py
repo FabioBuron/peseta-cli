@@ -109,8 +109,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "CUPS se almacena únicamente como hash SHA-256 + máscara (ES00...XXXX) en SQLite.",
             "En PDF sin QR redacta PII en 2 capas (regex mod-23/529 + NER local) antes del LLM.",
-            "Si el VPS (PESETA_API_URL) no responde, degrada automáticamente a apidatos.ree.es "
-            "+ catálogo curado local (o caché SQLite con --offline).",
+            "Por defecto consulta en local apidatos.ree.es y la API pública CNMC (caché SQLite "
+            "compacta 24 h); cae a catálogo curado o caché con --offline.",
         ),
         examples=(
             ("Ejecutar demo offline en JSON estricto", "peseta luz --demo --json"),
@@ -420,6 +420,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "CUPS validado y enmascarado (ES00...XXXX); jamás se imprimen datos personales.",
             "En PDF sin QR exige peseta[ai] con redacción PII en 2 capas y grounding literal.",
+            "Por defecto descarga TUR BOE y mercado libre desde la API pública CNMC en local "
+            "(caché SQLite compacta 24 h) sin requerir configuración externa.",
             "El alias oculto `peseta gas simulate` sigue operativo para automatizaciones v0.2.0.",
         ),
         examples=(
@@ -591,7 +593,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Prohíbe llamadas al VPS; usa caché SQLite o catálogo curado.",
+                description="No realiza llamadas de red; usa caché SQLite local o catálogo curado.",
             ),
             ParamHelpSpec(
                 name="json",
@@ -634,9 +636,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         summary="Optimiza paradas de repostaje en ruta (ORIGEN DESTINO o URL de Maps).",
         description=(
             "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
-            "combustible consumido en el desvío real + valoración opcional del tiempo. "
-            "Evita la trampa de calzada contraria en autovías mediante doble pasada PostGIS "
-            "+ Valhalla en el VPS (PESETA_API_URL)."
+            "combustible consumido en el desvío + valoración opcional del tiempo. "
+            "Aplica heurística local de sentido de calzada en vías rápidas divididas "
+            "sin llamadas extra y ofrece --verificar-desvio para comprobar el desvío real "
+            "en Valhalla (Branch-and-Bound, parada temprana, máx. 5, caché SQLite liviana)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -652,8 +655,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
             "de abrir cualquier conexión HTTP en redirecciones.",
-            "Orden de resolución: VPS PESETA_API_URL (Valhalla+PostGIS exacto) -> fallback "
-            "ORS_API_KEY + MITECO directo (degraded_mode=True) -> --demo offline.",
+            "Modo por defecto 100% local: Valhalla público FOSSGIS (valhalla1.openstreetmap.de) + "
+            "Photon + MITECO provincial con cachés SQLite acotadas (degraded_mode=False). "
+            "Opcionales: ORS_API_KEY, PESETA_VALHALLA_URL o --demo offline.",
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
@@ -669,7 +673,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         exit_codes=(
             (0, "Ruta optimizada correctamente; JSON válido en stdout si --json está activo."),
-            (1, "URL SSRF/no permitida, fallo de VPS sin ORS_API_KEY o sin cobertura."),
+            (1, "URL SSRF/no permitida, ruta con ferry/imposible o fallo de MITECO/Valhalla."),
             (2, "Falta DESTINO con argumento no-URL, parámetros <=0 o --tui sin TTY."),
         ),
         params=(
@@ -784,6 +788,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Oculta el código QR en terminal.",
             ),
             ParamHelpSpec(
+                name="verificar_desvio",
+                kind="option",
+                flags=("--verificar-desvio", "--verify-detour"),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description=(
+                    "Verifica desvío real y sentido de calzada en Valhalla "
+                    "(Branch-and-Bound, máx. 5, caché SQLite)."
+                ),
+            ),
+            ParamHelpSpec(
                 name="demo",
                 kind="option",
                 flags=("--demo",),
@@ -814,7 +832,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Bloquea llamadas a VPS/ORS.",
+                description="Bloquea llamadas de red (usa --demo para probar offline).",
             ),
             ParamHelpSpec(
                 name="tui",
@@ -852,8 +870,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         legacy_aliases=(),
         autodetected_formats=(
             "Parámetros directos (--fibra, --moviles '50,100' o --movil repetible, --fijo).",
-            "Filtro de red física (--red movistar|orange|vodafone|masorange|digi) y "
-            "--solo-un-operador.",
+            "Filtro de red física de fibra y móvil (--red y --excluir-red: "
+            "movistar|orange|vodafone|masorange|digi) y --solo-un-operador.",
             "Modo offline reproducible mediante --demo.",
         ),
         profile_integration=(
@@ -861,8 +879,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "en SQLite local (telco_optimizations)."
         ),
         privacy_and_fallback=(
-            "Consulta /v1/telco/catalog en el VPS y degrada a caché SQLite o catálogo curado "
-            "local (curated_fallback) con etiqueta explícita de fuente.",
+            "Funciona 100% en local con el catálogo curado incluido y caché SQLite local.",
             "Verifica assert_no_pii antes de emitir JSON o guardar el historial.",
         ),
         examples=(
@@ -933,6 +950,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=None,
                 profile_field=None,
                 description="Filtrar por red física preferida (repetible o por comas).",
+            ),
+            ParamHelpSpec(
+                name="excluir_red",
+                kind="option",
+                flags=("--excluir-red",),
+                type="list[string] | null",
+                required=False,
+                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                factory_default=None,
+                profile_field=None,
+                description="Excluir redes físicas de fibra o móvil (repetible o por comas).",
             ),
             ParamHelpSpec(
                 name="solo_un_operador",
@@ -1009,7 +1037,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Desactiva consultas VPS y usa caché local o curado.",
+                description="Usa únicamente caché SQLite local o catálogo curado sin red.",
             ),
             ParamHelpSpec(
                 name="json",
@@ -1022,6 +1050,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 profile_field=None,
                 description="Emite TelcoOptimizationOutput en JSON estricto.",
             ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre la comparativa Telco en la TUI interactiva (requiere TTY).",
+            ),
         ),
     ),
     "seguros": CommandHelpSpec(
@@ -1031,7 +1070,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
-            "(renovación interanual) y 'peseta seguros baja' (carta formal art. 22 LCS)."
+            "(renovación interanual PDF/JSON con --fecha-aviso) y 'peseta seguros baja' "
+            "(carta formal art. 22.2/22.3 LCS con --fecha-aviso)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
@@ -1183,12 +1223,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         summary="Configura territorio, bono social, vehículo y potencia persistidos en SQLite.",
         description=(
             "Gestiona las preferencias locales no sensibles almacenadas en la tabla singleton "
-            "`user_profile` (SQLite user_version=2). Permite consulta (`mostrar`), actualización "
-            "parcial (`configurar`) y restauración a fábrica (`reset`)."
+            "`user_profile` (SQLite user_version=5). Permite consulta (`mostrar`), actualización "
+            "parcial (`configurar`, incluida `--politica-mcp`), restauración (`reset`) y "
+            "edición interactiva en la pestaña Perfil de la TUI (`--tui`)."
         ),
         legacy_aliases=(),
         autodetected_formats=(
-            "Subcomandos: `mostrar`, `configurar`, `reset` (o `peseta perfil` para mostrar).",
+            "Subcomandos: `mostrar`, `configurar`, `reset` (o `peseta perfil [--tui]`).",
         ),
         profile_integration=(
             "Este comando gestiona el perfil de origen usado en cascada por `luz`, `gas` y `ruta`."
@@ -1376,14 +1417,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         panel="Integraciones y Agentes",
         summary="Servidor MCP stdio y configurador seguro de clientes (Claude, Cursor, etc.).",
         description=(
-            "Expone las 4 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
+            "Expone las 10 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
             "contaminando stdout) e instala la configuración JSON mediante merge seguro con .bak."
         ),
         legacy_aliases=(),
         autodetected_formats=(
             "Subcomandos: `serve` (JSON-RPC stdio) y `config --target <cliente>`.",
         ),
-        profile_integration="Las tools MCP comparten los servicios locales de peseta.",
+        profile_integration=(
+            "Incluye get_user_profile, save_user_profile y reset_user_profile; con política "
+            "'ask', luz/gas/ruta preguntan si usar el perfil guardado, siempre o datos nuevos."
+        ),
         privacy_and_fallback=(
             "Cada respuesta MCP envuelve McpToolResponse validado con assert_no_pii.",
         ),
