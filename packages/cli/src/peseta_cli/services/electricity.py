@@ -40,6 +40,7 @@ from peseta_core.profile import (
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
     from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.clients.cnmc import CnmcPublicClient
     from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
@@ -258,6 +259,7 @@ def run_electricity_simulation(
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
     ree_client: ReePvpcClient | None = None,
+    cnmc_client: CnmcPublicClient | None = None,
     vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
@@ -707,10 +709,13 @@ def run_electricity_simulation(
     elif offline:
         cached_cat = database.get_stale_catalog_cache("electricity")
         if cached_cat is not None:
-            snap_id, _, cached_at, raw_lkg_json = cached_cat
+            snap_id, cached_src, cached_at, raw_lkg_json = cached_cat
             market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            cnmc_source_label = f"sqlite:vps_lkg:{snap_id}"
-            catalog_source = "vps_lkg"
+            norm_cat_src: CatalogSource = (
+                "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
+            )
+            cnmc_source_label = f"sqlite:{norm_cat_src}:{snap_id}"
+            catalog_source = norm_cat_src
             catalog_updated_at = cached_at
         else:
             cached_lkg = database.get_active_cnmc_lkg()
@@ -720,6 +725,18 @@ def run_electricity_simulation(
                 cnmc_source_label = f"sqlite:cnmc_lkg:{snap_id}"
                 catalog_source = "vps_lkg"
                 catalog_updated_at = cached_at
+    else:
+        from peseta_cli.clients.cnmc import CnmcPublicClient
+
+        local_cnmc = cnmc_client or CnmcPublicClient(db=database)
+        cnmc_res, cnmc_warns, cnmc_degraded = local_cnmc.fetch_electricity_tariffs(offline=False)
+        warnings.extend(cnmc_warns)
+        degraded_mode = degraded_mode or cnmc_degraded
+        if cnmc_res is not None and cnmc_res.tariffs:
+            market_tariffs = cnmc_res.tariffs
+            cnmc_source_label = cnmc_res.source
+            catalog_source = cnmc_res.catalog_source
+            catalog_updated_at = cnmc_res.data_freshness or catalog_updated_at
 
     tariffs_to_compare: list[ElectricityTariff] = []
     hourly_prices: list[HourlyPricePoint] | None = None

@@ -4,16 +4,36 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import re
 import time
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Literal
-from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from peseta_core.cnmc import (
+    CNMC_ATTRIBUTION as CNMC_ATTRIBUTION,
+)
+from peseta_core.cnmc import (
+    CNMC_PUBLIC_OFFERS_URL,
+    CNMC_PUBLIC_PARAMS_URL,
+    DAY_QUANT,
+    DAYS_365,
+    MARKETER_BY_DOMAIN,
+    MAX_NON_INDEXED_FIXED_FEE_EUR_MONTH,
+    MONEY_QUANT,
+    build_offer_notes,
+    extract_gas_management_fee,
+    extract_gas_prices_from_desc,
+    extract_permanence_months,
+    map_gas_toll,
+    parse_dec_safe,
+    parse_iso_date_prefix,
+    resolve_marketer_name,
+    select_active_electricity_period,
+    slugify_offer,
+)
 from peseta_core.data import load_curated_gas_tariffs, load_curated_tariffs
 from peseta_core.electricity.calendar import MADRID_TZ
 from peseta_core.fiscal.gas_rules import GasToll
@@ -22,117 +42,21 @@ from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 logger = logging.getLogger("peseta_server.workers.cnmc")
 
-CNMC_PUBLIC_OFFERS_URL = "https://comparador.cnmc.gob.es/api/APIPublica/ofertas"
-CNMC_PUBLIC_PARAMS_URL = "https://comparador.cnmc.gob.es/api/APIPublica/parametros"
-CNMC_ATTRIBUTION = (
-    "Comparador de Ofertas de Energía (CNMC) — https://comparador.cnmc.gob.es (CC BY-SA 4.0)"
-)
-
-_DAYS_365 = Decimal("365")
-_DAY_QUANT = Decimal("0.000001")
-_MONEY_QUANT = Decimal("0.000001")
-_MAX_NON_INDEXED_FIXED_FEE_EUR_MONTH = Decimal("1.00")
-
-_MARKETER_BY_DOMAIN: dict[str, str] = {
-    "acisenergia.com": "Acis Energía",
-    "acsolenergia.es": "Acsol Energía",
-    "adelfasenergia.es": "Adelfas Energía",
-    "adienergia.com": "Adi Energía",
-    "adxenergia.es": "ADX Energía",
-    "agrienergia.com": "Agri-Energia",
-    "airelimpioenergia.com": "Aire Limpio Energía",
-    "alcanzia.es": "Alcanzia",
-    "axeoenergia.es": "Axeo Energía",
-    "barcelonaenergia.cat": "Barcelona Energia",
-    "catgas.cat": "Catgas",
-    "chcenergia.es": "CHC Energía",
-    "cimaenergia.es": "Cima Energía",
-    "contigoenergia.com": "Contigo Energía",
-    "disagrupo.es": "DISA Energía",
-    "edpenergia.es": "EDP Energía",
-    "eleiaenergia.com": "Eleia Energía",
-    "electricadealginet.com": "Eléctrica de Alginet",
-    "electricaguadassuar.es": "Eléctrica de Guadassuar",
-    "elekluz.com": "Elekluz",
-    "endesa.com": "Endesa",
-    "enerco2.com": "Enerco2",
-    "energiaelcorteingles.es": "Sweno (El Corte Inglés)",
-    "energianufri.com": "Nufri",
-    "energyavm.es": "Energya VM",
-    "eniplenitude.es": "Plenitude",
-    "estabanell.com": "Estabanell",
-    "euskaltelluzygas.com": "Euskaltel Luz y Gas",
-    "fenieenergia.es": "Fenie Energía",
-    "foxenergia.com": "Fox Energía",
-    "galp.com": "Galp",
-    "ganaenergia.com": "Gana Energía",
-    "hscomercializadora.com": "HS Comercializadora",
-    "iberdrola.es": "Iberdrola",
-    "imaginaenergia.com": "Imagina Energía",
-    "inerenergia.es": "Iner Energía",
-    "integraenergia.es": "Integra Energía",
-    "irisenergia.es": "Iris Energía",
-    "logosenergia.es": "Logos Energía",
-    "loveenergy.es": "Love Energy",
-    "lucera.es": "Lucera",
-    "lumisa.es": "Lumisa",
-    "luzegasr.gal": "R Luz y Gas",
-    "maisenerxia.com": "Mais Enerxía",
-    "masmovilluzygas.es": "MásMóvil Energía",
-    "masnorte.es": "Más Norte",
-    "masqluz.com": "MásQLuz",
-    "met.com": "MET Energía",
-    "mipodo.com": "Podo",
-    "nabaliaenergia.com": "Nabalia Energía",
-    "naturgy.es": "Naturgy",
-    "neonenergy.es": "Neon Energy",
-    "nexusenergia.com": "Nexus Energía",
-    "niba.es": "Niba",
-    "nobe.es": "Nobe",
-    "nordy.es": "Nordy",
-    "numinarion.com": "Numinarion",
-    "octopusenergy.es": "Octopus Energy",
-    "orangeenergia.es": "Orange Energía",
-    "papernest.es": "Papernest Energía",
-    "pasionenergia.com": "Pasión Energía",
-    "peusa.org": "PEUSA",
-    "qener.es": "Qener",
-    "quantiumlux.com": "Quantium Lux",
-    "repsol.es": "Repsol",
-    "totalenergies.es": "TotalEnergies",
-    "unielectrica.com": "UniEléctrica",
-    "visalia.es": "Visalia",
-    "vivoenergia.es": "Vivo Energía",
-    "wekiwi.es": "Wekiwi",
-    "xerramcomtu.es": "Xerram Com Tu",
-    "yoigoluzygas.com": "Yoigo Luz y Gas",
-}
-
-_GAS_FIXED_RE = re.compile(
-    r"(?:"
-    r"t[eé]rmino\s+fijo[^:=\n]{0,40}[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?\s*/?\s*(mes|d[ií]a)?"
-    r"|(\d+(?:[.,]\d+)?)\s*(?:€|EUR)\s*/\s*(mes|d[ií]a)"
-    r")",
-    re.IGNORECASE,
-)
-_GAS_MGMT_FEE_RE = re.compile(
-    r"(gesti[oó]n\s+de\s+compra[^\n:=]{0,40}[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)\s*/\s*(mes|d[ií]a))",
-    re.IGNORECASE,
-)
-_AVG_DAYS_PER_MONTH = Decimal("30.4375")
-_GAS_VAR_DISCOUNT_RE = re.compile(
-    r"precio\s+con\s+descuento\s+aplicado\s*:\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?\s*/?\s*k\s*w/?h",
-    re.IGNORECASE,
-)
-_GAS_VAR_RE = re.compile(
-    r"(?:"
-    r"t[eé]rmino\s+(?:variable|energ[ií]a)[^:=\n]{0,65}[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?\s*/?\s*k\s*w/?h"
-    r"|t[eé]rmino\s+(?:variable|energ[ií]a)[^\n:=]{0,40}k\s*w/?h[^\n:=]{0,30}[:=]\s*(\d+(?:[.,]\d+)?)"
-    r"|(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?\s*/\s*k\s*w/?h\b"
-    r")",
-    re.IGNORECASE,
-)
-_PERM_MONTHS_RE = re.compile(r"permanencia(?:\s+de)?\s+(\d{1,2})\s+mes(?:es)?", re.IGNORECASE)
+_DAYS_365 = DAYS_365
+_DAY_QUANT = DAY_QUANT
+_MONEY_QUANT = MONEY_QUANT
+_MAX_NON_INDEXED_FIXED_FEE_EUR_MONTH = MAX_NON_INDEXED_FIXED_FEE_EUR_MONTH
+_MARKETER_BY_DOMAIN = MARKETER_BY_DOMAIN
+_parse_dec_safe = parse_dec_safe
+_slug = slugify_offer
+_resolve_marketer_name = resolve_marketer_name
+_extract_permanence_months = extract_permanence_months
+_parse_iso_date_prefix = parse_iso_date_prefix
+_build_offer_notes = build_offer_notes
+_select_active_electricity_period = select_active_electricity_period
+_map_gas_toll = map_gas_toll
+_extract_gas_management_fee = extract_gas_management_fee
+_extract_gas_prices_from_desc = extract_gas_prices_from_desc
 
 
 class CnmcRawOffer(BaseModel):
@@ -207,117 +131,6 @@ class CnmcCircuitBreaker:
         self.consecutive_failures += 1
         if self.consecutive_failures >= self.failure_threshold:
             self.opened_at = time.monotonic() if now_monotonic is None else now_monotonic
-
-
-def _parse_dec_safe(raw: Any) -> Decimal | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    cleaned = str(raw).strip().replace(" ", "").replace(",", ".")
-    if not cleaned:
-        return None
-    try:
-        return Decimal(cleaned)
-    except InvalidOperation:
-        return None
-
-
-def _slug(value: str) -> str:
-    chars = [ch.lower() if ch.isalnum() else "-" for ch in value]
-    collapsed = re.sub(r"-+", "-", "".join(chars)).strip("-")
-    return collapsed[:24] or "oferta"
-
-
-def _resolve_marketer_name(raw_offer: dict[str, Any]) -> str:
-    """Resuelve el nombre legible de comercializadora desde marca, empresa o dominio."""
-    for key in ("nombreMarca", "nombreEmpresa"):
-        val = raw_offer.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-
-    for url_key in ("webOferta", "webContrato", "webParticular"):
-        raw_url = raw_offer.get(url_key)
-        if not isinstance(raw_url, str) or not raw_url.strip():
-            continue
-        host = (urlparse(raw_url.strip()).hostname or "").lower().removeprefix("www.")
-        if not host:
-            continue
-        for domain, label in _MARKETER_BY_DOMAIN.items():
-            if host == domain or host.endswith(f".{domain}"):
-                return label
-        parts = [
-            p for p in host.split(".") if p not in {"es", "com", "cat", "gal", "org", "tarifas"}
-        ]
-        if parts:
-            return parts[0].capitalize()
-    return "Comercializadora CNMC"
-
-
-def _extract_permanence_months(raw_offer: dict[str, Any], *, is_gas: bool) -> int:
-    sub_key = "gas" if is_gas else "electricidad"
-    flag_key = "permanenciaGas" if is_gas else "permanenciaElec"
-    sub = raw_offer.get(sub_key) or {}
-    has_perm = bool(sub.get(flag_key))
-    text = f"{raw_offer.get('descripcion') or ''}\n{raw_offer.get('infoRequisitos') or ''}"
-    if match := _PERM_MONTHS_RE.search(text):
-        months = int(match.group(1))
-        if 0 <= months <= 36:
-            return months
-    return 12 if has_perm else 0
-
-
-def _parse_iso_date_prefix(raw: Any) -> date | None:
-    if not isinstance(raw, str) or len(raw) < 10:
-        return None
-    try:
-        return date.fromisoformat(raw[:10])
-    except ValueError:
-        return None
-
-
-def _build_offer_notes(
-    item: dict[str, Any],
-    *,
-    extra_notes: list[str] | None = None,
-) -> tuple[bool, str, str]:
-    """Extrae flags de servicios obligatorios, ámbito territorial y notas legibles."""
-    servicios_obligatorios = bool(item.get("serviciosObligatorios"))
-    territorio = str(item.get("territorio") or "").strip()
-    notes: list[str] = list(extra_notes or [])
-    if servicios_obligatorios:
-        notes.append("Requiere servicios obligatorios adicionales.")
-    if territorio and territorio != "*****":
-        notes.append("Ámbito territorial limitado.")
-    return servicios_obligatorios, territorio, " ".join(notes)
-
-
-def _select_active_electricity_period(
-    periodos: Any,
-    ref_date: date,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]] | None:
-    """Selecciona el primer periodo vigente (no caducado) con franjas 2.0TD válidas."""
-    if not isinstance(periodos, list) or not periodos:
-        return None
-    fallback: tuple[dict[str, Any], dict[str, dict[str, Any]]] | None = None
-    for period in periodos:
-        if not isinstance(period, dict):
-            continue
-        franjas = period.get("franjasElectricidad")
-        if not isinstance(franjas, list):
-            continue
-        by_ref: dict[str, dict[str, Any]] = {}
-        for fr in franjas:
-            if isinstance(fr, dict) and isinstance(fr.get("refParams"), str):
-                precio = fr.get("precio")
-                if isinstance(precio, dict):
-                    by_ref[fr["refParams"]] = precio
-        if not by_ref:
-            continue
-        fallback = (period, by_ref)
-        end_date = _parse_iso_date_prefix(period.get("fechaHasta"))
-        if end_date is not None and end_date < ref_date:
-            continue
-        return (period, by_ref)
-    return fallback
 
 
 def _deduplicate_electricity_offers(
@@ -459,82 +272,6 @@ def parse_cnmc_public_electricity_offers(
             )
         )
     return _deduplicate_electricity_offers(records)
-
-
-def _map_gas_toll(consumo_min: Decimal | None, consumo_max: Decimal | None) -> GasToll | None:
-    if consumo_max is None:
-        return None
-    if consumo_max <= Decimal("5000"):
-        return "RL1"
-    if consumo_max <= Decimal("15000"):
-        return "RL2"
-    if consumo_max <= Decimal("50000") and (consumo_min is None or consumo_min < Decimal("50000")):
-        return "RL3"
-    return None
-
-
-def _extract_gas_management_fee(desc: str) -> tuple[Decimal, str, str] | None:
-    """Detecta recargos de gestión de compra (€/día o €/mes) embebidos en descripciones CNMC."""
-    match = _GAS_MGMT_FEE_RE.search(desc)
-    if match is None:
-        return None
-    val = _parse_dec_safe(match.group(2))
-    unit = match.group(3).lower()
-    if val is None or val <= Decimal("0") or val > Decimal("20"):
-        return None
-    unit_label = "€/día" if unit.startswith("d") else "€/mes"
-    note = f"Incluye gestión de compra ({str(val).replace('.', ',')} {unit_label})."
-    return val, unit, note
-
-
-def _extract_gas_prices_from_desc(
-    desc: str,
-) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
-    """Extrae (fixed_eur_month, fixed_eur_day, variable_eur_kwh) de descripcion CNMC de gas."""
-    fixed_month: Decimal | None = None
-    fixed_day: Decimal | None = None
-
-    fm = _GAS_FIXED_RE.search(desc)
-    if fm is not None:
-        num_raw = fm.group(1) or fm.group(3)
-        unit_raw = (fm.group(2) or fm.group(4) or "mes").lower()
-        val = _parse_dec_safe(num_raw)
-        if val is not None and Decimal("0") <= val <= Decimal("80"):
-            if unit_raw.startswith("d"):
-                fixed_day = val.quantize(_MONEY_QUANT)
-            else:
-                fixed_month = val.quantize(_MONEY_QUANT)
-
-    mgmt = _extract_gas_management_fee(desc)
-    if mgmt is not None:
-        fee_val, fee_unit, _ = mgmt
-        if fee_unit.startswith("d"):
-            if fixed_month is not None:
-                fixed_month = (fixed_month + fee_val * _AVG_DAYS_PER_MONTH).quantize(_MONEY_QUANT)
-            elif fixed_day is not None:
-                fixed_day = (fixed_day + fee_val).quantize(_MONEY_QUANT)
-        else:
-            if fixed_month is not None:
-                fixed_month = (fixed_month + fee_val).quantize(_MONEY_QUANT)
-            elif fixed_day is not None:
-                fixed_day = (fixed_day + fee_val / _AVG_DAYS_PER_MONTH).quantize(_MONEY_QUANT)
-
-    var_kwh: Decimal | None = None
-    dm = _GAS_VAR_DISCOUNT_RE.search(desc)
-    if dm is not None:
-        var_kwh = _parse_dec_safe(dm.group(1))
-    if var_kwh is None:
-        for vm in _GAS_VAR_RE.finditer(desc):
-            raw_num = vm.group(1) or vm.group(2) or vm.group(3)
-            # Evitar confundir umbrales anuales como "5.000 kWh/año" o "50000 kWh"
-            candidate = _parse_dec_safe(raw_num)
-            if candidate is not None and Decimal("0.01") <= candidate < Decimal("1.00"):
-                var_kwh = candidate.quantize(_MONEY_QUANT)
-                break
-
-    if var_kwh is not None:
-        var_kwh = var_kwh.quantize(_MONEY_QUANT)
-    return fixed_month, fixed_day, var_kwh
 
 
 def _build_tur_gas_offers(raw_params: Any, valid_from: date | None) -> list[GasOfferRecord]:

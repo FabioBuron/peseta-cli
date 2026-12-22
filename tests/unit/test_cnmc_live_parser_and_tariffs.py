@@ -418,11 +418,11 @@ def test_server_tariffs_endpoints_etag_and_cli_vps_sqlite_filters(
         assert gas_bundle.output.catalog_source == "cnmc_live"
         assert all(c.permanence_months == 0 for c in gas_bundle.output.comparisons)
 
-        # Offline usa caché SQLite guardada (catalog_source == "vps_lkg")
+        # Offline conserva el catalog_source almacenado en caché SQLite
         gas_offline = run_gas_simulation(
             kwh=Decimal("1850"), days=60, toll="RL2", offline=True, db=db
         )
-        assert gas_offline.output.catalog_source == "vps_lkg"
+        assert gas_offline.output.catalog_source == "cnmc_live"
 
     # CLI flags --top / --sin-permanencia / --solo-regulada / error --top 0
     monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "cli_filters.db"))

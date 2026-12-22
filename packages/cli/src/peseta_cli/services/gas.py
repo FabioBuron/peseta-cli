@@ -29,6 +29,7 @@ from peseta_core.profile import normalize_profile_territory, profile_territory_t
 if TYPE_CHECKING:
     from peseta_cli.ai.privacy import LocalNerRedactor
     from peseta_cli.ai.providers import StructuredLlmClient
+    from peseta_cli.clients.cnmc import CnmcPublicClient
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.insurance import GasInvoicePdfExtracted
@@ -177,6 +178,7 @@ def run_gas_simulation(
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
+    cnmc_client: CnmcPublicClient | None = None,
     vps_client: VpsClient | None = None,
     llm_client: StructuredLlmClient | None = None,
     ner_redactor: LocalNerRedactor | None = None,
@@ -380,11 +382,26 @@ def run_gas_simulation(
     elif offline:
         cached = database.get_stale_catalog_cache("gas")
         if cached is not None:
-            snap_id, _, cached_at, raw_json = cached
+            snap_id, cached_src, cached_at, raw_json = cached
             active_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw_json)
-            source_label = f"sqlite:vps_lkg:{snap_id}"
-            catalog_source = "vps_lkg"
+            norm_gas_src: GasCatalogSource = (
+                "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
+            )
+            source_label = f"sqlite:{norm_gas_src}:{snap_id}"
+            catalog_source = norm_gas_src
             updated_dt = cached_at
+    else:
+        from peseta_cli.clients.cnmc import CnmcPublicClient
+
+        local_cnmc = cnmc_client or CnmcPublicClient(db=database)
+        cnmc_res, cnmc_warns, cnmc_degraded = local_cnmc.fetch_gas_tariffs(offline=False)
+        extra_warnings.extend(cnmc_warns)
+        degraded_mode = degraded_mode or cnmc_degraded
+        if cnmc_res is not None and cnmc_res.tariffs:
+            active_tariffs = cnmc_res.tariffs
+            source_label = cnmc_res.source
+            catalog_source = cnmc_res.catalog_source
+            updated_dt = cnmc_res.data_freshness or updated_dt
 
     assumptions = [
         f"Catálogo TUR BOE + mercado libre '{source_label}' "

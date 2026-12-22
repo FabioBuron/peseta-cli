@@ -71,16 +71,16 @@ def _escape_markup(text: str) -> str:
     return text.replace("[", r"\[")
 
 
-def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str, str]:
-    """Inspecciona el estado operativo (modo, VPS y extra [ai]) sin importar librerías pesadas."""
-    mode_label = "--demo (100% offline)" if demo else "Live (datos locales/públicos)"
+def _runtime_environment_status(*, demo: bool, degraded: bool) -> tuple[str, str | None, str]:
+    """Inspecciona el estado operativo (modo, servidor opcional y [ai]) sin imports pesados."""
+    mode_label = (
+        "--demo (100% offline)" if demo else "Local-First (CNMC · REE · MITECO · Valhalla)"
+    )
     api_url = os.environ.get("PESETA_API_URL", "").strip()
-    if demo:
-        vps_status = "Inactivo en --demo (offline)"
-    elif not api_url:
-        vps_status = "Sin PESETA_API_URL (fallback REE/MITECO/Valhalla)"
+    if demo or not api_url:
+        vps_status: str | None = None
     elif degraded:
-        vps_status = f"Degradado (fallback activo sobre {api_url})"
+        vps_status = f"Degradado (modo local activo sobre {api_url})"
     else:
         vps_status = f"Configurado ({api_url})"
 
@@ -122,7 +122,7 @@ class HelpModalScreen(ModalScreen[None]):
     }
     """
 
-    def __init__(self, *, mode_label: str, vps_status: str, ai_status: str) -> None:
+    def __init__(self, *, mode_label: str, vps_status: str | None = None, ai_status: str) -> None:
         super().__init__()
         self._mode_label = mode_label
         self._vps_status = vps_status
@@ -149,8 +149,8 @@ class HelpModalScreen(ModalScreen[None]):
             "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche y MCP)\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
-            f"  • VPS:         {self._vps_status}\n"
-            f"  • peseta\\[ai]:  {self._ai_status}\n\n"
+            + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
+            + f"  • peseta\\[ai]:  {self._ai_status}\n\n"
             "[dim]Pulsa Esc, ? o Enter para cerrar esta ventana.[/dim]"
         )
         with Vertical(id="help-dialog"):

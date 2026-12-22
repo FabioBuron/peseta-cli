@@ -140,7 +140,7 @@ def test_sqlite_v4_to_v5_migration_caches_and_policy(tmp_path: Path) -> None:
         )
 
     db = LocalDatabase(db_file)
-    assert db.get_schema_version() == 5
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert {"cache_geocode", "cache_routes"}.issubset(db.list_tables())
 
     # Cambiar solo política MCP no marca preferencias como persistidas
