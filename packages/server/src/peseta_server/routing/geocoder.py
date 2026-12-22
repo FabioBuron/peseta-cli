@@ -8,13 +8,14 @@ import httpx
 from pydantic import BaseModel
 
 from peseta_core.fuel.models import FuelError, GeoPoint
+from peseta_server import __version__
 from peseta_server.db.repository import GeocodeCacheEntry, ServerRepository
 from peseta_server.http_retry import DEFAULT_HTTP_TIMEOUT, request_with_retry
 
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
-_DEFAULT_USER_AGENT = "peseta-server/0.3.1 (+https://github.com/FabioBuron/peseta-cli)"
+_DEFAULT_USER_AGENT = f"peseta-server/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
 _NOMINATIM_FALLBACK_URL = "https://nominatim.openstreetmap.org/search"
 
 

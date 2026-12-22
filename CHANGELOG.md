@@ -2,6 +2,28 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.4.0] — 2026-12-22
+
+### Añadido
+- **Arquitectura 100% local-first sin servidor ni API keys:**
+  - `peseta ruta` funciona sin `PESETA_API_URL` ni `ORS_API_KEY` mediante **Valhalla FOSSGIS** (`valhalla1.openstreetmap.de`, atribución OSM), **Photon** en paralelo y **MITECO `FiltroProvinciaProducto`** descargando únicamente las provincias del corredor (`52` *bboxes* saneadas, corrigiendo Barcelona `(0,0)`). Rechaza rutas con ferry y hace failover al espejo secundario de MITECO ante respuesta vacía/error.
+  - **`peseta_core.cnmc` + `CnmcPublicClient`:** parser CNMC puro compartido en `peseta-core` reutilizado por CLI y servidor. **1 descarga cada 24 h** puebla en local las cachés de **`luz`** (`127+` ofertas 2.0TD) y **`gas`** (`193+` ofertas + TUR BOE) con `catalog_source: "cnmc_live"` y `degraded_mode: false` (desactivable con `PESETA_CNMC_LIVE=off`).
+  - **Precisión real en ruta (`--verificar-desvio` / `verify_detour`):** conservación de `Margen` MITECO (`D`/`I`/`N`), offset lateral con signo en vías rápidas divididas y verificación opt-in con **Branch-and-Bound exacto** (`min(litros × precio) >= mejor_coste_real`, máx. 5 paradas, `preferred_side="same"`, caché en `cache_routes` con polilínea vacía `"[]"` y parada inmediata ante `HTTP 429`).
+- **Perfil unificado en CLI, TUI (`6 · Perfil`) y MCP (`10` tools):**
+  - Nueva pestaña `6 · Perfil` en Textual (`--tui` y `--politica-mcp` en `peseta perfil`) y captura `docs/screenshots/profile.svg` en `scripts/generate_screenshots.py`.
+  - MCP ampliado de `6` a **`10` tools**: añade `generate_cancellation_letter`, `get_user_profile`, `save_user_profile`, `reset_user_profile` y `profile_mode` (`ask` / `use_saved` / `always` / `new`) en `luz`, `gas` y `ruta`.
+- **SQLite v6 liviano autogestionado:** `PRAGMA auto_vacuum = INCREMENTAL` (antes de `WAL` en BDs nuevas), JSON compacto, coordenadas a 5 decimales (~1,1 m), poda automática por TTL y topes (`cache_cnmc_lkg` solo snapshot activo, `cache_pvpc` 90 d, `cache_miteco` 24 h, `all_stations` 60 min, `cache_geocode` ≤ 200 / 30 d, `cache_routes` ≤ 100 / 7 d) y `compact_caches()`.
+
+### Cambiado
+- **UI y mensajes local-first:** sin `PESETA_API_URL`, `source` usa prefijo `"local:..."` con `degraded_mode: false` (solo marca `fallback:`/`degraded_mode: true` si había un VPS configurado y cayó). Se retiran menciones a `VPS`/`PESETA_API_URL` del modal `?` de la TUI, `peseta ayuda` y errores locales.
+- **Política de `User-Agent` en todos los clientes HTTP directos:** `MitecoClient`, `ReePvpcClient`, `CnmcPublicClient`, `resolve_short_maps_url`, `VpsClient`, Photon y Valhalla envían `User-Agent: peseta-cli/0.4.0 (+https://github.com/FabioBuron/peseta-cli)` (y `peseta-server/0.4.0` en `geocoder.py`).
+- **Aislamiento de `fpdf2` en `evals`:** eliminada la duplicidad de `fpdf2>=2.8` en `dependency-groups.dev` (permanece en `evals` para `generate_golden_pdfs.py`), retirando `pillow 13.0.0` (`CVE-2026-137940`) del entorno por defecto sin excepciones en `pip-audit`.
+- **Bump de versión a `0.4.0`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.4.0,<0.5.0`, `uv.lock`, READMEs PyPI (0 enlaces relativos), `docs/RELEASE_NOTES_v0.4.0.md`, `docs/ARCHITECTURE_DEEP_DIVE.md`, `docs/BENCHMARKS.md` y `docs/SECURITY_AUDIT.md`.
+
+### Corregido
+- **Auditoría a ciegas (CLI / MCP / TUI):** filtrado estricto de red dual en `telco` (excluir Movistar descarta Digi convergente pero conserva Digi solo fibra), placeholder neutral `[NOMBRE_ASEGURADORA]` y aviso art. 22.3 LCS con `--fecha-aviso` en `seguros baja`, ocultación de `28013` inventado en `luz` manual sin `--cp`, deduplicación de avisos PVPC/`toll_mismatch`, conflicto `peseta --demo --json` en TTY, tamaño de `QrModalScreen` y escape de `[LOCALIDAD]` en Rich/Textual.
+- **Falsos positivos de sentido de calzada:** retirados `_ROAD_KM_ADDR_RE` y `margen in {"D", "I"}` fuera de autovía tras el benchmark real de 50 rutas españolas (donde Branch-and-Bound tope 5 logró `4,16` llamadas medias, `94%` de acierto al céntimo y optimalidad demostrada en `84%`).
+
 ## [0.3.1] — 2026-12-20
 
 ### Añadido

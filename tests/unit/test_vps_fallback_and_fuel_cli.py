@@ -226,7 +226,8 @@ def test_fuel_vps_down_ors_miteco_fallback_and_cache_ttl(tmp_path: Path) -> None
     assert bundle1.result.best_stop is not None
     assert bundle1.result.best_stop.station_id == "M-1"
     assert any("doble pasada Valhalla" in w for w in bundle1.result.warnings)
-    assert miteco_calls == 1
+    assert miteco_calls >= 1
+    calls_after_b1 = miteco_calls
 
     # Segunda invocación usa caché SQLite cache_miteco (TTL 60 min -> 0 HTTP a MITECO)
     bundle2 = run_fuel_optimization(
@@ -240,15 +241,16 @@ def test_fuel_vps_down_ors_miteco_fallback_and_cache_ttl(tmp_path: Path) -> None
         ors_api_key="test-ors-key",
         ors_http_client=ors_client,
     )
-    assert miteco_calls == 1
+    assert miteco_calls == calls_after_b1
     assert "sqlite_cache:miteco" in bundle2.result.source
 
-    # Sin VPS ni ORS_API_KEY devuelve error accionable
+    # Sin VPS, ORS_API_KEY ni Valhalla devuelve error accionable
     with pytest.raises(FuelError, match="ORS_API_KEY"):
         run_fuel_optimization(
             origin="40.416775,-3.703790",
             destination="39.469907,-0.376288",
             ors_api_key="",
+            valhalla_url="",
         )
 
 

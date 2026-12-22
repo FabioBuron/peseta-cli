@@ -13,6 +13,7 @@ from peseta_core.profile import (
     ProfileValidationError,
     factory_profile_snapshot,
     normalize_bono_social,
+    normalize_mcp_profile_policy,
     normalize_profile_fuel,
     normalize_profile_territory,
 )
@@ -57,6 +58,7 @@ def configure_profile(
     litros_repostaje: Decimal | None = None,
     potencia_p1_kw: Decimal | None = None,
     potencia_p2_kw: Decimal | None = None,
+    mcp_profile_policy: str | None = None,
     db: LocalDatabase | None = None,
 ) -> ProfileSnapshot:
     """Valida y persiste parcialmente los campos indicados en el perfil singleton SQLite."""
@@ -76,18 +78,37 @@ def configure_profile(
     if potencia_p2_kw is not None:
         updates["potencia_p2_kw"] = potencia_p2_kw
 
-    if not updates:
+    normalized_policy = (
+        normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
+    )
+
+    if not updates and normalized_policy is None:
         raise ProfileValidationError(
             "Debes indicar al menos un campo a configurar "
             "(--territorio, --bono-social, --carburante, --consumo, --litros, "
-            "--potencia-p1 o --potencia-p2)."
+            "--potencia-p1, --potencia-p2 o --politica-mcp)."
         )
 
     from peseta_cli.storage.db import LocalDatabase
 
     database = db or LocalDatabase()
-    snap = database.upsert_user_profile(updates)
+    snap = database.upsert_user_profile(updates, mcp_profile_policy=normalized_policy)
     assert_no_pii(snap.model_dump_json(), context="profile configure")
+    return snap
+
+
+def set_mcp_profile_policy(
+    policy: str,
+    *,
+    db: LocalDatabase | None = None,
+) -> ProfileSnapshot:
+    """Actualiza la política MCP (`ask`, `always`, `never`) sin alterar el resto del perfil."""
+    normalized = normalize_mcp_profile_policy(policy)
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    snap = database.set_mcp_profile_policy(normalized)
+    assert_no_pii(snap.model_dump_json(), context="profile mcp policy")
     return snap
 
 

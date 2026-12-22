@@ -6,6 +6,11 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from peseta_cli.clients.cnmc import (
+        CnmcElectricityFetchResult,
+        CnmcGasFetchResult,
+        CnmcPublicClient,
+    )
     from peseta_cli.clients.maps_resolver import resolve_short_maps_url
     from peseta_cli.clients.miteco import (
         MITECO_STATIONS_URL,
@@ -25,6 +30,9 @@ if TYPE_CHECKING:
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
 _EXPORTS: dict[str, str] = {
+    "CnmcElectricityFetchResult": "peseta_cli.clients.cnmc",
+    "CnmcGasFetchResult": "peseta_cli.clients.cnmc",
+    "CnmcPublicClient": "peseta_cli.clients.cnmc",
     "resolve_short_maps_url": "peseta_cli.clients.maps_resolver",
     "MITECO_STATIONS_URL": "peseta_cli.clients.miteco",
     "MITECO_STATIONS_URLS": "peseta_cli.clients.miteco",
@@ -46,6 +54,9 @@ __all__ = [
     "MITECO_STATIONS_URL",
     "MITECO_STATIONS_URLS",
     "REE_PVPC_ENDPOINT",
+    "CnmcElectricityFetchResult",
+    "CnmcGasFetchResult",
+    "CnmcPublicClient",
     "MitecoClient",
     "MitecoFetchResult",
     "MitecoStation",

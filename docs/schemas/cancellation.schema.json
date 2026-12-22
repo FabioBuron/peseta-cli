@@ -82,12 +82,30 @@
       "title": "Insurer",
       "type": "string"
     },
+    "insurer_notice_breach": {
+      "default": false,
+      "title": "Insurer Notice Breach",
+      "type": "boolean"
+    },
     "legal_deadlines": {
       "$ref": "#/$defs/LegalNoticeDeadlines"
     },
     "letter_markdown": {
       "title": "Letter Markdown",
       "type": "string"
+    },
+    "notice_date": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notice Date"
     },
     "ramo": {
       "enum": [

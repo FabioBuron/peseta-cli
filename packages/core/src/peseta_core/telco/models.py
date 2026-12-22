@@ -108,6 +108,8 @@ class TelcoTariffOffer(BaseModel):
     permanence_months: int = Field(default=0, ge=0, le=36)
     has_5g: bool = True
     network: TelcoNetwork | None = None
+    fiber_network: TelcoNetwork | None = None
+    mobile_network: TelcoNetwork | None = None
     notes: str = ""
     valid_from: date | None = None
 
@@ -122,7 +124,28 @@ class TelcoTariffOffer(BaseModel):
             raise ValueError(f"promo_months > 0 requiere promo_monthly_eur en '{self.offer_id}'.")
         if self.kind == "mobile_only" and self.included_mobile_lines == 0:
             self.included_mobile_lines = 1
+        if self.network is None and (
+            self.fiber_network is not None or self.mobile_network is not None
+        ):
+            self.network = self.fiber_network or self.mobile_network
         return self
+
+    def effective_networks(self) -> set[TelcoNetwork]:
+        """Devuelve todas las redes físicas implicadas (fibra y/o móvil)."""
+        if self.kind == "fiber_only":
+            net = self.fiber_network or self.network
+            return {net} if net is not None else set()
+        if self.kind == "mobile_only":
+            net = self.mobile_network or self.network
+            return {net} if net is not None else set()
+        result: set[TelcoNetwork] = set()
+        f_net = self.fiber_network or self.network
+        m_net = self.mobile_network or self.network
+        if f_net is not None:
+            result.add(f_net)
+        if m_net is not None:
+            result.add(m_net)
+        return result
 
     def year1_base_eur(self) -> Decimal:
         """Coste base de los primeros 12 meses aplicando promoción si existe."""
@@ -159,6 +182,7 @@ class TelcoOptimizationRequest(BaseModel):
     no_permanence_only: bool = False
     include_promos: bool = False
     networks: list[TelcoNetwork] = Field(default_factory=list)
+    excluded_networks: list[TelcoNetwork] = Field(default_factory=list)
     single_operator_only: bool = False
     current_monthly_eur: Decimal | None = Field(default=None, gt=Decimal("0"))
     max_combinations: int = Field(default=5, ge=1, le=20)
@@ -169,6 +193,11 @@ class TelcoOptimizationRequest(BaseModel):
             raise TelcoError("El optimizador exacto admite entre 0 y 10 líneas móviles.")
         if self.min_fiber_mbps == 0 and not self.mobile_lines:
             raise TelcoError("Indica velocidad de fibra (>0 Mbps) o al menos una línea móvil.")
+        overlap = sorted(set(self.networks) & set(self.excluded_networks))
+        if overlap:
+            raise TelcoError(
+                f"No puedes incluir y excluir la misma red física a la vez: {', '.join(overlap)}."
+            )
         return self
 
 
