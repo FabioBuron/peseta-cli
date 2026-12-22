@@ -96,11 +96,7 @@ def _mock_ree_payload(start_day: date, end_day: date) -> dict[str, object]:
         for dt in hours_in_local_day(cur, MADRID_TZ):
             values.append({"value": 120.0, "datetime": dt.isoformat()})
         cur += timedelta(days=1)
-    return {
-        "included": [
-            {"id": "1001", "attributes": {"title": "PVPC (€/MWh)", "values": values}}
-        ]
-    }
+    return {"included": [{"id": "1001", "attributes": {"title": "PVPC (€/MWh)", "values": values}}]}
 
 
 def test_cnmc_public_client_populates_both_caches_and_degrades_gracefully(
@@ -956,3 +952,56 @@ def test_verify_detour_valhalla_top3_cache_429_and_wiring(
         assert "verify_detour" in tools["optimize_fuel_route"].parameters["properties"]
 
     asyncio.run(_check_mcp())
+
+
+def test_http_clients_send_identifying_user_agent(tmp_path: Path) -> None:
+    """Todos los clientes HTTP de peseta-cli envían User-Agent identificativo con versión."""
+    from peseta_cli import __version__
+    from peseta_cli.clients.maps_resolver import resolve_short_maps_url
+
+    expected_ua = f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+    seen_ua: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_ua.append((req.url.host, req.headers.get("User-Agent", "")))
+        if "energia.serviciosmin.gob.es" in req.url.host:
+            return httpx.Response(
+                200,
+                json={
+                    "Fecha": "22/12/2026 12:00:00",
+                    "ListaEESSPrecio": [
+                        {
+                            "IDEESS": "1",
+                            "Rótulo": "TEST",
+                            "Municipio": "M",
+                            "Provincia": "MADRID",
+                            "Dirección": "A-1",
+                            "Horario": "24H",
+                            "Latitud": "40,4168",
+                            "Longitud (WGS84)": "-3,7038",
+                            "Precio Gasolina 95 E5": "1,499",
+                        }
+                    ],
+                },
+            )
+        if "apidatos.ree.es" in req.url.host:
+            return httpx.Response(200, json=_mock_ree_payload(date(2026, 12, 1), date(2026, 12, 1)))
+        if "maps.app.goo.gl" in req.url.host:
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://www.google.com/maps/dir/Palencia/Madrid",
+                },
+            )
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    db = LocalDatabase(tmp_path / "ua.db")
+
+    MitecoClient(db=db, http_client=client).fetch_stations(offline=False)
+    ReePvpcClient(db=db, http_client=client).fetch_pvpc(date(2026, 12, 1), date(2026, 12, 1))
+    resolve_short_maps_url("https://maps.app.goo.gl/test123", http_client=client)
+    VpsClient("https://vps.example.com", http_client=client)._request_json("GET", "/v1/health")
+
+    assert len(seen_ua) == 4
+    assert all(ua == expected_ua for _, ua in seen_ua), seen_ua

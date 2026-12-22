@@ -79,9 +79,7 @@ def configure_profile(
         updates["potencia_p2_kw"] = potencia_p2_kw
 
     normalized_policy = (
-        normalize_mcp_profile_policy(mcp_profile_policy)
-        if mcp_profile_policy is not None
-        else None
+        normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
     )
 
     if not updates and normalized_policy is None:

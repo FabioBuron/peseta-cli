@@ -75,7 +75,7 @@ uv run peseta --demo
 Atajos dentro de la TUI (`Textual`):
 - **`1` / `2` / `3` / `4` / `5` / `6`**: cambiar entre **Luz**, **Ruta**, **Seguros**, **Gas**, **Telco** y **Perfil**.
 - **`r`**: alternar vista compacta/detallada de subperiodos fiscales (Electricidad y Gas).
-- **`?`**: abrir modal de ayuda con atajos, vertical activa y estado del entorno (`--demo`/VPS/`peseta[ai]`).
+- **`?`**: abrir modal de ayuda con atajos, vertical activa y estado del entorno (`--demo`/`peseta[ai]`).
 - **`q`**: salir.
 
 ### Capturas de la TUI (`--demo`, `120×36`)
@@ -89,11 +89,23 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 | **3 · Seguros (art. 22 LCS)** | ![TUI Seguros](docs/screenshots/insurance.svg) |
 | **4 · Gas Natural (TUR/RL)** | ![TUI Gas Natural](docs/screenshots/gas.svg) |
 | **5 · Telco (Fibra + Móvil + Fijo)** | ![TUI Telco](docs/screenshots/telco.svg) |
+| **6 · Perfil (Preferencias locales)** | ![TUI Perfil](docs/screenshots/profile.svg) |
 | **? · Modal de Ayuda y Entorno** | ![TUI Modal de Ayuda](docs/screenshots/help_modal.svg) |
 
 ---
 
-## Novedades `v0.3.1`
+## Novedades `v0.4.0`
+
+- **Arquitectura 100% local-first sin servidor ni API keys:** `uvx peseta` ofrece datos reales frescos en los 5 verticales directamente desde el equipo del usuario (`degraded_mode: false`), reservando `peseta-server` (VPS) únicamente como opción avanzada para uso intensivo.
+- **Catálogo CNMC vivo directo en local:** `peseta_core.cnmc` compartido entre CLI y servidor; **1 descarga cada 24 h** (`CnmcPublicClient`) rellena `luz` (`127+` tarifas 2.0TD) y `gas` (`193+` ofertas + TUR BOE) con `catalog_source: "cnmc_live"`. Desactivable con `PESETA_CNMC_LIVE=off`.
+- **Rutas provinciales ultrarrápidas + `--verificar-desvio` (Branch-and-Bound):** `MitecoClient.fetch_stations_for_corridor` consulta en paralelo únicamente `FiltroProvinciaProducto` de las provincias del corredor (52 *bboxes* saneadas) junto con Valhalla FOSSGIS (`1` llamada `/route`, `~1,5 s` frío / `~0,7 s` caliente) y Photon en paralelo. Con `--verificar-desvio`, ejecuta **Branch-and-Bound exacto** (`min(litros × precio) >= mejor_coste_real`, máx. 5 paradas, `4,16` llamadas medias, óptimo global demostrado en `84%` de las 50 rutas reales testadas, `-50%` trampas `≥ 5 km`).
+- **SQLite v6 liviano autogestionado:** `PRAGMA auto_vacuum = INCREMENTAL`, JSON compacto, coordenadas a 5 decimales (~1,1 m), poda automática por TTL y topes (`cache_geocode` ≤ 200 / 30 d, `cache_routes` ≤ 100 / 7 d, `cache_pvpc` 90 d, `cache_miteco` 24 h, `cache_cnmc_lkg` solo snapshot activo) y `compact_caches()` (`~660 KB` en uso normal).
+- **Perfil unificado en CLI, TUI (`6 · Perfil`) y MCP (`10` tools):** nuevas tools `get_user_profile`, `save_user_profile` y `reset_user_profile`, más `profile_mode` (`ask` / `use_saved` / `always` / `new`) en `luz`, `gas` y `ruta`.
+- **Pulido de auditoría a ciegas y política `User-Agent`:** filtrado de red dual en `telco` (móvil Movistar en Digi convergente), `--fecha-aviso` art. 22.3 LCS y placeholder neutral `[NOMBRE_ASEGURADORA]` en `seguros baja`, cabecera `User-Agent: peseta-cli/0.4.0` en todos los clientes HTTP directos, y nueva captura `docs/screenshots/profile.svg`.
+
+Detalle histórico de la release anterior en [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) y [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
+
+## Novedades `v0.3.1` (histórico)
 
 - **Hardening integral y auditoría CNMC en vivo:** correcciones de rutas largas en Valhalla (`> 350 km`), fallback Nominatim, selección de periodo vigente y recargos de gestión ocultos en ofertas CNMC, validación de *symlinks* en cartas de baja, `pcs=0` explícito en QR de gas, cálculo legal de fechas año 0 y endurecimiento SQLite WAL (`busy_timeout=10000`). Detalle completo en [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
 - **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto DP memoizado entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
@@ -188,7 +200,7 @@ uv run --all-packages --extra ai --group evals --with https://github.com/explosi
 - **Self-hosting opcional (VPS):** `peseta-server` (FastAPI + PostGIS + Valhalla con doble pasada exacta de sentido en autovía) sigue disponible para uso intensivo configurando `PESETA_API_URL`, con guía de despliegue en [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md).
 - **Documentación y métricas técnicas:**
   - [docs/HARD_EVAL_REPORT_v0.3.1.md](docs/HARD_EVAL_REPORT_v0.3.1.md): informe técnico de hardening `v0.3.1`, auditoría forense del catálogo CNMC en vivo, estado HTTPS en Coolify y PyPI Trusted Publishing.
-  - [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md) (previos: [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
+  - [docs/RELEASE_NOTES_v0.4.0.md](docs/RELEASE_NOTES_v0.4.0.md) (previos: [v0.3.1](docs/RELEASE_NOTES_v0.3.1.md), [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
   - [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md): override Compose y guía para exponer `peseta-server` tras HTTPS en Coolify.
   - [docs/PYPI_TRUSTED_PUBLISHING.md](docs/PYPI_TRUSTED_PUBLISHING.md): configuración exacta de Trusted Publishing (OIDC) para `peseta-core` y `peseta`.
   - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, `bandit -ll` y `pip-audit`.
@@ -210,7 +222,7 @@ peseta-cli/
 ├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
 ├── docs/
 │   ├── schemas/           # 11 JSON Schemas oficiales generados desde scripts/export_schemas.py
-│   ├── screenshots/       # 6 capturas SVG TUI generadas vía scripts/generate_screenshots.py
+│   ├── screenshots/       # 7 capturas SVG TUI generadas vía scripts/generate_screenshots.py
 │   ├── ARCHITECTURE_DEEP_DIVE.md
 │   ├── BENCHMARKS.md
 │   ├── DEPLOY_COOLIFY_HTTPS.md
@@ -219,6 +231,7 @@ peseta-cli/
 │   ├── RELEASE_NOTES_v0.2.0.md
 │   ├── RELEASE_NOTES_v0.3.0.md
 │   ├── RELEASE_NOTES_v0.3.1.md
+│   ├── RELEASE_NOTES_v0.4.0.md
 │   └── SECURITY_AUDIT.md
 ├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md
 ├── tests/                 # Suite unitaria/propiedades/Pilot, integración live y evals

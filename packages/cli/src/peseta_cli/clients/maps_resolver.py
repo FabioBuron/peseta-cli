@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
+from peseta_cli import __version__
 from peseta_core.fuel.models import MapUrlParseError
 from peseta_core.maps_url import (
     is_allowed_maps_host,
@@ -38,7 +39,13 @@ def resolve_short_maps_url(
     client = http_client or httpx.Client(timeout=8.0)
     try:
         for _ in range(max_hops):
-            resp = client.get(current, follow_redirects=False)
+            resp = client.get(
+                current,
+                follow_redirects=False,
+                headers={
+                    "User-Agent": f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+                },
+            )
             if not (resp.is_redirect and "location" in resp.headers):
                 raise MapUrlParseError(
                     f"El enlace acortado {url!r} no devolvió redirección a Maps "

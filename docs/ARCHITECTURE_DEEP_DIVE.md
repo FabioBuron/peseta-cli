@@ -124,3 +124,16 @@ flowchart LR
 - **Optimizador combinatorio `peseta_core.telco`:** búsqueda exacta *branch-and-bound* (`0..10` líneas móviles) sobre 60 ofertas en 11 operadores españoles, exponiendo comparativa operador único vs *split* multioperador y separando 1er año (promos) vs cuota definitiva.
 - **Seguros `comparar` y `baja` (art. 22 LCS):** comparador interanual `compare_insurance_renewals` y generador formal `generate_cancellation_letter` con validación segura de rutas (`validate_safe_output_path`) y prioridad `PiiLeakError` (`exit 1`).
 - **Superficies unificadas:** `peseta informe --demo` (`2.163,50 EUR/año` en 5 verticales), 6 tools MCP en `stdio`, 5.ª pestaña `Telco` en Textual + 6 capturas SVG y 11 JSON Schemas versionados en `docs/schemas/`.
+
+---
+
+## 7. Arquitectura 100% Local-First (`v0.4.0`)
+
+A partir de `v0.4.0`, **`peseta` no requiere un servidor propio ni claves de API** para funcionar con datos reales en ninguno de los 5 verticales:
+
+- **Parser CNMC compartido (`packages/core/src/peseta_core/cnmc.py`) y `CnmcPublicClient`:** CLI y servidor comparten el parser puro de la API pública OpenAPI 3.0.1 de la CNMC. Una única descarga cada 24 h rellena localmente `luz` (`127+` ofertas 2.0TD) y `gas` (`193+` ofertas + TUR BOE) con `catalog_source: "cnmc_live"` y `degraded_mode: false` (`PESETA_CNMC_LIVE=off` para desactivar).
+- **Motor local de rutas rápidas (`MitecoClient.fetch_stations_for_corridor` + Valhalla FOSSGIS + Photon):** geocodificación paralela con Photon filtrada a España, descarga paralela solo de `FiltroProvinciaProducto` para las provincias intersectadas (52 *bboxes* saneadas) y `1` llamada `/route` a `valhalla1.openstreetmap.de` (con failover a espejo MITECO y rechazo de ferry).
+- **Verificación opt-in con Branch-and-Bound (`--verificar-desvio`):** sustituye la matriz `/sources_to_targets` (limitada a `150 km` en FOSSGIS) por poda exacta usando la cota inferior `litros × precio >= mejor_coste_real` (máx. `5` paradas, `preferred_side="same"`, caché `detour:...` con polilínea vacía `"[]"` y parada inmediata ante `HTTP 429`). En vías rápidas divididas se añade penalización local de margen izquierdo sin afectar a carreteras convencionales ni calles urbanas.
+- **SQLite local `user_version = 6`:** `PRAGMA auto_vacuum = INCREMENTAL` (configurado antes de `WAL` en bases nuevas), tablas `cache_geocode` (≤ 200 / 30 d) y `cache_routes` (≤ 100 / 7 d, coords a 5 dec.), `cache_pvpc` (90 d), `cache_miteco` (24 h / `all_stations` 60 min), `cache_cnmc_lkg` (solo snapshot activo) y `compact_caches()`.
+- **Interfaz unificada:** `6` pestañas en Textual (añade `6 · Perfil`), `10` tools MCP sobre `stdio` (con `profile_mode`: `ask`/`use_saved`/`always`/`new`), `7` capturas SVG reproducibles y `User-Agent` identificativo ligado a `__version__` en todos los clientes HTTP.
+- **`peseta-server` opcional:** permanece en el repositorio para quien desee auto-hospedar FastAPI + PostGIS + Valhalla detrás de `PESETA_API_URL` en escenarios de uso intensivo.

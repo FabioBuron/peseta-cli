@@ -341,9 +341,7 @@ def test_tui_profile_tab_save_reset_and_cli_guards(
 
     # CLI --politica-mcp y guards --tui / --json --tui
     runner = CliRunner()
-    res_cfg = runner.invoke(
-        app, ["perfil", "configurar", "--politica-mcp", "always", "--json"]
-    )
+    res_cfg = runner.invoke(app, ["perfil", "configurar", "--politica-mcp", "always", "--json"])
     assert res_cfg.exit_code == 0, res_cfg.output
     snap_cli = ProfileSnapshot.model_validate_json(res_cfg.stdout)
     assert snap_cli.mcp_profile_policy == "always"

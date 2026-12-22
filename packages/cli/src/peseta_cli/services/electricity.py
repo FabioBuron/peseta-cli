@@ -711,9 +711,7 @@ def run_electricity_simulation(
         if cached_cat is not None:
             snap_id, cached_src, cached_at, raw_lkg_json = cached_cat
             market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            norm_cat_src: CatalogSource = (
-                "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
-            )
+            norm_cat_src: CatalogSource = "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
             cnmc_source_label = f"sqlite:{norm_cat_src}:{snap_id}"
             catalog_source = norm_cat_src
             catalog_updated_at = cached_at

@@ -158,6 +158,29 @@ RAM tras la prueba de carga: `infra-api-1` `69,01 MiB / 512 MiB`, `infra-worker-
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `GET /v1/health` | 25 | 1 | **`534,66`** | **`1,84`** | `1,93` | `1,98` | `0,00%` |
 | `GET /v1/health` | 60 | 10 | **`520,41`** | **`16,24`** | `31,74` | `32,53` | `0,00%` |
+
+---
+
+## 6. Benchmark `v0.4.0` — Rutas locales y Branch-and-Bound (50 rutas reales en España)
+
+Comparativa real en `TMP_HOME` aislado contra `valhalla1.openstreetmap.de` (`G95E5`, `45 L`, `6,5 L/100km`, `451` llamadas HTTP espaciadas `0,95 s`, **`0` HTTP 429**, **`0` reintentos 5xx**):
+
+| Estrategia | Llamadas (mín / media / máx) | Acierto al céntimo (`≤0,01 €`) vs REF7 / ORACLE | Brecha media / máx vs REF7 | Desvío medio real | Trampas `≥5` / `≥10 km` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`S1` Lineal (`2×d`)** | `1 / 1,00 / 1` | `62%` / `62%` (`31/50`) | `0,055 €` / `0,42 €` | `3,69 km` | `12` / `5` |
+| **`S2` Top 2 fijo** | `3 / 3,00 / 3` | `84%` / `84%` (`42/50`) | `0,023 €` / `0,33 €` | `3,10 km` | `8` / `4` |
+| **`S6` Branch-and-Bound (tope 3)** | `2 / 3,32 / 4` | `92%` / `92%` (`46/50`) | `0,010 €` / `0,29 €` | `2,83 km` | `7` / `3` |
+| **`S3` Top 3 fijo** | `4 / 4,00 / 4` | `92%` / `92%` (`46/50`) | `0,010 €` / `0,29 €` | `2,83 km` | `7` / `3` |
+| **`S5` Branch-and-Bound (tope 5, adoptado)** | `2 / 4,16 / 6` | **`94%` / `94%` (`47/50`)** | **`0,004 €` / `0,08 €`** | **`2,63 km`** | **`6` / `2`** |
+| **`S4` Top 3 adaptativo** | `4 / 4,40 / 6` | `92%` / `92%` (`46/50`) | `0,005 €` / `0,08 €` | `2,65 km` | `6` / `2` |
+| **`S7` Matriz bloques + Top 1** | `3 / 4,58 / 8` | `96%` / `94%` | `0,010 €` / `0,44 €` | `2,62 km` | `6` / `2` |
+| **`S8` Matriz bloques + Top 2** | `4 / 5,58 / 9` | `98%` / `96%` | `0,001 €` / `0,04 €` | `2,50 km` | `5` / `2` |
+| **`REF7` Matriz bloques + Top 5** | `4 / 8,30 / 12` | `100%` / `98%` (`49/50`) | `0,000 €` / `0,00 €` | `2,50 km` | `5` / `2` |
+
+- **`Branch-and-Bound (tope 5)`** demostró **optimalidad global exacta en `42/50` (`84%`)** rutas (`44%` resueltas en `≤ 3` llamadas), batió a `REF7` por `-0,54 €` en *Albacete → Madrid* en solo `2` llamadas y evitó los `27` splits `HTTP 400` causados por el límite de `150 km` en `/sources_to_targets` de FOSSGIS.
+- **Latencia local `peseta ruta` (sin `--verificar-desvio`):** `~1,5 s` en frío (MITECO provincial + Photon paralelo + 1 `/route`) / `~0,7 s` en caliente (caché SQLite v6).
+- **Tamaño SQLite v6 típico (`luz` + `gas` + `ruta`):** `~660 KB`.
+- **Cold-start CLI `v0.4.0` (`.venv/bin/peseta`, 5 ejecuciones):** `--version` **`15,5 ms` media** (`14,4–17,6 ms`), `--help` **`244,9 ms` media** (`221,4–268,6 ms`), `BAD_IMPORTS: []`.
 | `POST /v1/fuel/optimize-route` | 10 | 1 | **`1,97`** | **`507,12`** | `512,57` | `512,57` | `0,00%` |
 
 *(Nota de endurecimiento: las ráfagas concurrentes de `25+` peticiones desde el gateway NAT de `infra_default` `10.0.5.1` activaron correctamente el rate limiter `429 Too Many Requests` + `Retry-After` porque `10.0.5.0/24` no se incluye por defecto en `PESETA_FORWARDED_ALLOW_IPS`, evitando spoofing desde redes Docker ajenas a `coolify` `10.0.1.0/24`.)*

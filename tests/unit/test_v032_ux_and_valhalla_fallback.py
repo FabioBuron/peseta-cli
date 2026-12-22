@@ -698,8 +698,7 @@ def test_cli_polish_conflicts_deduped_warnings_and_tui_guards(
     assert cmp_res.exit_code == 0, cmp_res.output
     assert cmp_res.stdout.count("ALERTA ART. 22.3 LCS") == 1
     assert (
-        cmp_res.stdout.count("aviso de la aseguradora") == 0
-        or cmp_res.stdout.count("Aviso:") == 0
+        cmp_res.stdout.count("aviso de la aseguradora") == 0 or cmp_res.stdout.count("Aviso:") == 0
     )
 
     # 6. JSON de póliza inválido expone el campo fallido sin filtrar el valor crudo

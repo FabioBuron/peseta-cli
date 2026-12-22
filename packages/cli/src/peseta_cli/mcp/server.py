@@ -249,9 +249,7 @@ def optimize_fuel_route(
         fuel_type=normalized_fuel,
         liters_to_refuel=Decimal(str(liters)) if liters is not None else None,
         consumption_l_per_100km=(
-            Decimal(str(consumption_l_per_100km))
-            if consumption_l_per_100km is not None
-            else None
+            Decimal(str(consumption_l_per_100km)) if consumption_l_per_100km is not None else None
         ),
         remaining_range_km=(
             Decimal(str(remaining_range_km)) if remaining_range_km is not None else None
