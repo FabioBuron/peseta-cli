@@ -3,6 +3,18 @@
     "UserProfile": {
       "description": "Perfil de usuario local persistido en SQLite para defaults coherentes.",
       "properties": {
+        "bateria_kwh": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bateria Kwh"
+        },
         "bono_social": {
           "default": "ninguno",
           "enum": [
@@ -25,6 +37,18 @@
           "title": "Carburante",
           "type": "string"
         },
+        "consumo_ev_kwh_100km": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consumo Ev Kwh 100Km"
+        },
         "consumo_l_100km": {
           "default": "6.5",
           "title": "Consumo L 100Km",
@@ -34,6 +58,25 @@
           "default": "40",
           "title": "Litros Repostaje",
           "type": "string"
+        },
+        "margen_llegada_pct": {
+          "default": 15,
+          "maximum": 50,
+          "minimum": 5,
+          "title": "Margen Llegada Pct",
+          "type": "integer"
+        },
+        "potencia_max_dc_kw": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Potencia Max Dc Kw"
         },
         "potencia_p1_kw": {
           "default": "4.6",

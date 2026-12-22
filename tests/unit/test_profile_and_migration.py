@@ -199,7 +199,23 @@ def test_cli_perfil_show_configure_reset_and_strict_validation(
     assert snap_cfg.profile.consumo_l_100km == Decimal("5.8")
     assert snap_cfg.profile.litros_repostaje == Decimal("50")
     assert snap_cfg.profile.potencia_p1_kw == Decimal("3.45")
-    assert all(src == "perfil" for src in snap_cfg.sources.values())
+    for configured_field in (
+        "territorio",
+        "bono_social",
+        "carburante",
+        "consumo_l_100km",
+        "litros_repostaje",
+        "potencia_p1_kw",
+        "potencia_p2_kw",
+    ):
+        assert snap_cfg.sources[configured_field] == "perfil"
+    for ev_field in (
+        "bateria_kwh",
+        "consumo_ev_kwh_100km",
+        "potencia_max_dc_kw",
+        "margen_llegada_pct",
+    ):
+        assert snap_cfg.sources[ev_field] == "fabrica"
 
     # 3. peseta perfil (sin subcomando) renderiza vista humana
     res_human = runner.invoke(app, ["perfil"])
