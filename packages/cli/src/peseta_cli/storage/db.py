@@ -44,11 +44,14 @@ logger = logging.getLogger("peseta_cli.storage.db")
 
 _MAX_GEOCODE_CACHE_ROWS = 200
 _MAX_ROUTE_CACHE_ROWS = 100
+_MAX_EV_CHARGER_CACHE_ROWS = 50
 _PVPC_RETENTION_DAYS = 90
 _MITECO_RETENTION_HOURS = 24
 _MITECO_ALL_STATIONS_MAX_MINUTES = 60
 _GEOCODE_RETENTION_DAYS = 30
 _ROUTE_RETENTION_DAYS = 7
+_EV_CHARGER_RETENTION_DAYS = 7
+_VALID_ANALYSIS_VERTICALS = frozenset({"luz", "gas", "ruta", "telco", "seguros"})
 
 
 def _compact_json_str(raw: str) -> str:
@@ -98,7 +101,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 6
+    SCHEMA_VERSION = 7
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -311,6 +314,45 @@ class LocalDatabase:
                         (all_cutoff,),
                     )
                 needs_compact = True
+
+            if current_version < 7:
+                profile_cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+                }
+                if profile_cols:
+                    for col_name, col_def in (
+                        ("bateria_kwh", "TEXT"),
+                        ("consumo_ev_kwh_100km", "TEXT"),
+                        ("potencia_max_dc_kw", "TEXT"),
+                        ("margen_llegada_pct", "INTEGER"),
+                    ):
+                        if col_name not in profile_cols:
+                            conn.execute(
+                                f"ALTER TABLE user_profile ADD COLUMN {col_name} {col_def}"
+                            )
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS cache_ev_chargers (
+                        cache_key TEXT PRIMARY KEY,
+                        source TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS recent_analyses (
+                        vertical TEXT PRIMARY KEY CHECK (
+                            vertical IN ('luz', 'gas', 'ruta', 'telco', 'seguros')
+                        ),
+                        executed_at TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        degraded_mode INTEGER NOT NULL DEFAULT 0,
+                        estimated_annual_savings_eur TEXT NOT NULL,
+                        summary_label TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
+                    );
+                    """
+                )
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -943,6 +985,7 @@ class LocalDatabase:
         all_cutoff = (now_dt - timedelta(minutes=_MITECO_ALL_STATIONS_MAX_MINUTES)).isoformat()
         geo_cutoff = (now_dt - timedelta(days=_GEOCODE_RETENTION_DAYS)).isoformat()
         route_cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
+        ev_cutoff = (now_dt - timedelta(days=_EV_CHARGER_RETENTION_DAYS)).isoformat()
 
         removed: dict[str, int] = {
             "cache_cnmc_lkg": 0,
@@ -950,6 +993,7 @@ class LocalDatabase:
             "cache_pvpc": 0,
             "cache_geocode": 0,
             "cache_routes": 0,
+            "cache_ev_chargers": 0,
         }
         with self._connection() as conn:
             existing_tables = {
@@ -1030,6 +1074,28 @@ class LocalDatabase:
                     ).rowcount,
                 )
                 removed["cache_routes"] = c_r1 + c_r2
+            if "cache_ev_chargers" in existing_tables:
+                c_e1 = max(
+                    0,
+                    conn.execute(
+                        "DELETE FROM cache_ev_chargers WHERE fetched_at < ?", (ev_cutoff,)
+                    ).rowcount,
+                )
+                c_e2 = max(
+                    0,
+                    conn.execute(
+                        """
+                        DELETE FROM cache_ev_chargers
+                        WHERE cache_key NOT IN (
+                            SELECT cache_key FROM cache_ev_chargers
+                            ORDER BY fetched_at DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (_MAX_EV_CHARGER_CACHE_ROWS,),
+                    ).rowcount,
+                )
+                removed["cache_ev_chargers"] = c_e1 + c_e2
 
             free_pages_row = conn.execute("PRAGMA freelist_count").fetchone()
             page_size_row = conn.execute("PRAGMA page_size").fetchone()
@@ -1086,6 +1152,197 @@ class LocalDatabase:
             with self._connection() as conn:
                 conn.execute("DELETE FROM cache_routes WHERE route_key = ?", (route_key,))
             return None
+
+    def save_ev_chargers_cache(
+        self,
+        cache_key: str,
+        *,
+        source: str,
+        payload_json: str,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Persiste cargadores EV compactos en SQLite local (máx. 50 filas, 7 d)."""
+        now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        ts_fetched = now_dt.isoformat()
+        cutoff = (now_dt - timedelta(days=_EV_CHARGER_RETENTION_DAYS)).isoformat()
+        compact = _compact_json_str(payload_json)
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_ev_chargers (cache_key, source, fetched_at, payload_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    source = excluded.source,
+                    fetched_at = excluded.fetched_at,
+                    payload_json = excluded.payload_json
+                """,
+                (cache_key, source, ts_fetched, compact),
+            )
+            conn.execute("DELETE FROM cache_ev_chargers WHERE fetched_at < ?", (cutoff,))
+            conn.execute(
+                """
+                DELETE FROM cache_ev_chargers
+                WHERE cache_key NOT IN (
+                    SELECT cache_key FROM cache_ev_chargers
+                    ORDER BY fetched_at DESC
+                    LIMIT ?
+                )
+                """,
+                (_MAX_EV_CHARGER_CACHE_ROWS,),
+            )
+
+    def _validate_or_evict_ev_chargers_json(self, cache_key: str, payload_json: str) -> str | None:
+        try:
+            json.loads(payload_json)
+            return payload_json
+        except json.JSONDecodeError:
+            logger.warning(
+                "Caché corrupta detectada en cache_ev_chargers (%s); se descarta.",
+                cache_key,
+            )
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_ev_chargers WHERE cache_key = ?", (cache_key,))
+            return None
+
+    def get_cached_ev_chargers(
+        self,
+        cache_key: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_hours: int = 24,
+    ) -> tuple[str, datetime, str] | None:
+        """Devuelve (source, fetched_at, payload_json) si no caducó."""
+        current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT source, fetched_at, payload_json
+                FROM cache_ev_chargers
+                WHERE cache_key = ?
+                """,
+                (cache_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        except ValueError:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_ev_chargers WHERE cache_key = ?", (cache_key,))
+            return None
+        if current_now - fetched > timedelta(hours=ttl_hours):
+            return None
+        valid_payload = self._validate_or_evict_ev_chargers_json(
+            cache_key, str(row["payload_json"])
+        )
+        if valid_payload is None:
+            return None
+        return str(row["source"]), fetched, valid_payload
+
+    def get_stale_ev_chargers_cache(self, cache_key: str) -> tuple[str, datetime, str] | None:
+        """Devuelve caché de cargadores EV ignorando TTL para modo degradado/offline."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT source, fetched_at, payload_json
+                FROM cache_ev_chargers
+                WHERE cache_key = ?
+                """,
+                (cache_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        except ValueError:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_ev_chargers WHERE cache_key = ?", (cache_key,))
+            return None
+        valid_payload = self._validate_or_evict_ev_chargers_json(
+            cache_key, str(row["payload_json"])
+        )
+        if valid_payload is None:
+            return None
+        return str(row["source"]), fetched, valid_payload
+
+    def save_recent_analysis(
+        self,
+        vertical: str,
+        *,
+        source: str,
+        degraded_mode: bool,
+        estimated_annual_savings_eur: Decimal,
+        summary_label: str,
+        payload_json: str,
+        executed_at: datetime | None = None,
+    ) -> None:
+        """Guarda únicamente la última ejecución de un vertical tras verificar cero PII."""
+        if vertical not in _VALID_ANALYSIS_VERTICALS:
+            raise ValueError(
+                f"Vertical inválido para recent_analyses: {vertical!r}. "
+                f"Valores válidos: {sorted(_VALID_ANALYSIS_VERTICALS)}."
+            )
+        assert_no_pii(source, context=f"sqlite:recent_analyses:{vertical}:source")
+        assert_no_pii(summary_label, context=f"sqlite:recent_analyses:{vertical}:summary")
+        assert_no_pii(payload_json, context=f"sqlite:recent_analyses:{vertical}:payload")
+        ts_exec = (executed_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        compact = _compact_json_str(payload_json)
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO recent_analyses (
+                    vertical, executed_at, source, degraded_mode,
+                    estimated_annual_savings_eur, summary_label, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(vertical) DO UPDATE SET
+                    executed_at = excluded.executed_at,
+                    source = excluded.source,
+                    degraded_mode = excluded.degraded_mode,
+                    estimated_annual_savings_eur = excluded.estimated_annual_savings_eur,
+                    summary_label = excluded.summary_label,
+                    payload_json = excluded.payload_json
+                """,
+                (
+                    vertical,
+                    ts_exec,
+                    source,
+                    int(degraded_mode),
+                    str(estimated_annual_savings_eur),
+                    summary_label,
+                    compact,
+                ),
+            )
+
+    def get_recent_analyses(self) -> dict[str, dict[str, Any]]:
+        """Recupera la última ejecución registrada por cada vertical."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT vertical, executed_at, source, degraded_mode,
+                       estimated_annual_savings_eur, summary_label, payload_json
+                FROM recent_analyses
+                ORDER BY vertical ASC
+                """
+            ).fetchall()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            vertical = str(row["vertical"])
+            result[vertical] = {
+                "vertical": vertical,
+                "executed_at": datetime.fromisoformat(str(row["executed_at"])).astimezone(UTC),
+                "source": str(row["source"]),
+                "degraded_mode": bool(row["degraded_mode"]),
+                "estimated_annual_savings_eur": Decimal(str(row["estimated_annual_savings_eur"])),
+                "summary_label": str(row["summary_label"]),
+                "payload_json": str(row["payload_json"]),
+            }
+        return result
+
+    def clear_recent_analyses(self) -> None:
+        """Elimina todas las ejecuciones recientes registradas en recent_analyses."""
+        with self._connection() as conn:
+            conn.execute("DELETE FROM recent_analyses")
 
     def save_policy_audit(
         self,
@@ -1157,7 +1414,8 @@ class LocalDatabase:
                 """
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
                        litros_repostaje, potencia_p1_kw, potencia_p2_kw,
-                       mcp_profile_policy, updated_at
+                       bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
+                       margen_llegada_pct, mcp_profile_policy, updated_at
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1170,7 +1428,7 @@ class LocalDatabase:
         for field in PROFILE_FIELDS:
             val = row[field]
             if val is not None:
-                raw_values[field] = str(val)
+                raw_values[field] = int(val) if field == "margen_llegada_pct" else str(val)
                 sources[field] = "perfil"
             else:
                 sources[field] = "fabrica"
@@ -1206,7 +1464,8 @@ class LocalDatabase:
                 """
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
                        litros_repostaje, potencia_p1_kw, potencia_p2_kw,
-                       mcp_profile_policy
+                       bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
+                       margen_llegada_pct, mcp_profile_policy
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1216,7 +1475,11 @@ class LocalDatabase:
             if existing is not None:
                 for field in PROFILE_FIELDS:
                     if existing[field] is not None:
-                        merged[field] = str(existing[field])
+                        merged[field] = (
+                            int(existing[field])
+                            if field == "margen_llegada_pct"
+                            else str(existing[field])
+                        )
                 if existing["mcp_profile_policy"] is not None:
                     existing_policy = normalize_mcp_profile_policy(
                         str(existing["mcp_profile_policy"])
@@ -1238,19 +1501,24 @@ class LocalDatabase:
                 ) from exc
 
             validated_dump = validated.model_dump()
-            stored_cols = {
-                field: (str(validated_dump[field]) if field in merged else None)
-                for field in PROFILE_FIELDS
-            }
+            stored_cols: dict[str, str | int | None] = {}
+            for field in PROFILE_FIELDS:
+                if field not in merged or validated_dump[field] is None:
+                    stored_cols[field] = None
+                elif field == "margen_llegada_pct":
+                    stored_cols[field] = int(validated_dump[field])
+                else:
+                    stored_cols[field] = str(validated_dump[field])
             now_iso = datetime.now(UTC).isoformat()
             conn.execute(
                 """
                 INSERT INTO user_profile (
                     id, territorio, bono_social, carburante, consumo_l_100km,
                     litros_repostaje, potencia_p1_kw, potencia_p2_kw,
-                    mcp_profile_policy, updated_at
+                    bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
+                    margen_llegada_pct, mcp_profile_policy, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     territorio = excluded.territorio,
                     bono_social = excluded.bono_social,
@@ -1259,6 +1527,10 @@ class LocalDatabase:
                     litros_repostaje = excluded.litros_repostaje,
                     potencia_p1_kw = excluded.potencia_p1_kw,
                     potencia_p2_kw = excluded.potencia_p2_kw,
+                    bateria_kwh = excluded.bateria_kwh,
+                    consumo_ev_kwh_100km = excluded.consumo_ev_kwh_100km,
+                    potencia_max_dc_kw = excluded.potencia_max_dc_kw,
+                    margen_llegada_pct = excluded.margen_llegada_pct,
                     mcp_profile_policy = excluded.mcp_profile_policy,
                     updated_at = excluded.updated_at
                 """,
@@ -1270,6 +1542,10 @@ class LocalDatabase:
                     stored_cols["litros_repostaje"],
                     stored_cols["potencia_p1_kw"],
                     stored_cols["potencia_p2_kw"],
+                    stored_cols["bateria_kwh"],
+                    stored_cols["consumo_ev_kwh_100km"],
+                    stored_cols["potencia_max_dc_kw"],
+                    stored_cols["margen_llegada_pct"],
                     resolved_policy,
                     now_iso,
                 ),
