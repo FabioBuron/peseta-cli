@@ -286,8 +286,14 @@ def _load_policy_from_json(path: Path) -> InsurancePolicyExtracted:
     try:
         return InsurancePolicyExtracted.model_validate(target_payload)
     except ValidationError as exc:
+        details = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc']) or 'root'}: {err['msg']}"
+            for err in exc.errors()[:3]
+        )
+        suffix = " (...)" if exc.error_count() > 3 else ""
         raise InsuranceError(
-            f"Esquema de póliza inválido en '{path}': {exc.error_count()} errores."
+            f"Esquema de póliza inválido en '{path}': {exc.error_count()} error(es) "
+            f"[{details}{suffix}]."
         ) from exc
 
 
@@ -530,6 +536,7 @@ def run_insurance_cancellation_letter(
     ramo: str = "auto",
     expiry_date: date,
     reference_date: date | None = None,
+    notice_date: date | None = None,
     reason: str | None = None,
     delivery_channel: DeliveryChannel = "burofax",
     save_to: Path | None = None,
@@ -545,6 +552,7 @@ def run_insurance_cancellation_letter(
         ramo=norm_ramo,
         expiry_date=expiry_date,
         reference_date=reference_date,
+        notice_date=notice_date,
         reason=(reason or "no renovación al vencimiento").strip(),
         delivery_channel=delivery_channel,
     )

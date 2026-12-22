@@ -131,6 +131,10 @@ def parse_miteco_stations(payload: dict[str, Any]) -> list[MitecoStation]:
                 prices=prices,
             )
         )
+    if not stations:
+        raise ValueError(
+            "Respuesta MITECO sin estaciones válidas (ListaEESSPrecio vacío o corrupto)."
+        )
     return stations
 
 

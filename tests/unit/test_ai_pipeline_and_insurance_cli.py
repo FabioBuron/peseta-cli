@@ -418,7 +418,7 @@ def test_tui_demo_navigates_all_three_tabs_and_renders_insurance() -> None:
             excl_panel_quote = str(tui.query_one("#ins-exclusions-panel", Static).render())
             assert "DirectLow Seguros" in detail_panel
             assert "pág. 4" in excl_panel_quote
-            assert "HIGH" in excl_panel_quote
+            assert "ALTA" in excl_panel_quote
 
             await pilot.press("1")
             await pilot.pause()

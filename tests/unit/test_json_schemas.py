@@ -62,7 +62,7 @@ def test_cli_demo_json_outputs_validate_against_versioned_schemas(
 
 
 def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas() -> None:
-    """Las 6 tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
+    """Las 7 tools MCP validan frente a mcp.schema.json y su esquema vertical correspondiente."""
     mcp_schema = _load_schema("mcp.schema.json")
     tool_vertical_schemas = (
         ("simulate_electricity_20td", "electricity.schema.json"),
@@ -71,6 +71,7 @@ def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas() -> None:
         ("optimize_telco_bundle", "telco.schema.json"),
         ("audit_insurance_policies", "insurance.schema.json"),
         ("compare_insurance_renewals", "insurance_renewal.schema.json"),
+        ("generate_cancellation_letter", "cancellation.schema.json"),
     )
 
     async def _exercise() -> None:

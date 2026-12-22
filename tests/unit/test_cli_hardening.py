@@ -117,6 +117,7 @@ def test_cli_validation_and_error_exit_codes_without_raw_tracebacks(
     # Errores de dominio o infraestructura previsibles -> código 1 sin traceback crudo.
     monkeypatch.delenv("PESETA_API_URL", raising=False)
     monkeypatch.delenv("ORS_API_KEY", raising=False)
+    monkeypatch.setenv("PESETA_VALHALLA_URL", "off")
     bad_qr = runner.invoke(app, ["electricity", "simulate", "--qr", "https://no-cnmc.example/bad"])
     assert bad_qr.exit_code == 1
     assert "Traceback" not in bad_qr.output

@@ -243,12 +243,13 @@ def test_fuel_vps_down_ors_miteco_fallback_and_cache_ttl(tmp_path: Path) -> None
     assert miteco_calls == 1
     assert "sqlite_cache:miteco" in bundle2.result.source
 
-    # Sin VPS ni ORS_API_KEY devuelve error accionable
+    # Sin VPS, ORS_API_KEY ni Valhalla devuelve error accionable
     with pytest.raises(FuelError, match="ORS_API_KEY"):
         run_fuel_optimization(
             origin="40.416775,-3.703790",
             destination="39.469907,-0.376288",
             ors_api_key="",
+            valhalla_url="",
         )
 
 

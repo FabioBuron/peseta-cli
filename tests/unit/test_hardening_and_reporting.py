@@ -36,7 +36,7 @@ def test_tui_responsive_layout_help_modal_and_global_summary(
         async with tui.run_test(size=term_size) as pilot:
             await pilot.pause()
             summary = str(tui.query_one("#global-summary-bar", Static).render())
-            assert "Ahorro anual combinado" in summary
+            assert "Ahorro anual:" in summary
             assert "DEMO OFFLINE" in summary
             assert "? Ayuda" in summary
 

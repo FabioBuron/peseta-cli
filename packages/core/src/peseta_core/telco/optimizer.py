@@ -15,6 +15,7 @@ from peseta_core.telco.models import (
     TelcoCombination,
     TelcoError,
     TelcoLineAssignment,
+    TelcoNetwork,
     TelcoOptimizationOutput,
     TelcoOptimizationRequest,
     TelcoStrategyKind,
@@ -375,6 +376,20 @@ def _solve_lines_for_base(
     return assignments, max_perm
 
 
+def _offer_matches_network_filters(
+    offer: TelcoTariffOffer,
+    *,
+    allowed: set[TelcoNetwork],
+    excluded: set[TelcoNetwork],
+) -> bool:
+    used = offer.effective_networks()
+    if excluded and (used & excluded):
+        return False
+    if allowed:
+        return bool(used) and used.issubset(allowed)
+    return True
+
+
 def optimize_telco_bundle(
     request: TelcoOptimizationRequest,
     offers: Sequence[TelcoTariffOffer],
@@ -389,11 +404,18 @@ def optimize_telco_bundle(
     allowed_networks = set(request.networks)
     if "masorange" in allowed_networks:
         allowed_networks.add("orange")
+    excluded_networks = set(request.excluded_networks)
+    if "masorange" in excluded_networks:
+        excluded_networks.add("orange")
     eligible = [
         o
         for o in offers
         if (not request.no_permanence_only or o.permanence_months == 0)
-        and (not allowed_networks or (o.network is not None and o.network in allowed_networks))
+        and _offer_matches_network_filters(
+            o,
+            allowed=allowed_networks,
+            excluded=excluded_networks,
+        )
     ]
     mobile_offers = [o for o in eligible if o.kind == "mobile_only"]
     base_offers = [
@@ -570,7 +592,7 @@ def optimize_telco_bundle(
     if not candidates_by_id:
         raise TelcoError(
             "Ninguna combinación de fibra/móvil cumple los requisitos indicados "
-            "(velocidad, GB, fijo, 5G o sin permanencia)."
+            "(velocidad, GB, fijo, 5G, red física o sin permanencia)."
         )
 
     ranked = sorted(candidates_by_id.values(), key=_combo_sort_key)
@@ -604,6 +626,10 @@ def optimize_telco_bundle(
     ]
     if request.networks:
         assumptions.append(f"Filtro de red física aplicado (--red): {', '.join(request.networks)}.")
+    if request.excluded_networks:
+        assumptions.append(
+            f"Redes físicas excluidas (--excluir-red): {', '.join(request.excluded_networks)}."
+        )
     if request.single_operator_only:
         assumptions.append("Solo combinaciones de un único operador (--solo-un-operador).")
     if request.current_monthly_eur is None:
