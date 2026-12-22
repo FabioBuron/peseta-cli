@@ -548,6 +548,28 @@ def test_miteco_margen_and_side_of_road_heuristic(tmp_path: Path) -> None:
         lon=-3.49,  # ~0.8 km del origen (< 3 km)
         prices={"G95E5": Decimal("1.490")},
     )
+    st_road_km_left = MitecoStation(
+        station_id="ST-CTRA",
+        rotulo="CTRA_VALENCIA",
+        municipality="Zaragoza",
+        province="ZARAGOZA",
+        address="CARRETERA VALENCIA KM. 8,8",
+        margen="I",
+        lat=40.00063,  # ~70 m norte (izquierda en sentido este)
+        lon=-3.0,
+        prices={"G95E5": Decimal("1.490")},
+    )
+    st_street_left = MitecoStation(
+        station_id="ST-CALLE",
+        rotulo="URBANA_IZQ",
+        municipality="Santander",
+        province="CANTABRIA",
+        address="CALLE FAUSTINO CAVADAS, 32",
+        margen="I",
+        lat=40.00063,  # ~70 m norte (izquierda en sentido este)
+        lon=-3.0,
+        prices={"G95E5": Decimal("1.490")},
+    )
 
     req = FuelRouteRequest(
         origin="O",
@@ -560,18 +582,27 @@ def test_miteco_margen_and_side_of_road_heuristic(tmp_path: Path) -> None:
         c.station_id: c
         for c in _project_miteco_stations_on_corridor(
             request=req,
-            stations=[st_north, st_south, st_urban_left, st_origin_left],
+            stations=[
+                st_north,
+                st_south,
+                st_urban_left,
+                st_origin_left,
+                st_road_km_left,
+                st_street_left,
+            ],
             polyline=poly_east,
             dist_km=Decimal("85.0"),
             apply_side_heuristic=True,
         )
     }
-    # En sentido este: ST-N (izq) penalizada +14 km / +11 min; ST-S (der), ST-URB y ST-ORIG no
+    # Solo ST-N (autovía dividida a la izquierda) recibe penalización +14 km / +11 min
     assert east_cands["ST-N"].extra_km >= Decimal("14.00")
     assert east_cands["ST-N"].extra_min >= Decimal("11.0")
     assert east_cands["ST-S"].extra_km < Decimal("1.00")
     assert east_cands["ST-URB"].extra_km < Decimal("1.00")
     assert east_cands["ST-ORIG"].extra_km < Decimal("1.00")
+    assert east_cands["ST-CTRA"].extra_km < Decimal("1.00")
+    assert east_cands["ST-CALLE"].extra_km < Decimal("1.00")
 
     # Sin heurística (comportamiento antiguo): ninguna penalizada
     east_old = {
@@ -761,7 +792,8 @@ def test_verify_detour_valhalla_top3_cache_429_and_wiring(
     assert res_heur.result.best_stop.station_id == "S1"
     avg_all = res_heur.result.corridor_avg_price_eur_l
 
-    # Con verify_detour=True caza la trampa de +22 km en S1 y promociona S2 preservando media
+    # Branch-and-Bound caza la trampa de S1 (+22 km -> 61.73 €), confirma S2 (60.05 €)
+    # y corta en exactamente 2 llamadas porque lb(S3)=60.80 € >= 60.05 € (óptimo global).
     res_ver = run_fuel_optimization(
         origin="40.0,-3.5",
         destination="40.0,-2.5",
@@ -772,18 +804,18 @@ def test_verify_detour_valhalla_top3_cache_429_and_wiring(
         valhalla_http_client=val_client,
         miteco_client=mit_client,
     )
-    assert len(detour_calls) == 3
+    assert len(detour_calls) == 2
     assert res_ver.result.best_stop is not None
     assert res_ver.result.best_stop.station_id == "S2"
     assert res_ver.result.corridor_avg_price_eur_l == avg_all
-    assert any("verificados en Valhalla (Top 3" in a for a in res_ver.result.assumptions)
+    assert any("óptimo global demostrado" in a for a in res_ver.result.assumptions)
     assert not any("heurística local" in w for w in res_ver.result.warnings)
 
     with db._connection() as conn:
         detour_rows = conn.execute(
             "SELECT polyline_json FROM cache_routes WHERE route_key LIKE 'detour:%'"
         ).fetchall()
-    assert len(detour_rows) == 3
+    assert len(detour_rows) == 2
     assert all(str(r[0]) == "[]" for r in detour_rows)
 
     # Segunda ejecución: 0 llamadas HTTP extra (todo desde caché SQLite)
@@ -797,9 +829,82 @@ def test_verify_detour_valhalla_top3_cache_429_and_wiring(
         valhalla_http_client=val_client,
         miteco_client=mit_client,
     )
-    assert len(detour_calls) == 3
+    assert len(detour_calls) == 2
     assert res_ver2.result.best_stop is not None
     assert res_ver2.result.best_stop.station_id == "S2"
+
+    # Precios muy apretados con desvíos de +8 km: B&B llega hasta el tope max_calls=5 sin pasarse
+    tight_calls = 0
+
+    def tight_val_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal tight_calls
+        body = json.loads(req.content.decode("utf-8"))
+        if len(body["locations"]) == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "trip": {
+                        "summary": {"length": base_len_km, "time": base_time_s, "has_ferry": False},
+                        "legs": [{"summary": {"has_ferry": False}, "shape": shape}],
+                    }
+                },
+            )
+        tight_calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "trip": {
+                    "summary": {
+                        "length": base_len_km + 8.0,
+                        "time": base_time_s + 420.0,
+                        "has_ferry": False,
+                    },
+                    "legs": [{"summary": {"has_ferry": False}}],
+                }
+            },
+        )
+
+    def tight_mit_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "Fecha": "22/12/2026 12:00:00",
+                "ListaEESSPrecio": [
+                    {
+                        "IDEESS": f"T{i}",
+                        "Rótulo": f"TIGHT_{i}",
+                        "Municipio": "M",
+                        "Provincia": "CUENCA",
+                        "Dirección": "AUTOVIA A-3",
+                        "Horario": "L-D: 24H",
+                        "Margen": "D",
+                        "Latitud": "39,99937",
+                        "Longitud (WGS84)": f"-{3.10 - i * 0.05:.2f}".replace(".", ","),
+                        "PrecioProducto": f"1,50{i}",
+                    }
+                    for i in range(6)
+                ],
+            },
+        )
+
+    db_tight = LocalDatabase(tmp_path / "verify_tight.db")
+    res_tight = run_fuel_optimization(
+        origin="40.0,-3.5",
+        destination="40.0,-2.5",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+        db=db_tight,
+        verify_detour=True,
+        valhalla_http_client=httpx.Client(transport=httpx.MockTransport(tight_val_handler)),
+        miteco_client=MitecoClient(
+            db=db_tight, http_client=httpx.Client(transport=httpx.MockTransport(tight_mit_handler))
+        ),
+    )
+    assert tight_calls == 5
+    assert res_tight.result.best_stop is not None
+    assert res_tight.result.best_stop.station_id == "T0"
+    assert not any("óptimo global demostrado" in a for a in res_tight.result.assumptions)
+    assert any("Branch-and-Bound, Top 5" in a for a in res_tight.result.assumptions)
 
     # Si Valhalla responde HTTP 429, corta inmediatamente y degrada con warning claro
     calls_429 = 0

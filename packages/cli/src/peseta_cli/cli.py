@@ -1343,8 +1343,8 @@ def ruta_command(
             "--verificar-desvio",
             "--verify-detour",
             help=(
-                "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
-                "(con caché SQLite)."
+                "Verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound, máx. 5, caché SQLite)."
             ),
         ),
     ] = False,
@@ -1449,8 +1449,8 @@ def optimize_fuel_command(
         typer.Option(
             "--verify-detour",
             help=(
-                "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
-                "(con caché SQLite)."
+                "Verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound, máx. 5, caché SQLite)."
             ),
         ),
     ] = False,

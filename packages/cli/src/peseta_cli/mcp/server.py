@@ -215,8 +215,9 @@ def optimize_fuel_route(
         bool,
         Field(
             description=(
-                "Si es True, verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
-                "(preferred_side='same') reutilizando la caché SQLite."
+                "Si es True, verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound, máx. 5 paradas con parada temprana, preferred_side='same') "
+                "reutilizando la caché SQLite."
             )
         ),
     ] = False,

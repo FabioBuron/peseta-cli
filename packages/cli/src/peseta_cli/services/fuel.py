@@ -51,10 +51,6 @@ _DIVIDED_HIGHWAY_ADDR_RE = re.compile(
     r"EX-A\d|CL-\d{3}|RM-\d{1,2}|CV-\d{2,3})\b",
     re.IGNORECASE,
 )
-_ROAD_KM_ADDR_RE = re.compile(
-    r"(?:\bKM\.?\b|\bP\.?K\.?\b|\bCR?TA\.?\b|\bCARRETERA\b|\bN-[IVX\d]+)",
-    re.IGNORECASE,
-)
 _OPPOSITE_CARRIAGEWAY_PENALTY_KM = Decimal("14.00")
 _OPPOSITE_CARRIAGEWAY_PENALTY_MIN = Decimal("11.0")
 _PUBLIC_VALHALLA_DETOUR_SPACING_S = 0.35
@@ -351,10 +347,9 @@ def _verify_top_candidates_with_valhalla(
     is_public_fossgis: bool,
     db: LocalDatabase,
     valhalla_http_client: httpx.Client | None,
-    top_k: int = 3,
     max_calls: int = 5,
-) -> tuple[list[StationCandidate], int, list[str]]:
-    """Verifica el desvío real del Top 3 (hasta 5 adaptativo) vía Valhalla /route."""
+) -> tuple[list[StationCandidate], int, bool, list[str]]:
+    """Verifica desvíos reales en Valhalla con Branch-and-Bound exacto (máx. 5 paradas)."""
     import httpx
 
     pre_res = optimize_fuel_stops(
@@ -368,19 +363,23 @@ def _verify_top_candidates_with_valhalla(
         candidates=all_candidates,
         remaining_range_km=request.remaining_range_km,
         time_value_eur_h=request.time_value_eur_h,
-        max_stops=max_calls,
+        max_stops=len(all_candidates),
     )
-    pre_ranked = pre_res.stops[:max_calls]
-    if not pre_ranked:
-        return all_candidates, 0, []
-
     by_id = {c.station_id: c for c in all_candidates}
+    all_reachable = [by_id[s.station_id] for s in pre_res.stops if s.station_id in by_id]
+    if not all_reachable:
+        return all_candidates, 0, False, []
+
+    # Cota inferior estricta: coste del repostaje suponiendo 0 km de desvío.
+    lb_by_id = {
+        c.station_id: round_eur(request.liters_to_refuel * c.price_eur_l) for c in all_reachable
+    }
     wp_part = (
         "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
     )
     verified: list[StationCandidate] = []
-    best_verified_extra_km: Decimal | None = None
     best_verified_net_cost: Decimal | None = None
+    proved_optimal = False
     verify_warnings: list[str] = []
     live_calls = 0
     rate_limited = False
@@ -389,22 +388,7 @@ def _verify_top_candidates_with_valhalla(
     owns_val = valhalla_http_client is None
     client = valhalla_http_client or httpx.Client(timeout=20.0)
     try:
-        for idx, pre_stop in enumerate(pre_ranked):
-            if idx >= top_k:
-                should_expand = (
-                    best_verified_extra_km is not None
-                    and best_verified_extra_km > Decimal("5.00")
-                ) or (
-                    best_verified_net_cost is not None
-                    and best_verified_net_cost > pre_stop.net_cost_eur
-                )
-                if not should_expand:
-                    break
-
-            cand = by_id.get(pre_stop.station_id)
-            if cand is None:
-                continue
-
+        for idx, cand in enumerate(all_reachable[:max_calls]):
             detour_key = (
                 f"detour:{safe_valhalla_url}:"
                 f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
@@ -440,7 +424,9 @@ def _verify_top_candidates_with_valhalla(
             updated = cand.model_copy(update={"extra_km": extra_km, "extra_min": extra_min})
             verified.append(updated)
 
-            detour_fuel_l = (extra_km / Decimal("100")) * request.consumption_l_per_100km
+            detour_fuel_l = (
+                (extra_km / Decimal("100")) * request.consumption_l_per_100km
+            ).quantize(Decimal("0.001"))
             net_cost = (
                 round_eur(request.liters_to_refuel * updated.price_eur_l)
                 + round_eur(detour_fuel_l * updated.price_eur_l)
@@ -448,7 +434,14 @@ def _verify_top_candidates_with_valhalla(
             )
             if best_verified_net_cost is None or net_cost < best_verified_net_cost:
                 best_verified_net_cost = net_cost
-                best_verified_extra_km = extra_km
+
+            remaining = all_reachable[idx + 1 :]
+            if not had_partial_error and (
+                not remaining
+                or min(lb_by_id[r.station_id] for r in remaining) >= best_verified_net_cost
+            ):
+                proved_optimal = True
+                break
     finally:
         if owns_val:
             client.close()
@@ -458,18 +451,20 @@ def _verify_top_candidates_with_valhalla(
             "No se pudo verificar el desvío real en Valhalla (límite o error temporal); "
             "mostrando estimación local."
         )
-        return all_candidates, 0, verify_warnings
+        return all_candidates, 0, False, verify_warnings
 
     if rate_limited:
+        proved_optimal = False
         verify_warnings.append(
             f"Valhalla limitó temporalmente (HTTP 429) tras verificar {len(verified)} parada(s)."
         )
     elif had_partial_error:
+        proved_optimal = False
         verify_warnings.append(
             "Alguna parada candidata no pudo verificarse en Valhalla y se excluyó "
             "del Top verificado."
         )
-    return verified, len(verified), verify_warnings
+    return verified, len(verified), proved_optimal, verify_warnings
 
 
 def _downsample_polyline_indexed(
@@ -565,7 +560,7 @@ def _is_likely_opposite_carriageway(
     dist_from_origin_km: Decimal,
     total_dist_km: Decimal,
 ) -> bool:
-    """Detecta estaciones pegadas al margen izquierdo de una vía interurbana."""
+    """Detecta estaciones pegadas al margen izquierdo de una vía rápida dividida."""
     if total_dist_km < Decimal("15.0"):
         return False
     if dist_from_origin_km < Decimal("3.0") or (total_dist_km - dist_from_origin_km) < Decimal(
@@ -574,12 +569,7 @@ def _is_likely_opposite_carriageway(
         return False
     if not (-220.0 <= signed_m <= -15.0):
         return False
-    abs_m = abs(signed_m)
-    if _DIVIDED_HIGHWAY_ADDR_RE.search(address):
-        return True
-    if margen in {"D", "I"} and abs_m <= 180.0:
-        return True
-    return bool(_ROAD_KM_ADDR_RE.search(address) and abs_m <= 150.0)
+    return bool(_DIVIDED_HIGHWAY_ADDR_RE.search(address))
 
 
 def _project_miteco_stations_on_corridor(
@@ -1069,12 +1059,18 @@ def _run_valhalla_direct_fallback(
     corridor_avg_price: Decimal | None = None
     eval_candidates = candidates
     verified_count = 0
+    proved_optimal = False
     verify_warnings: list[str] = []
     if verify_detour and candidates:
         corridor_avg_price = (
             sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
         ).quantize(Decimal("0.0001"))
-        eval_candidates, verified_count, verify_warnings = _verify_top_candidates_with_valhalla(
+        (
+            eval_candidates,
+            verified_count,
+            proved_optimal,
+            verify_warnings,
+        ) = _verify_top_candidates_with_valhalla(
             all_candidates=candidates,
             request=request,
             origin_pt=origin_pt,
@@ -1088,30 +1084,39 @@ def _run_valhalla_direct_fallback(
             valhalla_http_client=valhalla_http_client,
         )
 
-    if verified_count > 0 and not verify_warnings:
+    if verified_count > 0 and not verify_warnings and proved_optimal:
         detour_assumption = (
             f"Desvío real y sentido de calzada verificados en Valhalla "
-            f"(Top {verified_count}, preferred_side=same)."
+            f"(Branch-and-Bound, {verified_count} parada(s), óptimo global demostrado, "
+            f"preferred_side=same)."
         )
         side_warning: str | None = None
+    elif verified_count > 0 and not verify_warnings:
+        detour_assumption = (
+            f"Desvío real y sentido de calzada verificados en Valhalla "
+            f"(Branch-and-Bound, Top {verified_count}, preferred_side=same)."
+        )
+        side_warning = None
     elif verified_count > 0:
         detour_assumption = (
             f"Desvío real y sentido de calzada verificados parcialmente en Valhalla "
-            f"(Top {verified_count}, preferred_side=same)."
+            f"({verified_count} parada(s), preferred_side=same)."
         )
         side_warning = None
     else:
         detour_assumption = (
             "Desvío estimado localmente (2x distancia al corredor + heurística de sentido de "
-            "calzada por margen MITECO y lado de la vía)."
+            "calzada en vías rápidas divididas)."
         )
         side_warning = (
             "Fallback sin VPS (Valhalla directo + MITECO): sentido de calzada estimado por "
-            "heurística local; usa --verificar-desvio para comprobar el desvío real del Top 3."
+            "heurística local; usa --verificar-desvio para comprobar el desvío real en Valhalla "
+            "(parada temprana, máx. 5)."
             if vps_fallback
             else (
                 "Modo local (Valhalla + MITECO): sentido de calzada estimado por heurística "
-                "local; usa --verificar-desvio para comprobar el desvío real del Top 3."
+                "local; usa --verificar-desvio para comprobar el desvío real en Valhalla "
+                "(parada temprana, máx. 5)."
             )
         )
 
