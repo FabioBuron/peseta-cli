@@ -442,3 +442,412 @@ def test_ui_hides_vps_and_peseta_api_url_by_default(
             assert "VPS" not in body
 
     asyncio.run(_exercise())
+
+
+def test_miteco_margen_and_side_of_road_heuristic(tmp_path: Path) -> None:
+    """Preserva Margen (D/I/N) y penaliza solo estaciones en margen izquierdo de vía rápida."""
+    from peseta_cli.clients.miteco import (
+        MitecoStation,
+        _compact_miteco_payload,
+        parse_miteco_stations,
+    )
+    from peseta_cli.services.fuel import _project_miteco_stations_on_corridor
+    from peseta_core.fuel import FuelRouteRequest
+
+    raw_payload = {
+        "Fecha": "22/12/2026 12:00:00",
+        "ListaEESSPrecio": [
+            {
+                "IDEESS": "MD1",
+                "Rótulo": "IZQ",
+                "Municipio": "Tarancón",
+                "Provincia": "CUENCA",
+                "Dirección": "AUTOVIA A-3 KM. 121",
+                "Horario": "L-D: 24H",
+                "Margen": "i",
+                "Latitud": "40,0000",
+                "Longitud (WGS84)": "-3,0000",
+                "PrecioProducto": "1,490",
+            },
+            {
+                "IDEESS": "MD2",
+                "Rótulo": "OLD_CACHE",
+                "Municipio": "Tarancón",
+                "Provincia": "CUENCA",
+                "Dirección": "C/ MAYOR",
+                "Horario": "L-D: 24H",
+                "Latitud": "40,0000",
+                "Longitud (WGS84)": "-3,0000",
+                "PrecioProducto": "1,520",
+            },
+            {
+                "IDEESS": "MD3",
+                "Rótulo": "DER",
+                "Municipio": "Tarancón",
+                "Provincia": "CUENCA",
+                "Dirección": "AUTOVIA A-3 KM. 121",
+                "Horario": "L-D: 24H",
+                "Margen": "D",
+                "Latitud": "40,0000",
+                "Longitud (WGS84)": "-3,0000",
+                "PrecioProducto": "1,520",
+            },
+        ],
+    }
+    compact = _compact_miteco_payload(raw_payload, fixed_fuel_type="G95E5")
+    parsed = parse_miteco_stations(compact, fixed_fuel_type="G95E5")
+    assert [s.margen for s in parsed] == ["I", "N", "D"]
+
+    # Polilínea recta oeste -> este (lat=40.0): norte (+lat) es IZQUIERDA, sur (-lat) es DERECHA
+    poly_east = [(40.0, -3.5 + i * 0.01) for i in range(101)]
+    # Polilínea vuelta este -> oeste: norte (+lat) pasa a ser DERECHA, sur (-lat) es IZQUIERDA
+    poly_west = list(reversed(poly_east))
+
+    # 0.00063 deg lat ~ 70 m
+    st_north = MitecoStation(
+        station_id="ST-N",
+        rotulo="NORTE",
+        municipality="X",
+        province="CUENCA",
+        address="AUTOVIA A-3 KM 121",
+        margen="I",
+        lat=40.00063,
+        lon=-3.0,
+        prices={"G95E5": Decimal("1.480")},
+    )
+    st_south = MitecoStation(
+        station_id="ST-S",
+        rotulo="SUR",
+        municipality="X",
+        province="CUENCA",
+        address="AUTOVIA A-3 KM 121",
+        margen="D",
+        lat=39.99937,
+        lon=-3.0,
+        prices={"G95E5": Decimal("1.520")},
+    )
+    st_urban_left = MitecoStation(
+        station_id="ST-URB",
+        rotulo="POLIGONO",
+        municipality="X",
+        province="CUENCA",
+        address="POLIGONO INDUSTRIAL PARCELA 4",
+        margen="N",
+        lat=40.00135,  # ~150 m norte (izquierda en sentido este)
+        lon=-3.0,
+        prices={"G95E5": Decimal("1.490")},
+    )
+    st_origin_left = MitecoStation(
+        station_id="ST-ORIG",
+        rotulo="SALIDA",
+        municipality="X",
+        province="CUENCA",
+        address="AUTOVIA A-3 KM 1",
+        margen="I",
+        lat=40.00063,
+        lon=-3.49,  # ~0.8 km del origen (< 3 km)
+        prices={"G95E5": Decimal("1.490")},
+    )
+
+    req = FuelRouteRequest(
+        origin="O",
+        destination="D",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+    )
+
+    east_cands = {
+        c.station_id: c
+        for c in _project_miteco_stations_on_corridor(
+            request=req,
+            stations=[st_north, st_south, st_urban_left, st_origin_left],
+            polyline=poly_east,
+            dist_km=Decimal("85.0"),
+            apply_side_heuristic=True,
+        )
+    }
+    # En sentido este: ST-N (izq) penalizada +14 km / +11 min; ST-S (der), ST-URB y ST-ORIG no
+    assert east_cands["ST-N"].extra_km >= Decimal("14.00")
+    assert east_cands["ST-N"].extra_min >= Decimal("11.0")
+    assert east_cands["ST-S"].extra_km < Decimal("1.00")
+    assert east_cands["ST-URB"].extra_km < Decimal("1.00")
+    assert east_cands["ST-ORIG"].extra_km < Decimal("1.00")
+
+    # Sin heurística (comportamiento antiguo): ninguna penalizada
+    east_old = {
+        c.station_id: c
+        for c in _project_miteco_stations_on_corridor(
+            request=req,
+            stations=[st_north, st_south],
+            polyline=poly_east,
+            dist_km=Decimal("85.0"),
+            apply_side_heuristic=False,
+        )
+    }
+    assert east_old["ST-N"].extra_km < Decimal("1.00")
+
+    # En sentido oeste: se invierte — ahora ST-S (sur) está a la izquierda y es penalizada
+    west_cands = {
+        c.station_id: c
+        for c in _project_miteco_stations_on_corridor(
+            request=req,
+            stations=[st_north, st_south],
+            polyline=poly_west,
+            dist_km=Decimal("85.0"),
+            apply_side_heuristic=True,
+        )
+    }
+    assert west_cands["ST-S"].extra_km >= Decimal("14.00")
+    assert west_cands["ST-N"].extra_km < Decimal("1.00")
+
+
+def test_verify_detour_valhalla_top3_cache_429_and_wiring(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """verify_detour envía break/same, caza trampa derecha, cachea vacío y degrada en 429."""
+    import asyncio
+
+    from typer.testing import CliRunner
+
+    from peseta_cli.cli import app
+    from peseta_cli.mcp import create_mcp_server
+
+    monkeypatch.delenv("PESETA_API_URL", raising=False)
+    monkeypatch.delenv("ORS_API_KEY", raising=False)
+
+    def encode_poly6(coords: list[tuple[float, float]]) -> str:
+        out: list[str] = []
+        p_lat = p_lon = 0
+        for lat, lon in coords:
+            li, lo = round(lat * 1_000_000), round(lon * 1_000_000)
+            for v in (li - p_lat, lo - p_lon):
+                v = ~(v << 1) if v < 0 else (v << 1)
+                while v >= 0x20:
+                    out.append(chr((0x20 | (v & 0x1F)) + 63))
+                    v >>= 5
+                out.append(chr(v + 63))
+            p_lat, p_lon = li, lo
+        return "".join(out)
+
+    poly = [(40.0, -3.5 + i * 0.01) for i in range(101)]
+    shape = encode_poly6(poly)
+    base_len_km = 85.0
+    base_time_s = 3000.0
+    detour_calls: list[dict[str, Any]] = []
+
+    def val_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        locs = body["locations"]
+        if len(locs) == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "trip": {
+                        "summary": {"length": base_len_km, "time": base_time_s, "has_ferry": False},
+                        "legs": [{"summary": {"has_ferry": False}, "shape": shape}],
+                    }
+                },
+            )
+        detour_calls.append(body)
+        stop = locs[1]
+        assert stop["type"] == "break"
+        assert stop["preferred_side"] == "same"
+        # S1 (la más barata, a la derecha) resulta ser trampa de +22 km
+        if abs(stop["lon"] - (-3.00)) < 1e-4:
+            return httpx.Response(
+                200,
+                json={
+                    "trip": {
+                        "summary": {
+                            "length": base_len_km + 22.0,
+                            "time": base_time_s + 960.0,
+                            "has_ferry": False,
+                        },
+                        "legs": [{"summary": {"has_ferry": False}}],
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "trip": {
+                    "summary": {
+                        "length": base_len_km + 0.5,
+                        "time": base_time_s + 120.0,
+                        "has_ferry": False,
+                    },
+                    "legs": [{"summary": {"has_ferry": False}}],
+                }
+            },
+        )
+
+    def mit_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "Fecha": "22/12/2026 12:00:00",
+                "ListaEESSPrecio": [
+                    {
+                        "IDEESS": "S1",
+                        "Rótulo": "TRAMPA_DER",
+                        "Municipio": "M1",
+                        "Provincia": "CUENCA",
+                        "Dirección": "AUTOVIA A-3 KM 100",
+                        "Horario": "L-D: 24H",
+                        "Margen": "D",
+                        "Latitud": "39,99937",
+                        "Longitud (WGS84)": "-3,00000",
+                        "PrecioProducto": "1,490",
+                    },
+                    {
+                        "IDEESS": "S2",
+                        "Rótulo": "LIMPIA_DER",
+                        "Municipio": "M2",
+                        "Provincia": "CUENCA",
+                        "Dirección": "AUTOVIA A-3 KM 110",
+                        "Horario": "L-D: 24H",
+                        "Margen": "D",
+                        "Latitud": "39,99937",
+                        "Longitud (WGS84)": "-2,90000",
+                        "PrecioProducto": "1,500",
+                    },
+                    {
+                        "IDEESS": "S3",
+                        "Rótulo": "TERCERA_DER",
+                        "Municipio": "M3",
+                        "Provincia": "CUENCA",
+                        "Dirección": "AUTOVIA A-3 KM 120",
+                        "Horario": "L-D: 24H",
+                        "Margen": "D",
+                        "Latitud": "39,99937",
+                        "Longitud (WGS84)": "-2,80000",
+                        "PrecioProducto": "1,520",
+                    },
+                    {
+                        "IDEESS": "S4",
+                        "Rótulo": "CARA_CORREDOR",
+                        "Municipio": "M4",
+                        "Provincia": "CUENCA",
+                        "Dirección": "AUTOVIA A-3 KM 130",
+                        "Horario": "L-D: 24H",
+                        "Margen": "D",
+                        "Latitud": "39,99937",
+                        "Longitud (WGS84)": "-2,70000",
+                        "PrecioProducto": "1,700",
+                    },
+                ],
+            },
+        )
+
+    db = LocalDatabase(tmp_path / "verify.db")
+    val_client = httpx.Client(transport=httpx.MockTransport(val_handler))
+    mit_client = MitecoClient(
+        db=db, http_client=httpx.Client(transport=httpx.MockTransport(mit_handler))
+    )
+
+    # Sin verify_detour gana S1 (la más barata con desvío lineal)
+    res_heur = run_fuel_optimization(
+        origin="40.0,-3.5",
+        destination="40.0,-2.5",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+        db=db,
+        verify_detour=False,
+        valhalla_http_client=val_client,
+        miteco_client=mit_client,
+    )
+    assert res_heur.result.best_stop is not None
+    assert res_heur.result.best_stop.station_id == "S1"
+    avg_all = res_heur.result.corridor_avg_price_eur_l
+
+    # Con verify_detour=True caza la trampa de +22 km en S1 y promociona S2 preservando media
+    res_ver = run_fuel_optimization(
+        origin="40.0,-3.5",
+        destination="40.0,-2.5",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+        db=db,
+        verify_detour=True,
+        valhalla_http_client=val_client,
+        miteco_client=mit_client,
+    )
+    assert len(detour_calls) == 3
+    assert res_ver.result.best_stop is not None
+    assert res_ver.result.best_stop.station_id == "S2"
+    assert res_ver.result.corridor_avg_price_eur_l == avg_all
+    assert any("verificados en Valhalla (Top 3" in a for a in res_ver.result.assumptions)
+    assert not any("heurística local" in w for w in res_ver.result.warnings)
+
+    with db._connection() as conn:
+        detour_rows = conn.execute(
+            "SELECT polyline_json FROM cache_routes WHERE route_key LIKE 'detour:%'"
+        ).fetchall()
+    assert len(detour_rows) == 3
+    assert all(str(r[0]) == "[]" for r in detour_rows)
+
+    # Segunda ejecución: 0 llamadas HTTP extra (todo desde caché SQLite)
+    res_ver2 = run_fuel_optimization(
+        origin="40.0,-3.5",
+        destination="40.0,-2.5",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+        db=db,
+        verify_detour=True,
+        valhalla_http_client=val_client,
+        miteco_client=mit_client,
+    )
+    assert len(detour_calls) == 3
+    assert res_ver2.result.best_stop is not None
+    assert res_ver2.result.best_stop.station_id == "S2"
+
+    # Si Valhalla responde HTTP 429, corta inmediatamente y degrada con warning claro
+    calls_429 = 0
+
+    def val_429_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls_429
+        body = json.loads(req.content.decode("utf-8"))
+        if len(body["locations"]) == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "trip": {
+                        "summary": {"length": base_len_km, "time": base_time_s, "has_ferry": False},
+                        "legs": [{"summary": {"has_ferry": False}, "shape": shape}],
+                    }
+                },
+            )
+        calls_429 += 1
+        return httpx.Response(429, text="Too Many Requests")
+
+    db_429 = LocalDatabase(tmp_path / "verify_429.db")
+    res_429 = run_fuel_optimization(
+        origin="40.0,-3.5",
+        destination="40.0,-2.5",
+        fuel_type="G95E5",
+        liters_to_refuel=Decimal("40"),
+        db=db_429,
+        verify_detour=True,
+        valhalla_http_client=httpx.Client(transport=httpx.MockTransport(val_429_handler)),
+        miteco_client=MitecoClient(
+            db=db_429, http_client=httpx.Client(transport=httpx.MockTransport(mit_handler))
+        ),
+    )
+    assert calls_429 == 1
+    assert res_429.result.best_stop is not None
+    assert res_429.result.best_stop.station_id == "S1"
+    assert any(
+        "No se pudo verificar el desvío real en Valhalla" in w for w in res_429.result.warnings
+    )
+
+    # Wiring CLI y MCP
+    help_res = CliRunner().invoke(app, ["ruta", "--help"])
+    assert help_res.exit_code == 0
+    assert "--verificar-desvio" in help_res.stdout
+
+    async def _check_mcp() -> None:
+        server = create_mcp_server()
+        tools = {t.name: t for t in await server.list_tools()}
+        assert "verify_detour" in tools["optimize_fuel_route"].parameters["properties"]
+
+    asyncio.run(_check_mcp())

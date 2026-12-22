@@ -111,6 +111,7 @@ class MitecoStation(BaseModel):
     province: str
     address: str = ""
     schedule: str = "L-D: 24H"
+    margen: str = "N"
     lat: float
     lon: float
     prices: dict[FuelType, Decimal]
@@ -225,6 +226,7 @@ def _compact_miteco_payload(
         "Provincia",
         "Dirección",
         "Horario",
+        "Margen",
         "Latitud",
         "Longitud (WGS84)",
     )
@@ -278,6 +280,8 @@ def parse_miteco_stations(
         if not prices:
             continue
 
+        raw_margen = str(item.get("Margen") or "N").strip().upper()
+        margen = raw_margen[:1] if raw_margen[:1] in {"D", "I", "N"} else "N"
         stations.append(
             MitecoStation(
                 station_id=station_id,
@@ -286,6 +290,7 @@ def parse_miteco_stations(
                 province=str(item.get("Provincia") or "").strip(),
                 address=str(item.get("Dirección") or "").strip(),
                 schedule=str(item.get("Horario") or "L-D: 24H").strip(),
+                margen=margen,
                 lat=lat,
                 lon=lon,
                 prices=prices,

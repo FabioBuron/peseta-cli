@@ -636,9 +636,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         summary="Optimiza paradas de repostaje en ruta (ORIGEN DESTINO o URL de Maps).",
         description=(
             "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
-            "combustible consumido en el desvío real + valoración opcional del tiempo. "
-            "Funciona 100% en local (Valhalla público + Photon + MITECO provincial en paralelo "
-            "con caché SQLite liviana)."
+            "combustible consumido en el desvío + valoración opcional del tiempo. "
+            "Aplica heurística local de sentido de calzada (margen MITECO y lado de la vía) "
+            "sin llamadas extra y ofrece --verificar-desvio para comprobar el desvío real "
+            "del Top 3 en Valhalla (con caché SQLite liviana)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -785,6 +786,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Oculta el código QR en terminal.",
+            ),
+            ParamHelpSpec(
+                name="verificar_desvio",
+                kind="option",
+                flags=("--verificar-desvio", "--verify-detour"),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description=(
+                    "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
+                    "(con caché SQLite)."
+                ),
             ),
             ParamHelpSpec(
                 name="demo",

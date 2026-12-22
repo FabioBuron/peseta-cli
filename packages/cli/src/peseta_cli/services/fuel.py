@@ -6,6 +6,7 @@ import io
 import math
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 
 from peseta_cli import __version__
 from peseta_core.data import load_demo_profile
+from peseta_core.fiscal.rules import round_eur
 from peseta_core.fuel import (
     FuelError,
     FuelRouteOptimizationResult,
@@ -43,6 +45,23 @@ _PUBLIC_VALHALLA_BASE = "https://valhalla1.openstreetmap.de"
 _PUBLIC_GEOCODER_BASE = "https://photon.komoot.io/api"
 _VALHALLA_DISABLED_VALUES = {"off", "none", "disabled", "false", "0"}
 _SPAIN_PHOTON_BBOX = "-18.5,27.5,4.5,43.9"
+_DIVIDED_HIGHWAY_ADDR_RE = re.compile(
+    r"\b(?:AUTOV[IÍ]A|AUTOPISTA|A-\d{1,4}|AP-\d{1,3}|R-\d{1,2}|M-\d{2,3}|"
+    r"B-\d{2,3}|V-\d{2,3}|Z-\d{2,3}|SE-\d{2,3}|AG-\d{1,2}|CM-\d{2,4}|"
+    r"EX-A\d|CL-\d{3}|RM-\d{1,2}|CV-\d{2,3})\b",
+    re.IGNORECASE,
+)
+_ROAD_KM_ADDR_RE = re.compile(
+    r"(?:\bKM\.?\b|\bP\.?K\.?\b|\bCR?TA\.?\b|\bCARRETERA\b|\bN-[IVX\d]+)",
+    re.IGNORECASE,
+)
+_OPPOSITE_CARRIAGEWAY_PENALTY_KM = Decimal("14.00")
+_OPPOSITE_CARRIAGEWAY_PENALTY_MIN = Decimal("11.0")
+_PUBLIC_VALHALLA_DETOUR_SPACING_S = 0.35
+
+
+class _ValhallaRateLimitedError(FuelError):
+    """Error interno cuando Valhalla devuelve HTTP 429 en verificación de desvíos."""
 
 
 def _public_user_agent() -> str:
@@ -238,28 +257,329 @@ def _valhalla_public_route(
         raise FuelError(f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}") from exc
 
 
+def _valhalla_route_with_stop(
+    origin: GeoPoint,
+    stop: StationCandidate,
+    dest: GeoPoint,
+    waypoints: list[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+) -> tuple[Decimal, Decimal]:
+    """Ejecuta POST /route con parada tipo 'break' y preferred_side='same'."""
+    import httpx
+
+    stop_loc: dict[str, object] = {
+        "lat": stop.lat,
+        "lon": stop.lon,
+        "type": "break",
+        "preferred_side": "same",
+    }
+    if waypoints:
+        insert_idx = min(len(waypoints), int(float(stop.route_progress) * (len(waypoints) + 1)))
+        mid_locs: list[dict[str, object]] = []
+        for p in waypoints[:insert_idx]:
+            mid_locs.append({"lat": p.lat, "lon": p.lon})
+        mid_locs.append(stop_loc)
+        for p in waypoints[insert_idx:]:
+            mid_locs.append({"lat": p.lat, "lon": p.lon})
+    else:
+        mid_locs = [stop_loc]
+
+    locations: list[dict[str, object]] = [
+        {"lat": origin.lat, "lon": origin.lon},
+        *mid_locs,
+        {"lat": dest.lat, "lon": dest.lon},
+    ]
+    try:
+        resp = client.post(
+            f"{valhalla_base_url}/route",
+            headers={
+                "User-Agent": _public_user_agent(),
+                "X-Client-Id": "peseta-cli",
+                "Content-Type": "application/json",
+            },
+            json={
+                "locations": locations,
+                "costing": "auto",
+                "units": "kilometers",
+                "directions_options": {"units": "kilometers"},
+            },
+        )
+        if resp.status_code == 429:
+            raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
+        if resp.status_code == 400:
+            raise FuelError("Parada no alcanzable por carretera en Valhalla.")
+        resp.raise_for_status()
+        payload = resp.json()
+        trip = payload.get("trip") if isinstance(payload, dict) else None
+        if not isinstance(trip, dict):
+            raise FuelError("Respuesta de Valhalla sin objeto 'trip'.")
+        summary = trip.get("summary")
+        legs = trip.get("legs")
+        if not isinstance(summary, dict) or not isinstance(legs, list) or not legs:
+            raise FuelError("Respuesta de Valhalla incompleta.")
+
+        if bool(summary.get("has_ferry")):
+            raise FuelError("El desvío requiere ferry en Valhalla.")
+        for leg in legs:
+            if isinstance(leg, dict):
+                leg_summary = leg.get("summary")
+                if isinstance(leg_summary, dict) and leg_summary.get("has_ferry"):
+                    raise FuelError("El desvío requiere ferry en Valhalla.")
+
+        dist_km = Decimal(str(summary["length"])).quantize(Decimal("0.01"))
+        dur_min = (Decimal(str(summary["time"])) / Decimal("60")).quantize(Decimal("0.1"))
+        return dist_km, dur_min
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        if isinstance(exc, FuelError):
+            raise
+        raise FuelError(
+            f"Error verificando desvío con Valhalla ({valhalla_base_url}): {exc}"
+        ) from exc
+
+
+def _verify_top_candidates_with_valhalla(
+    *,
+    all_candidates: list[StationCandidate],
+    request: FuelRouteRequest,
+    origin_pt: GeoPoint,
+    dest_pt: GeoPoint,
+    wp_pts: list[GeoPoint],
+    base_dist_km: Decimal,
+    base_dur_min: Decimal,
+    safe_valhalla_url: str,
+    is_public_fossgis: bool,
+    db: LocalDatabase,
+    valhalla_http_client: httpx.Client | None,
+    top_k: int = 3,
+    max_calls: int = 5,
+) -> tuple[list[StationCandidate], int, list[str]]:
+    """Verifica el desvío real del Top 3 (hasta 5 adaptativo) vía Valhalla /route."""
+    import httpx
+
+    pre_res = optimize_fuel_stops(
+        origin=origin_pt,
+        destination=dest_pt,
+        fuel_type=request.fuel_type,
+        base_distance_km=base_dist_km,
+        base_duration_min=base_dur_min,
+        liters_to_refuel=request.liters_to_refuel,
+        consumption_l_per_100km=request.consumption_l_per_100km,
+        candidates=all_candidates,
+        remaining_range_km=request.remaining_range_km,
+        time_value_eur_h=request.time_value_eur_h,
+        max_stops=max_calls,
+    )
+    pre_ranked = pre_res.stops[:max_calls]
+    if not pre_ranked:
+        return all_candidates, 0, []
+
+    by_id = {c.station_id: c for c in all_candidates}
+    wp_part = (
+        "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
+    )
+    verified: list[StationCandidate] = []
+    best_verified_extra_km: Decimal | None = None
+    best_verified_net_cost: Decimal | None = None
+    verify_warnings: list[str] = []
+    live_calls = 0
+    rate_limited = False
+    had_partial_error = False
+
+    owns_val = valhalla_http_client is None
+    client = valhalla_http_client or httpx.Client(timeout=20.0)
+    try:
+        for idx, pre_stop in enumerate(pre_ranked):
+            if idx >= top_k:
+                should_expand = (
+                    best_verified_extra_km is not None
+                    and best_verified_extra_km > Decimal("5.00")
+                ) or (
+                    best_verified_net_cost is not None
+                    and best_verified_net_cost > pre_stop.net_cost_eur
+                )
+                if not should_expand:
+                    break
+
+            cand = by_id.get(pre_stop.station_id)
+            if cand is None:
+                continue
+
+            detour_key = (
+                f"detour:{safe_valhalla_url}:"
+                f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
+                f"{cand.station_id}|"
+                f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
+            )
+            cached = db.get_cached_route(detour_key)
+            if cached is not None:
+                tot_km, tot_min, _ = cached
+            else:
+                if is_public_fossgis and valhalla_http_client is None and live_calls > 0:
+                    time.sleep(_PUBLIC_VALHALLA_DETOUR_SPACING_S)
+                try:
+                    tot_km, tot_min = _valhalla_route_with_stop(
+                        origin_pt,
+                        cand,
+                        dest_pt,
+                        wp_pts,
+                        safe_valhalla_url,
+                        client,
+                    )
+                    live_calls += 1
+                    db.save_route_cache(detour_key, tot_km, tot_min, [])
+                except _ValhallaRateLimitedError:
+                    rate_limited = True
+                    break
+                except FuelError:
+                    had_partial_error = True
+                    continue
+
+            extra_km = max(Decimal("0.00"), (tot_km - base_dist_km).quantize(Decimal("0.01")))
+            extra_min = max(Decimal("0.0"), (tot_min - base_dur_min).quantize(Decimal("0.1")))
+            updated = cand.model_copy(update={"extra_km": extra_km, "extra_min": extra_min})
+            verified.append(updated)
+
+            detour_fuel_l = (extra_km / Decimal("100")) * request.consumption_l_per_100km
+            net_cost = (
+                round_eur(request.liters_to_refuel * updated.price_eur_l)
+                + round_eur(detour_fuel_l * updated.price_eur_l)
+                + round_eur((extra_min / Decimal("60")) * request.time_value_eur_h)
+            )
+            if best_verified_net_cost is None or net_cost < best_verified_net_cost:
+                best_verified_net_cost = net_cost
+                best_verified_extra_km = extra_km
+    finally:
+        if owns_val:
+            client.close()
+
+    if not verified:
+        verify_warnings.append(
+            "No se pudo verificar el desvío real en Valhalla (límite o error temporal); "
+            "mostrando estimación local."
+        )
+        return all_candidates, 0, verify_warnings
+
+    if rate_limited:
+        verify_warnings.append(
+            f"Valhalla limitó temporalmente (HTTP 429) tras verificar {len(verified)} parada(s)."
+        )
+    elif had_partial_error:
+        verify_warnings.append(
+            "Alguna parada candidata no pudo verificarse en Valhalla y se excluyó "
+            "del Top verificado."
+        )
+    return verified, len(verified), verify_warnings
+
+
+def _downsample_polyline_indexed(
+    polyline: list[tuple[float, float]],
+    *,
+    min_step_m: float = 200.0,
+) -> list[tuple[int, float, float]]:
+    """Simplifica la polilínea conservando índices originales, extremos y paso >= min_step_m."""
+    if not polyline:
+        return []
+    if len(polyline) <= 2:
+        return [(idx, pt[0], pt[1]) for idx, pt in enumerate(polyline)]
+    simplified: list[tuple[int, float, float]] = [(0, polyline[0][0], polyline[0][1])]
+    last_lat, last_lon = polyline[0]
+    min_step_sq = min_step_m * min_step_m
+    last_idx = len(polyline) - 1
+    for idx in range(1, last_idx):
+        pt_lat, pt_lon = polyline[idx]
+        cos_lat = math.cos(math.radians((last_lat + pt_lat) * 0.5))
+        dlat_m = (pt_lat - last_lat) * 111_320.0
+        dlon_m = (pt_lon - last_lon) * 111_320.0 * cos_lat
+        if (dlat_m * dlat_m + dlon_m * dlon_m) >= min_step_sq:
+            simplified.append((idx, pt_lat, pt_lon))
+            last_lat, last_lon = pt_lat, pt_lon
+    if simplified[-1][0] != last_idx:
+        simplified.append((last_idx, polyline[last_idx][0], polyline[last_idx][1]))
+    return simplified
+
+
 def _downsample_polyline(
     polyline: list[tuple[float, float]],
     *,
     min_step_m: float = 200.0,
 ) -> list[tuple[float, float]]:
     """Simplifica la polilínea conservando extremos y vértices separados >= min_step_m."""
-    if len(polyline) <= 2:
-        return polyline
-    simplified: list[tuple[float, float]] = [polyline[0]]
-    last_lat, last_lon = polyline[0]
-    min_step_sq = min_step_m * min_step_m
-    for pt in polyline[1:-1]:
-        pt_lat, pt_lon = pt
-        cos_lat = math.cos(math.radians((last_lat + pt_lat) * 0.5))
-        dlat_m = (pt_lat - last_lat) * 111_320.0
-        dlon_m = (pt_lon - last_lon) * 111_320.0 * cos_lat
-        if (dlat_m * dlat_m + dlon_m * dlon_m) >= min_step_sq:
-            simplified.append(pt)
-            last_lat, last_lon = pt_lat, pt_lon
-    if simplified[-1] != polyline[-1]:
-        simplified.append(polyline[-1])
-    return simplified
+    return [
+        (lat, lon)
+        for _, lat, lon in _downsample_polyline_indexed(polyline, min_step_m=min_step_m)
+    ]
+
+
+def _signed_offset_on_polyline(
+    lat: float,
+    lon: float,
+    sub_poly: list[tuple[float, float]],
+) -> tuple[float, float]:
+    """Devuelve (distancia_m, offset_con_signo_m) (+ derecha, - izquierda) en un subtramo."""
+    if len(sub_poly) < 2:
+        dist_m = _haversine_m(lat, lon, sub_poly[0][0], sub_poly[0][1])
+        return dist_m, dist_m
+
+    best_dist_sq = float("inf")
+    best_proj_lat = sub_poly[0][0]
+    best_proj_lon = sub_poly[0][1]
+    best_cross = 0.0
+    for i in range(len(sub_poly) - 1):
+        a_lat, a_lon = sub_poly[i]
+        b_lat, b_lon = sub_poly[i + 1]
+        cos_lat = math.cos(math.radians((a_lat + b_lat) * 0.5))
+        tx = (b_lon - a_lon) * cos_lat
+        ty = b_lat - a_lat
+        rx = (lon - a_lon) * cos_lat
+        ry = lat - a_lat
+        denom = tx * tx + ty * ty
+        if denom == 0.0:
+            t = 0.0
+        else:
+            t = (rx * tx + ry * ty) / denom
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        proj_lat = a_lat + t * (b_lat - a_lat)
+        proj_lon = a_lon + t * (b_lon - a_lon)
+        dlat_m = (lat - proj_lat) * 111_320.0
+        dlon_m = (lon - proj_lon) * 111_320.0 * cos_lat
+        dist_sq = dlat_m * dlat_m + dlon_m * dlon_m
+        if dist_sq < best_dist_sq:
+            best_dist_sq = dist_sq
+            best_proj_lat = proj_lat
+            best_proj_lon = proj_lon
+            best_cross = tx * ry - ty * rx
+    dist_m = _haversine_m(lat, lon, best_proj_lat, best_proj_lon)
+    signed_m = -dist_m if best_cross > 0.0 else dist_m
+    return dist_m, signed_m
+
+
+def _is_likely_opposite_carriageway(
+    *,
+    signed_m: float,
+    margen: str,
+    address: str,
+    dist_from_origin_km: Decimal,
+    total_dist_km: Decimal,
+) -> bool:
+    """Detecta estaciones pegadas al margen izquierdo de una vía interurbana."""
+    if total_dist_km < Decimal("15.0"):
+        return False
+    if dist_from_origin_km < Decimal("3.0") or (total_dist_km - dist_from_origin_km) < Decimal(
+        "3.0"
+    ):
+        return False
+    if not (-220.0 <= signed_m <= -15.0):
+        return False
+    abs_m = abs(signed_m)
+    if _DIVIDED_HIGHWAY_ADDR_RE.search(address):
+        return True
+    if margen in {"D", "I"} and abs_m <= 180.0:
+        return True
+    return bool(_ROAD_KM_ADDR_RE.search(address) and abs_m <= 150.0)
 
 
 def _project_miteco_stations_on_corridor(
@@ -268,6 +588,7 @@ def _project_miteco_stations_on_corridor(
     stations: list[object],
     polyline: list[tuple[float, float]],
     dist_km: Decimal,
+    apply_side_heuristic: bool = True,
 ) -> list[StationCandidate]:
     from peseta_cli.clients.miteco import MitecoStation
 
@@ -283,19 +604,23 @@ def _project_miteco_stations_on_corridor(
     min_lon = min(lons) - lon_pad
     max_lon = max(lons) + lon_pad
 
-    simplified = _downsample_polyline(polyline, min_step_m=200.0)
-    segments: list[tuple[float, float, float, float, float, float, float, float, float, float]] = []
+    simplified = _downsample_polyline_indexed(polyline, min_step_m=200.0)
+    segments: list[
+        tuple[int, int, float, float, float, float, float, float, float, float, float, float]
+    ] = []
     cum_len = 0.0
     if len(simplified) >= 2:
         for i in range(len(simplified) - 1):
-            a_lat, a_lon = simplified[i]
-            b_lat, b_lon = simplified[i + 1]
+            idx_a, a_lat, a_lon = simplified[i]
+            idx_b, b_lat, b_lon = simplified[i + 1]
             seg_len = _haversine_m(a_lat, a_lon, b_lat, b_lon)
             cos_lat = math.cos(math.radians((a_lat + b_lat) * 0.5))
             dx = (b_lon - a_lon) * cos_lat
             dy = b_lat - a_lat
             denom = dx * dx + dy * dy
-            segments.append((a_lat, a_lon, b_lat, b_lon, cos_lat, dx, dy, denom, cum_len, seg_len))
+            segments.append(
+                (idx_a, idx_b, a_lat, a_lon, b_lat, b_lon, cos_lat, dx, dy, denom, cum_len, seg_len)
+            )
             cum_len += seg_len
     total_len = cum_len or 1.0
 
@@ -311,15 +636,19 @@ def _project_miteco_stations_on_corridor(
         if price is None:
             continue
 
+        best_idx_a = 0
+        best_idx_b = max(0, len(polyline) - 1)
         if not segments:
-            dist_m = _haversine_m(lat, lon, simplified[0][0], simplified[0][1])
+            dist_m = _haversine_m(lat, lon, simplified[0][1], simplified[0][2])
             progress = 0.0
         else:
             best_dist_sq = float("inf")
-            best_proj_lat = simplified[0][0]
-            best_proj_lon = simplified[0][1]
+            best_proj_lat = simplified[0][1]
+            best_proj_lon = simplified[0][2]
             best_progress = 0.0
             for (
+                idx_a,
+                idx_b,
                 a_lat,
                 a_lon,
                 b_lat,
@@ -349,6 +678,8 @@ def _project_miteco_stations_on_corridor(
                     best_proj_lat = proj_lat
                     best_proj_lon = proj_lon
                     best_progress = (seg_cum + t * seg_len) / total_len
+                    best_idx_a = idx_a
+                    best_idx_b = idx_b
             dist_m = _haversine_m(lat, lon, best_proj_lat, best_proj_lon)
             progress = best_progress
 
@@ -357,6 +688,22 @@ def _project_miteco_stations_on_corridor(
         detour_km = Decimal(f"{2.0 * dist_m / 1000.0:.2f}")
         detour_min = (detour_km + Decimal("2.0")).quantize(Decimal("0.1"))
         prog_dec = Decimal(f"{progress:.4f}")
+        dist_from_origin_km = (dist_km * prog_dec).quantize(Decimal("0.1"))
+        if apply_side_heuristic and dist_m <= 300.0 and len(polyline) >= 2:
+            sub_poly = polyline[max(0, best_idx_a - 2) : min(len(polyline), best_idx_b + 3)]
+            refined_dist_m, signed_m = _signed_offset_on_polyline(lat, lon, sub_poly)
+            if _is_likely_opposite_carriageway(
+                signed_m=signed_m,
+                margen=raw_st.margen,
+                address=raw_st.address,
+                dist_from_origin_km=dist_from_origin_km,
+                total_dist_km=dist_km,
+            ):
+                detour_km += _OPPOSITE_CARRIAGEWAY_PENALTY_KM
+                detour_min += _OPPOSITE_CARRIAGEWAY_PENALTY_MIN
+            elif refined_dist_m < dist_m:
+                detour_km = Decimal(f"{2.0 * refined_dist_m / 1000.0:.2f}")
+                detour_min = (detour_km + Decimal("2.0")).quantize(Decimal("0.1"))
         candidates.append(
             StationCandidate(
                 station_id=raw_st.station_id,
@@ -369,7 +716,7 @@ def _project_miteco_stations_on_corridor(
                 lon=lon,
                 price_eur_l=price,
                 route_progress=prog_dec,
-                distance_from_origin_km=(dist_km * prog_dec).quantize(Decimal("0.1")),
+                distance_from_origin_km=dist_from_origin_km,
                 extra_km=detour_km,
                 extra_min=detour_min,
             )
@@ -605,6 +952,7 @@ def _run_valhalla_direct_fallback(
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
     vps_fallback: bool = False,
+    verify_detour: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
@@ -702,21 +1050,75 @@ def _run_valhalla_direct_fallback(
         stations=list(miteco_res.stations),
         polyline=polyline,
         dist_km=dist_km,
+        apply_side_heuristic=True,
     )
 
     is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
     osm_attribution = (
         "Datos de ruta © OpenStreetMap contributors vía Valhalla "
         "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
-        if is_public_fossgis
-        else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+        if is_public_fossgis and not verify_detour
+        else (
+            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de)."
+            if is_public_fossgis
+            else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+        )
     )
+
+    corridor_avg_price: Decimal | None = None
+    eval_candidates = candidates
+    verified_count = 0
+    verify_warnings: list[str] = []
+    if verify_detour and candidates:
+        corridor_avg_price = (
+            sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
+        ).quantize(Decimal("0.0001"))
+        eval_candidates, verified_count, verify_warnings = _verify_top_candidates_with_valhalla(
+            all_candidates=candidates,
+            request=request,
+            origin_pt=origin_pt,
+            dest_pt=dest_pt,
+            wp_pts=wp_pts,
+            base_dist_km=dist_km,
+            base_dur_min=dur_min,
+            safe_valhalla_url=safe_valhalla_url,
+            is_public_fossgis=is_public_fossgis,
+            db=db,
+            valhalla_http_client=valhalla_http_client,
+        )
+
+    if verified_count > 0 and not verify_warnings:
+        detour_assumption = (
+            f"Desvío real y sentido de calzada verificados en Valhalla "
+            f"(Top {verified_count}, preferred_side=same)."
+        )
+        side_warning: str | None = None
+    elif verified_count > 0:
+        detour_assumption = (
+            f"Desvío real y sentido de calzada verificados parcialmente en Valhalla "
+            f"(Top {verified_count}, preferred_side=same)."
+        )
+        side_warning = None
+    else:
+        detour_assumption = (
+            "Desvío estimado localmente (2x distancia al corredor + heurística de sentido de "
+            "calzada por margen MITECO y lado de la vía)."
+        )
+        side_warning = (
+            "Fallback sin VPS (Valhalla directo + MITECO): sentido de calzada estimado por "
+            "heurística local; usa --verificar-desvio para comprobar el desvío real del Top 3."
+            if vps_fallback
+            else (
+                "Modo local (Valhalla + MITECO): sentido de calzada estimado por heurística "
+                "local; usa --verificar-desvio para comprobar el desvío real del Top 3."
+            )
+        )
+
+    warnings = [*initial_warnings, *verify_warnings]
+    if side_warning is not None:
+        warnings.append(side_warning)
     if vps_fallback:
-        warnings = [
-            *initial_warnings,
-            "Fallback sin VPS (Valhalla directo + MITECO): no se aplicó doble pasada de sentido "
-            "de calzada en autovía; verifica el sentido antes de desviarte.",
-        ]
         if is_public_fossgis:
             warnings.append(
                 "Ruta calculada contra el servidor comunitario valhalla1.openstreetmap.de "
@@ -726,11 +1128,6 @@ def _run_valhalla_direct_fallback(
         source_prefix = "fallback"
         effective_degraded = True
     else:
-        warnings = [
-            *initial_warnings,
-            "Modo local (Valhalla + MITECO): sin doble pasada de sentido de calzada en autovía; "
-            "verifica el sentido antes de desviarte.",
-        ]
         if is_public_fossgis:
             warnings.append(
                 "Ruta calculada en valhalla1.openstreetmap.de (servicio comunitario OSM fair-use); "
@@ -748,15 +1145,16 @@ def _run_valhalla_direct_fallback(
         base_duration_min=dur_min,
         liters_to_refuel=request.liters_to_refuel,
         consumption_l_per_100km=request.consumption_l_per_100km,
-        candidates=candidates,
+        candidates=eval_candidates,
         remaining_range_km=request.remaining_range_km,
         time_value_eur_h=request.time_value_eur_h,
+        corridor_avg_price_eur_l=corridor_avg_price,
         data_freshness=miteco_res.data_freshness,
         source=f"{source_prefix}:{source_engine}+{miteco_res.source}",
         degraded_mode=effective_degraded,
         extra_assumptions=[
             osm_attribution,
-            "Desvío estimado linealmente (2x distancia al corredor) sin doble pasada en autovía.",
+            detour_assumption,
         ],
         extra_warnings=warnings,
     )
@@ -778,6 +1176,7 @@ def run_fuel_optimization(
     include_qr: bool = True,
     offline: bool = False,
     use_profile: bool = True,
+    verify_detour: bool = False,
     db: LocalDatabase | None = None,
     vps_client: VpsClient | None = None,
     miteco_client: MitecoClient | None = None,
@@ -904,6 +1303,10 @@ def run_fuel_optimization(
         ors_api_key if ors_api_key is not None else os.environ.get("ORS_API_KEY", "").strip()
     )
     if effective_ors:
+        if verify_detour:
+            warnings.append(
+                "--verificar-desvio solo aplica al motor Valhalla (no a OpenRouteService)."
+            )
         database = db or LocalDatabase()
         fb_result, fb_candidates = _run_ors_miteco_fallback(
             request=request,
@@ -944,6 +1347,7 @@ def run_fuel_optimization(
             expand_http_client=expand_http_client,
             initial_warnings=warnings,
             vps_fallback=vps_failed,
+            verify_detour=verify_detour,
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
