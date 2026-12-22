@@ -1,4 +1,4 @@
-"""Orquestación de optimización de carburantes en ruta (demo, VPS y fallback ORS+MITECO)."""
+"""Orquestación de optimización de carburantes en ruta (demo, VPS, ORS y Valhalla directo)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
+from peseta_cli import __version__
 from peseta_core.data import load_demo_profile
 from peseta_core.fuel import (
     FuelError,
@@ -36,6 +38,357 @@ if TYPE_CHECKING:
 _COORDS_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 _EARTH_RADIUS_M = 6_371_000.0
 _ORS_BASE = "https://api.openrouteservice.org"
+_PUBLIC_VALHALLA_BASE = "https://valhalla1.openstreetmap.de"
+_PUBLIC_GEOCODER_BASE = "https://photon.komoot.io/api"
+_VALHALLA_DISABLED_VALUES = {"off", "none", "disabled", "false", "0"}
+_SPAIN_PHOTON_BBOX = "-18.5,27.5,4.5,43.9"
+
+
+def _public_user_agent() -> str:
+    return f"peseta-cli/{__version__} (+https://github.com/FabioBuron/peseta-cli)"
+
+
+def _validate_http_base_url(url: str, label: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise FuelError(f"URL inválida para {label}: {url!r}. Usa esquema http:// o https://.")
+    return cleaned
+
+
+def _decode_polyline6(encoded: str) -> list[tuple[float, float]]:
+    """Decodifica una polilínea6 de Valhalla (precisión 1e-6) a pares (lat, lon)."""
+    coords: list[tuple[float, float]] = []
+    index = 0
+    lat = 0
+    lon = 0
+    length = len(encoded)
+
+    while index < length:
+        for is_lon in (False, True):
+            shift = 0
+            result = 0
+            while True:
+                if index >= length:
+                    raise FuelError("Polilínea6 de Valhalla truncada o corrupta.")
+                byte = ord(encoded[index]) - 63
+                index += 1
+                result |= (byte & 0x1F) << shift
+                shift += 5
+                if byte < 0x20:
+                    break
+            delta = ~(result >> 1) if (result & 1) else (result >> 1)
+            if is_lon:
+                lon += delta
+            else:
+                lat += delta
+        coords.append((lat / 1_000_000.0, lon / 1_000_000.0))
+    return coords
+
+
+def _parse_direct_coords(query: str) -> GeoPoint | None:
+    cleaned = query.strip()
+    if match := _COORDS_RE.fullmatch(cleaned):
+        lat = float(match.group(1))
+        lon = float(match.group(2))
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise FuelError(f"Coordenadas fuera de rango: {cleaned!r}.")
+        return GeoPoint(lat=lat, lon=lon, label=cleaned)
+    return None
+
+
+def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) -> GeoPoint:
+    import httpx
+
+    cleaned = query.strip()
+    if direct := _parse_direct_coords(cleaned):
+        return direct
+
+    try:
+        resp = client.get(
+            geocoder_base_url,
+            params={"q": cleaned, "limit": "5", "bbox": _SPAIN_PHOTON_BBOX},
+            headers={"User-Agent": _public_user_agent()},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        features = payload.get("features") if isinstance(payload, dict) else None
+        if not isinstance(features, list) or not features:
+            raise FuelError(f"Photon no encontró coordenadas en España para {cleaned!r}.")
+
+        chosen: dict[str, object] | None = None
+        for feat in features:
+            if not isinstance(feat, dict):
+                continue
+            props = feat.get("properties")
+            if isinstance(props, dict) and str(props.get("countrycode") or "").upper() == "ES":
+                chosen = feat
+                break
+        if chosen is None:
+            for feat in features:
+                if not isinstance(feat, dict):
+                    continue
+                geom = feat.get("geometry")
+                coords = geom.get("coordinates") if isinstance(geom, dict) else None
+                if isinstance(coords, list) and len(coords) >= 2:
+                    lon_cand = float(coords[0])
+                    lat_cand = float(coords[1])
+                    if -18.5 <= lon_cand <= 4.5 and 27.5 <= lat_cand <= 43.9:
+                        chosen = feat
+                        break
+        if chosen is None:
+            raise FuelError(
+                f"No se encontró ninguna ubicación en España para {cleaned!r} con Photon."
+            )
+
+        geom = chosen["geometry"]
+        assert isinstance(geom, dict)
+        coords = geom["coordinates"]
+        props = chosen.get("properties")
+        props_dict = props if isinstance(props, dict) else {}
+        label = str(props_dict.get("name") or cleaned)
+        state = str(props_dict.get("state") or "").strip()
+        if state and state.lower() not in label.lower():
+            label = f"{label}, {state}"
+        return GeoPoint(lat=float(coords[1]), lon=float(coords[0]), label=label)
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        if isinstance(exc, FuelError):
+            raise
+        raise FuelError(f"Error geocodificando {cleaned!r} con Photon: {exc}") from exc
+
+
+def _valhalla_public_route(
+    points: list[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
+    """Ejecuta estrictamente una única llamada POST /route contra Valhalla."""
+    import httpx
+
+    impossible_msg = (
+        "No existe una ruta continua por carretera entre el origen y el destino "
+        "(requiere ferry o no es alcanzable por carretera)."
+    )
+    try:
+        resp = client.post(
+            f"{valhalla_base_url}/route",
+            headers={
+                "User-Agent": _public_user_agent(),
+                "X-Client-Id": "peseta-cli",
+                "Content-Type": "application/json",
+            },
+            json={
+                "locations": [{"lat": p.lat, "lon": p.lon} for p in points],
+                "costing": "auto",
+                "units": "kilometers",
+                "directions_options": {"units": "kilometers"},
+            },
+        )
+        if resp.status_code == 400:
+            raise FuelError(impossible_msg)
+        resp.raise_for_status()
+        payload = resp.json()
+        trip = payload.get("trip") if isinstance(payload, dict) else None
+        if not isinstance(trip, dict):
+            raise FuelError("Respuesta de Valhalla sin objeto 'trip'.")
+        summary = trip.get("summary")
+        legs = trip.get("legs")
+        if not isinstance(summary, dict) or not isinstance(legs, list) or not legs:
+            raise FuelError("Respuesta de Valhalla incompleta.")
+
+        uses_ferry = bool(summary.get("has_ferry"))
+        polyline: list[tuple[float, float]] = []
+        for leg in legs:
+            if not isinstance(leg, dict):
+                continue
+            leg_summary = leg.get("summary")
+            if isinstance(leg_summary, dict) and leg_summary.get("has_ferry"):
+                uses_ferry = True
+            maneuvers = leg.get("maneuvers")
+            if isinstance(maneuvers, list):
+                for man in maneuvers:
+                    if not isinstance(man, dict):
+                        continue
+                    travel_type = str(man.get("travel_type") or "").lower()
+                    man_type = man.get("type")
+                    instruction = str(man.get("instruction") or "").lower()
+                    if travel_type == "ferry" or man_type in {28, 29} or "ferry" in instruction:
+                        uses_ferry = True
+                        break
+            shape = leg.get("shape")
+            if isinstance(shape, str) and shape:
+                leg_coords = _decode_polyline6(shape)
+                if polyline and leg_coords and polyline[-1] == leg_coords[0]:
+                    polyline.extend(leg_coords[1:])
+                else:
+                    polyline.extend(leg_coords)
+
+        if uses_ferry:
+            raise FuelError(impossible_msg)
+        if len(polyline) < 2:
+            raise FuelError("Respuesta de Valhalla sin geometría suficiente de ruta.")
+
+        dist_km = Decimal(str(summary["length"])).quantize(Decimal("0.01"))
+        dur_min = (Decimal(str(summary["time"])) / Decimal("60")).quantize(Decimal("0.1"))
+        return dist_km, dur_min, polyline
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        if isinstance(exc, FuelError):
+            raise
+        raise FuelError(f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}") from exc
+
+
+def _downsample_polyline(
+    polyline: list[tuple[float, float]],
+    *,
+    min_step_m: float = 200.0,
+) -> list[tuple[float, float]]:
+    """Simplifica la polilínea conservando extremos y vértices separados >= min_step_m."""
+    if len(polyline) <= 2:
+        return polyline
+    simplified: list[tuple[float, float]] = [polyline[0]]
+    last_lat, last_lon = polyline[0]
+    min_step_sq = min_step_m * min_step_m
+    for pt in polyline[1:-1]:
+        pt_lat, pt_lon = pt
+        cos_lat = math.cos(math.radians((last_lat + pt_lat) * 0.5))
+        dlat_m = (pt_lat - last_lat) * 111_320.0
+        dlon_m = (pt_lon - last_lon) * 111_320.0 * cos_lat
+        if (dlat_m * dlat_m + dlon_m * dlon_m) >= min_step_sq:
+            simplified.append(pt)
+            last_lat, last_lon = pt_lat, pt_lon
+    if simplified[-1] != polyline[-1]:
+        simplified.append(polyline[-1])
+    return simplified
+
+
+def _project_miteco_stations_on_corridor(
+    *,
+    request: FuelRouteRequest,
+    stations: list[object],
+    polyline: list[tuple[float, float]],
+    dist_km: Decimal,
+) -> list[StationCandidate]:
+    from peseta_cli.clients.miteco import MitecoStation
+
+    if not polyline:
+        return []
+
+    lats = [p[0] for p in polyline]
+    lons = [p[1] for p in polyline]
+    lat_pad = request.corridor_radius_m / 111_000.0 + 0.02
+    lon_pad = request.corridor_radius_m / 70_000.0 + 0.02
+    min_lat = min(lats) - lat_pad
+    max_lat = max(lats) + lat_pad
+    min_lon = min(lons) - lon_pad
+    max_lon = max(lons) + lon_pad
+
+    simplified = _downsample_polyline(polyline, min_step_m=200.0)
+    segments: list[tuple[float, float, float, float, float, float, float, float, float, float]] = []
+    cum_len = 0.0
+    if len(simplified) >= 2:
+        for i in range(len(simplified) - 1):
+            a_lat, a_lon = simplified[i]
+            b_lat, b_lon = simplified[i + 1]
+            seg_len = _haversine_m(a_lat, a_lon, b_lat, b_lon)
+            cos_lat = math.cos(math.radians((a_lat + b_lat) * 0.5))
+            dx = (b_lon - a_lon) * cos_lat
+            dy = b_lat - a_lat
+            denom = dx * dx + dy * dy
+            segments.append((a_lat, a_lon, b_lat, b_lon, cos_lat, dx, dy, denom, cum_len, seg_len))
+            cum_len += seg_len
+    total_len = cum_len or 1.0
+
+    candidates: list[StationCandidate] = []
+    for raw_st in stations:
+        if not isinstance(raw_st, MitecoStation):
+            continue
+        lat = raw_st.lat
+        lon = raw_st.lon
+        if lat < min_lat or lat > max_lat or lon < min_lon or lon > max_lon:
+            continue
+        price = raw_st.prices.get(request.fuel_type)
+        if price is None:
+            continue
+
+        if not segments:
+            dist_m = _haversine_m(lat, lon, simplified[0][0], simplified[0][1])
+            progress = 0.0
+        else:
+            best_dist_sq = float("inf")
+            best_proj_lat = simplified[0][0]
+            best_proj_lon = simplified[0][1]
+            best_progress = 0.0
+            for (
+                a_lat,
+                a_lon,
+                b_lat,
+                b_lon,
+                cos_lat,
+                dx,
+                dy,
+                denom,
+                seg_cum,
+                seg_len,
+            ) in segments:
+                if denom == 0.0:
+                    t = 0.0
+                else:
+                    t = (((lon - a_lon) * cos_lat) * dx + (lat - a_lat) * dy) / denom
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                proj_lat = a_lat + t * (b_lat - a_lat)
+                proj_lon = a_lon + t * (b_lon - a_lon)
+                dlat_m = (lat - proj_lat) * 111_320.0
+                dlon_m = (lon - proj_lon) * 111_320.0 * cos_lat
+                dist_sq = dlat_m * dlat_m + dlon_m * dlon_m
+                if dist_sq < best_dist_sq:
+                    best_dist_sq = dist_sq
+                    best_proj_lat = proj_lat
+                    best_proj_lon = proj_lon
+                    best_progress = (seg_cum + t * seg_len) / total_len
+            dist_m = _haversine_m(lat, lon, best_proj_lat, best_proj_lon)
+            progress = best_progress
+
+        if dist_m > request.corridor_radius_m:
+            continue
+        detour_km = Decimal(f"{2.0 * dist_m / 1000.0:.2f}")
+        detour_min = (detour_km + Decimal("2.0")).quantize(Decimal("0.1"))
+        prog_dec = Decimal(f"{progress:.4f}")
+        candidates.append(
+            StationCandidate(
+                station_id=raw_st.station_id,
+                rotulo=raw_st.rotulo,
+                municipality=raw_st.municipality,
+                province=raw_st.province,
+                address=raw_st.address,
+                schedule=raw_st.schedule,
+                lat=lat,
+                lon=lon,
+                price_eur_l=price,
+                route_progress=prog_dec,
+                distance_from_origin_km=(dist_km * prog_dec).quantize(Decimal("0.1")),
+                extra_km=detour_km,
+                extra_min=detour_min,
+            )
+        )
+    return candidates
+
+
+def _resolve_route_endpoints(
+    *,
+    request: FuelRouteRequest,
+    expand_http_client: httpx.Client | None,
+    initial_warnings: list[str],
+) -> tuple[str, str, list[str]]:
+    if request.origin and request.destination:
+        return request.origin, request.destination, list(request.waypoints)
+    assert request.maps_url is not None
+    expanded = expand_maps_short_url(request.maps_url, http_client=expand_http_client)
+    parsed = parse_maps_url(expanded)
+    initial_warnings.extend(parsed.warnings)
+    return parsed.origin, parsed.destination, [*parsed.waypoints, *request.waypoints]
 
 
 class FuelOptimizationBundle(BaseModel):
@@ -47,12 +400,12 @@ class FuelOptimizationBundle(BaseModel):
     qr_unicode: str | None = None
 
 
-def render_qr_unicode(url: str) -> str:
+def render_qr_unicode(url: str, *, compact_border: int = 1) -> str:
     """Genera un código QR compacto en Unicode puro (sin escapes ANSI) con segno."""
     import segno
 
     buf = io.StringIO()
-    segno.make(url).terminal(out=buf, compact=True)
+    segno.make(url, error="l").terminal(out=buf, compact=True, border=compact_border)
     return buf.getvalue().rstrip("\n")
 
 
@@ -116,12 +469,8 @@ def _ors_geocode(query: str, api_key: str, client: httpx.Client) -> GeoPoint:
     import httpx
 
     cleaned = query.strip()
-    if match := _COORDS_RE.fullmatch(cleaned):
-        lat = float(match.group(1))
-        lon = float(match.group(2))
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            raise FuelError(f"Coordenadas fuera de rango: {cleaned!r}.")
-        return GeoPoint(lat=lat, lon=lon, label=cleaned)
+    if direct := _parse_direct_coords(cleaned):
+        return direct
 
     try:
         resp = client.get(
@@ -182,18 +531,11 @@ def _run_ors_miteco_fallback(
 
     from peseta_cli.clients.miteco import MitecoClient
 
-    if request.origin and request.destination:
-        origin_str = request.origin
-        dest_str = request.destination
-        waypoints_str = list(request.waypoints)
-    else:
-        assert request.maps_url is not None
-        expanded = expand_maps_short_url(request.maps_url, http_client=expand_http_client)
-        parsed = parse_maps_url(expanded)
-        origin_str = parsed.origin
-        dest_str = parsed.destination
-        waypoints_str = [*parsed.waypoints, *request.waypoints]
-        initial_warnings.extend(parsed.warnings)
+    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+        request=request,
+        expand_http_client=expand_http_client,
+        initial_warnings=initial_warnings,
+    )
 
     owns_ors = ors_http_client is None
     client = ors_http_client or httpx.Client(timeout=15.0)
@@ -210,34 +552,12 @@ def _run_ors_miteco_fallback(
     miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
 
-    candidates: list[StationCandidate] = []
-    for st in miteco_res.stations:
-        price = st.prices.get(request.fuel_type)
-        if price is None:
-            continue
-        dist_m, progress = _project_onto_polyline(st.lat, st.lon, polyline)
-        if dist_m > request.corridor_radius_m:
-            continue
-        detour_km = Decimal(f"{2.0 * dist_m / 1000.0:.2f}")
-        detour_min = (detour_km + Decimal("2.0")).quantize(Decimal("0.1"))
-        prog_dec = Decimal(f"{progress:.4f}")
-        candidates.append(
-            StationCandidate(
-                station_id=st.station_id,
-                rotulo=st.rotulo,
-                municipality=st.municipality,
-                province=st.province,
-                address=st.address,
-                schedule=st.schedule,
-                lat=st.lat,
-                lon=st.lon,
-                price_eur_l=price,
-                route_progress=prog_dec,
-                distance_from_origin_km=(dist_km * prog_dec).quantize(Decimal("0.1")),
-                extra_km=detour_km,
-                extra_min=detour_min,
-            )
-        )
+    candidates = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=list(miteco_res.stations),
+        polyline=polyline,
+        dist_km=dist_km,
+    )
 
     warnings = [
         *initial_warnings,
@@ -266,6 +586,112 @@ def _run_ors_miteco_fallback(
     return result, candidates
 
 
+def _run_valhalla_direct_fallback(
+    *,
+    request: FuelRouteRequest,
+    valhalla_base_url: str,
+    geocoder_base_url: str,
+    db: LocalDatabase,
+    miteco_client: MitecoClient | None,
+    valhalla_http_client: httpx.Client | None,
+    geocoder_http_client: httpx.Client | None,
+    expand_http_client: httpx.Client | None,
+    initial_warnings: list[str],
+) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
+    import httpx
+
+    from peseta_cli.clients.miteco import MitecoClient
+
+    safe_valhalla_url = _validate_http_base_url(valhalla_base_url, "PESETA_VALHALLA_URL")
+    safe_geocoder_url = _validate_http_base_url(geocoder_base_url, "PESETA_GEOCODER_URL")
+
+    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+        request=request,
+        expand_http_client=expand_http_client,
+        initial_warnings=initial_warnings,
+    )
+
+    owns_geo = geocoder_http_client is None
+    geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
+    try:
+        origin_pt = _photon_geocode(origin_str, safe_geocoder_url, geo_client)
+        dest_pt = _photon_geocode(dest_str, safe_geocoder_url, geo_client)
+        wp_pts = [_photon_geocode(wp, safe_geocoder_url, geo_client) for wp in waypoints_str]
+    finally:
+        if owns_geo:
+            geo_client.close()
+
+    owns_val = valhalla_http_client is None
+    val_client = valhalla_http_client or httpx.Client(timeout=20.0)
+    try:
+        dist_km, dur_min, polyline = _valhalla_public_route(
+            [origin_pt, *wp_pts, dest_pt],
+            safe_valhalla_url,
+            val_client,
+        )
+    finally:
+        if owns_val:
+            val_client.close()
+
+    m_client = miteco_client or MitecoClient(db=db)
+    miteco_res = m_client.fetch_stations(offline=False)
+    initial_warnings.extend(miteco_res.warnings)
+    if not miteco_res.stations:
+        raise FuelError(
+            "El feed oficial de MITECO no está disponible ahora mismo y no hay caché SQLite "
+            "local de gasolineras. Reintenta más tarde o configura PESETA_API_URL."
+        )
+
+    candidates = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=list(miteco_res.stations),
+        polyline=polyline,
+        dist_km=dist_km,
+    )
+
+    is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
+    osm_attribution = (
+        "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+        "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
+        if is_public_fossgis
+        else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+    )
+    warnings = [
+        *initial_warnings,
+        "Fallback sin VPS (Valhalla directo + MITECO): no se aplicó doble pasada de sentido "
+        "de calzada en autovía; verifica el sentido antes de desviarte.",
+    ]
+    if is_public_fossgis:
+        warnings.append(
+            "Ruta calculada contra el servidor comunitario valhalla1.openstreetmap.de "
+            "(uso fair-use, no apto para producción intensiva); configura PESETA_API_URL o "
+            "PESETA_VALHALLA_URL propio para uso intensivo."
+        )
+
+    source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+    result = optimize_fuel_stops(
+        origin=origin_pt,
+        destination=dest_pt,
+        fuel_type=request.fuel_type,
+        base_distance_km=dist_km,
+        base_duration_min=dur_min,
+        liters_to_refuel=request.liters_to_refuel,
+        consumption_l_per_100km=request.consumption_l_per_100km,
+        candidates=candidates,
+        remaining_range_km=request.remaining_range_km,
+        time_value_eur_h=request.time_value_eur_h,
+        data_freshness=miteco_res.data_freshness,
+        source=f"fallback:{source_engine}+{miteco_res.source}",
+        degraded_mode=True,
+        extra_assumptions=[
+            osm_attribution,
+            "Desvío estimado linealmente (2x distancia al corredor) sin doble pasada en autovía.",
+        ],
+        extra_warnings=warnings,
+    )
+    return result, candidates
+
+
 def run_fuel_optimization(
     *,
     demo: bool = False,
@@ -285,9 +711,13 @@ def run_fuel_optimization(
     miteco_client: MitecoClient | None = None,
     ors_api_key: str | None = None,
     ors_http_client: httpx.Client | None = None,
+    valhalla_url: str | None = None,
+    valhalla_http_client: httpx.Client | None = None,
+    geocoder_url: str | None = None,
+    geocoder_http_client: httpx.Client | None = None,
     expand_http_client: httpx.Client | None = None,
 ) -> FuelOptimizationBundle:
-    """Optimiza repostaje en ruta usando --demo, VPS o fallback ORS+MITECO."""
+    """Optimiza repostaje en ruta usando --demo, VPS, ORS o Valhalla directo + MITECO."""
     if demo:
         demo_profile = load_demo_profile()
         if demo_profile.fuel_demo is None:
@@ -361,8 +791,8 @@ def run_fuel_optimization(
 
     if offline:
         raise FuelError(
-            "El cálculo real de rutas requiere conexión con el VPS (PESETA_API_URL) o "
-            "ORS_API_KEY; usa --demo para probar offline."
+            "El cálculo real de rutas requiere conexión con el VPS (PESETA_API_URL), "
+            "Valhalla (PESETA_VALHALLA_URL) o ORS_API_KEY; usa --demo para probar offline."
         )
 
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
@@ -391,27 +821,53 @@ def run_fuel_optimization(
         except VpsRateLimitedError:
             raise
         except VpsUnavailableError as exc:
-            warnings.append(f"VPS inaccesible ({exc}); intentando fallback local ORS + MITECO.")
+            warnings.append(f"VPS inaccesible ({exc}); intentando fallback local de rutas.")
 
     effective_ors = (
         ors_api_key if ors_api_key is not None else os.environ.get("ORS_API_KEY", "").strip()
     )
-    if not effective_ors:
-        raise FuelError(
-            "No hay backend de rutas disponible. Configura PESETA_API_URL (VPS propio), "
-            "define ORS_API_KEY (fallback OpenRouteService + MITECO) o ejecuta --demo."
+    if effective_ors:
+        database = db or LocalDatabase()
+        fb_result, fb_candidates = _run_ors_miteco_fallback(
+            request=request,
+            ors_api_key=effective_ors,
+            db=database,
+            miteco_client=miteco_client,
+            ors_http_client=ors_http_client,
+            expand_http_client=expand_http_client,
+            initial_warnings=warnings,
+        )
+    else:
+        raw_valhalla = (
+            valhalla_url
+            if valhalla_url is not None
+            else os.environ.get("PESETA_VALHALLA_URL", _PUBLIC_VALHALLA_BASE)
+        )
+        cleaned_valhalla = raw_valhalla.strip()
+        if not cleaned_valhalla or cleaned_valhalla.lower() in _VALHALLA_DISABLED_VALUES:
+            raise FuelError(
+                "No hay backend de rutas disponible. Configura PESETA_API_URL (VPS propio), "
+                "PESETA_VALHALLA_URL (o quítalo para usar valhalla1.openstreetmap.de), "
+                "define ORS_API_KEY o ejecuta --demo."
+            )
+        effective_geocoder = (
+            geocoder_url
+            if geocoder_url is not None
+            else os.environ.get("PESETA_GEOCODER_URL", _PUBLIC_GEOCODER_BASE)
+        ).strip() or _PUBLIC_GEOCODER_BASE
+        database = db or LocalDatabase()
+        fb_result, fb_candidates = _run_valhalla_direct_fallback(
+            request=request,
+            valhalla_base_url=cleaned_valhalla,
+            geocoder_base_url=effective_geocoder,
+            db=database,
+            miteco_client=miteco_client,
+            valhalla_http_client=valhalla_http_client,
+            geocoder_http_client=geocoder_http_client,
+            expand_http_client=expand_http_client,
+            initial_warnings=warnings,
         )
 
-    database = db or LocalDatabase()
-    fb_result, fb_candidates = _run_ors_miteco_fallback(
-        request=request,
-        ors_api_key=effective_ors,
-        db=database,
-        miteco_client=miteco_client,
-        ors_http_client=ors_http_client,
-        expand_http_client=expand_http_client,
-        initial_warnings=warnings,
-    )
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
     qr_text = (
         render_qr_unicode(fb_result.best_stop.google_maps_url)

@@ -44,29 +44,31 @@ flowchart LR
     subgraph PUBLIC["Fuentes Públicas / Fallback directo"]
         REE["apidatos.ree.es (PVPC)"]
         MITECO["Feed oficial MITECO (+11.400 EESS)"]
-        ORS["OpenRouteService (ORS_API_KEY)"]
+        VALPUB["Valhalla FOSSGIS + Photon (1 req/ruta)"]
+        ORS["OpenRouteService (ORS_API_KEY opcional)"]
     end
 
     UI -->|"HTTPS PESETA_API_URL"| API
     WORKERS --> REE
     WORKERS --> MITECO
-    UI -.->|"Degradación elegante (degraded_mode=true)"| REE
+    UI -.->|"PVPC directo"| REE
     UI -.->|"Fallback directo"| MITECO
-    UI -.->|"Fallback rutas"| ORS
+    UI -.->|"Fallback rutas sin clave"| VALPUB
+    UI -.->|"Fallback opcional"| ORS
 ```
 
-Si el VPS (`PESETA_API_URL`) no está configurado o cae, la CLI degrada automáticamente a `apidatos.ree.es`, feed MITECO cacheado en SQLite, catálogo CNMC curado y `ORS_API_KEY`, señalando siempre `degraded_mode: true` y la frescura del dato.
+Sin configurar `PESETA_API_URL`, los **5 verticales funcionan directamente**: `luz` (PVPC real de `apidatos.ree.es` + catálogo curado), `gas` (TUR BOE + catálogo curado), `telco` (catálogo curado local), `seguros` (local) y `ruta` (fallback público **Valhalla FOSSGIS `valhalla1.openstreetmap.de` + Photon + MITECO** cacheado en SQLite, 1 petición `/route` con atribución OSM y `degraded_mode: true`; también acepta `ORS_API_KEY` o `PESETA_VALHALLA_URL` propio, o `PESETA_VALHALLA_URL=off` para desactivarlo). Al configurar `PESETA_API_URL` (VPS propio), se activan catálogos CNMC en vivo (`cnmc_live`), PVPC cacheado y doble pasada exacta Valhalla+PostGIS en autovía.
 
 ---
 
-## Inicio rápido en 5 segundos (`--demo` 100% offline)
+## Inicio rápido en 5 segundos (`uvx peseta`)
 
 ```bash
-# Desde el repositorio con uv
-uv run peseta --demo
-
-# Una vez publicado en PyPI (o con --from local antes de publicar)
+# Directo desde PyPI con uvx (sin clonar el repositorio)
 uvx peseta --demo
+
+# Desarrollo local desde el repositorio
+uv run peseta --demo
 ```
 
 Atajos dentro de la TUI (`Textual`):
@@ -95,7 +97,7 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 - **Hardening integral y auditoría CNMC en vivo:** correcciones de rutas largas en Valhalla (`> 350 km`), fallback Nominatim, selección de periodo vigente y recargos de gestión ocultos en ofertas CNMC, validación de *symlinks* en cartas de baja, `pcs=0` explícito en QR de gas, cálculo legal de fechas año 0 y endurecimiento SQLite WAL (`busy_timeout=10000`). Detalle completo en [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
 - **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto DP memoizado entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
 - **Comparador diario CNMC en vivo (`peseta-server`):** worker programado (`07:00 Europe/Madrid`) sobre la API pública OpenAPI 3.0.1 de la CNMC con *circuit breaker* y preservación LKG, servido vía `/v1/electricity/tariffs`, `/v1/gas/tariffs?peaje=...` y `/v1/telco/catalog` con `ETag`/`304`, rate limiting, límite de cuerpo (`64 KiB`) y cabeceras de seguridad.
-- **6 tools MCP sobre `stdio`:** `simulate_electricity_20td`, `simulate_gas_tur`, `optimize_fuel_route`, `optimize_telco_bundle`, `audit_insurance_policies` y `compare_insurance_renewals`.
+- **7 tools MCP sobre `stdio`:** `simulate_electricity_20td`, `simulate_gas_tur`, `optimize_fuel_route`, `optimize_telco_bundle`, `audit_insurance_policies`, `compare_insurance_renewals` y `generate_cancellation_letter`.
 - **11 JSON Schemas versionados sin *drift*** en [`docs/schemas/`](docs/schemas/), guías de despliegue HTTPS en Coolify ([`docs/DEPLOY_COOLIFY_HTTPS.md`](docs/DEPLOY_COOLIFY_HTTPS.md)) y publicación OIDC en PyPI ([`docs/PYPI_TRUSTED_PUBLISHING.md`](docs/PYPI_TRUSTED_PUBLISHING.md)), y notas en [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) (previo: [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md)).
 
 ## Referencia CLI (5 verticales + Perfil + Informe + MCP)
@@ -106,9 +108,9 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout`, vali
 | :--- | :--- | :--- |
 | `peseta luz` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | QR CNMC, PDF (`peseta[ai]`), CSV Datadis, `--kwh-p1/--kwh-p2/--kwh-p3`, `--cp`, `--territorio`, `--bono-social`, `--demo` |
 | `peseta gas` | Compara TUR BOE (`RL.1`/`RL.2`/`RL.3`) vs mercado libre con IEH, contador e IVA | QR CNMC gas, `--kwh` o `--m3` (`--pcs`), `--dias`, `--peaje`, `--importe-actual`, `--cp`, `--demo` |
-| `peseta ruta` | Doble pasada PostGIS+Valhalla evitando sentido contrario en autovía + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia`, `--demo` |
-| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--moviles`, `--fijo`, `--5g`, `--sin-permanencia`, `--actual`, `--demo` |
-| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar`, `baja` art. 22 LCS) | `--poliza-actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar` / `baja`, `--demo` |
+| `peseta ruta` | Optimiza repostaje en ruta (VPS doble pasada o fallback Valhalla público + Photon + MITECO) + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia`, `--demo` |
+| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--moviles` / `--movil`, `--fijo`, `--5g`, `--red`, `--excluir-red`, `--solo-un-operador`, `--sin-permanencia`, `--actual`/`--gasto-actual`, `--demo` |
+| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar` PDF/JSON y `baja` art. 22.2/22.3 LCS) | `--poliza-actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar`/`baja` (`--fecha-aviso`), `--demo` |
 | `peseta perfil` | Gestiona preferencias locales (territorio, código postal, bono social, vehículo y potencia) | `mostrar`, `configurar`, `reset` |
 | `peseta informe` | Consolida el ahorro estimado en un único informe ejecutivo Markdown/JSON sin PII | `--demo`, `--salida <ruta.md>`, `--json` |
 | `peseta describe` | Inspecciona comandos, flags, defaults de perfil y los 11 JSON Schemas embebidos | `[COMANDO]`, `--json` |
@@ -123,17 +125,18 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout`, vali
 Previsualiza o instala la configuración MCP sin sobrescribir otros servidores:
 
 ```bash
-uv run peseta mcp config --target cursor --dry-run
-uv run peseta mcp config --target claude
+uvx peseta mcp config --target cursor --dry-run
+uvx peseta mcp config --target claude
 ```
 
-Expone **6 *tools*** tipadas sobre `FastMCP` (`stdio`):
+Expone **7 *tools*** tipadas sobre `FastMCP` (`stdio`):
 1. `simulate_electricity_20td`
 2. `simulate_gas_tur`
 3. `optimize_fuel_route`
 4. `optimize_telco_bundle`
 5. `audit_insurance_policies`
 6. `compare_insurance_renewals`
+7. `generate_cancellation_letter`
 
 Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`, `source`, `degraded_mode`, `taxes_included`, `assumptions`, `warnings`) y pasa la puerta *fail-closed* `assert_no_pii`, bloqueando DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos.
 
@@ -144,7 +147,9 @@ Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`,
 Para extraer pólizas y facturas sin QR se instala bajo demanda el extra `peseta[ai]` (manteniendo el paquete base ligero libre de ML/PDF/servidor):
 
 ```bash
-uv pip install -e "./packages/cli[ai]"
+# Uso directo con uvx o instalación permanente con uv tool
+uvx --with 'peseta[ai]' peseta seguros poliza.pdf --presupuesto oferta.pdf
+uv tool install 'peseta[ai]'
 python -m spacy download es_core_news_md
 ```
 

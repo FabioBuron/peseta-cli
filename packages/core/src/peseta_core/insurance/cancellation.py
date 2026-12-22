@@ -28,6 +28,7 @@ class CancellationLetterInput(BaseModel):
     ramo: PolicyLineOfBusiness = "AUTO"
     expiry_date: date
     reference_date: date | None = None
+    notice_date: date | None = None
     reason: str = Field(default="no renovación al vencimiento", max_length=240)
     delivery_channel: DeliveryChannel = "burofax"
     policy_holder_placeholder: str = "[NOMBRE Y APELLIDOS]"
@@ -44,6 +45,8 @@ class CancellationLetterResult(BaseModel):
     ramo: PolicyLineOfBusiness
     window_status: CancellationWindowLabel
     legal_deadlines: LegalNoticeDeadlines
+    notice_date: date | None = None
+    insurer_notice_breach: bool = False
     delivery_channel: DeliveryChannel
     letter_markdown: str
     checklist: list[str]
@@ -68,9 +71,26 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
     exp_iso = deadlines.expiry_date.isoformat()
     cancel_iso = deadlines.policyholder_cancel_deadline.isoformat()
     insurer_notice_iso = deadlines.insurer_notice_deadline.isoformat()
+    insurer_notice_breach = (
+        params.notice_date is not None and params.notice_date > deadlines.insurer_notice_deadline
+    )
+    notice_iso = params.notice_date.isoformat() if params.notice_date is not None else None
 
     warnings: list[str] = []
-    if window_status == "fuera_de_plazo":
+    if insurer_notice_breach and params.notice_date is not None and notice_iso is not None:
+        late_days = (params.notice_date - deadlines.insurer_notice_deadline).days
+        ordinary_note = (
+            f" (plazo ordinario de 1 mes vencido el {cancel_iso})"
+            if window_status == "fuera_de_plazo"
+            else ""
+        )
+        warnings.append(
+            f"INCUMPLIMIENTO ART. 22.3 LCS: la aseguradora notificó la modificación el "
+            f"{notice_iso} ({late_days} días después del límite legal de 2 meses: "
+            f"{insurer_notice_iso}). Puedes oponerte a la prórroga aunque el plazo ordinario de "
+            f"1 mes hubiera vencido{ordinary_note}."
+        )
+    elif window_status == "fuera_de_plazo":
         warnings.append(
             f"ATENCIÓN — FUERA DE PLAZO ORDINARIO: el límite de 1 mes venció el {cancel_iso}. "
             "Si la aseguradora no te notificó una subida o cambio de condiciones antes del "
@@ -89,6 +109,31 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
         "ambos": "burofax y correo electrónico certificado al SAC",
     }[params.delivery_channel]
 
+    if insurer_notice_breach and notice_iso is not None:
+        subject_line = (
+            f"**Asunto:** Oposición a la prórroga por falta de preaviso legal de 2 meses — "
+            f"póliza de {ramo_es} n.º {params.policy_placeholder} (art. 22.3 Ley 50/1980, LCS)"
+        )
+        main_clause = (
+            "**MANIFIESTA FORMALMENTE** su voluntad de **no prorrogar ni renovar** dicho contrato "
+            f"de seguro a su próximo vencimiento ({exp_iso}), ejercitando el derecho de oposición "
+            "amparado por el **artículo 22.3 de la Ley 50/1980, de 8 de octubre, de Contrato de "
+            f"Seguro (LCS)** (y subsidiariamente en el art. 22.2 LCS), dado que la modificación "
+            f"o subida comunicada por la aseguradora fue notificada el **{notice_iso}**, con "
+            f"posterioridad al límite legal de dos meses de antelación (**{insurer_notice_iso}**)."
+        )
+    else:
+        subject_line = (
+            f"**Asunto:** Oposición a la prórroga de póliza de {ramo_es} n.º "
+            f"{params.policy_placeholder} (art. 22 Ley 50/1980, LCS)"
+        )
+        main_clause = (
+            "**MANIFIESTA FORMALMENTE** su voluntad de **no prorrogar ni renovar** dicho contrato "
+            f"de seguro a su próximo vencimiento ({exp_iso}), ejercitando el derecho de oposición "
+            "previsto en el **artículo 22.2 de la Ley 50/1980, de 8 de octubre, de Contrato de "
+            "Seguro (LCS)**."
+        )
+
     letter_lines = [
         f"# Solicitud de No Renovación — Póliza de {ramo_es.capitalize()}",
         "",
@@ -97,8 +142,7 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
         f"**A la atención de:** Servicio de Atención al Cliente / Departamento de Bajas — "
         f"{params.insurer}",
         f"**Medio recomendado:** {channel_label}",
-        f"**Asunto:** Oposición a la prórroga de póliza de {ramo_es} n.º "
-        f"{params.policy_placeholder} (art. 22 Ley 50/1980, LCS)",
+        subject_line,
         "",
         "Muy Sres. míos:",
         "",
@@ -107,15 +151,12 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
         f"póliza de seguro de {ramo_es} n.º **{params.policy_placeholder}** suscrita con "
         f"**{params.insurer}** y con fecha de vencimiento **{exp_iso}**,",
         "",
-        "**MANIFIESTA FORMALMENTE** su voluntad de **no prorrogar ni renovar** dicho contrato "
-        f"de seguro a su próximo vencimiento ({exp_iso}), ejercitando el derecho de oposición "
-        "previsto en el **artículo 22.2 de la Ley 50/1980, de 8 de octubre, de Contrato de "
-        "Seguro (LCS)**.",
+        main_clause,
         "",
         f"**Motivo indicado:** {params.reason}.",
         "",
     ]
-    if window_status == "fuera_de_plazo":
+    if window_status == "fuera_de_plazo" and not insurer_notice_breach:
         letter_lines.extend(
             [
                 "> **Nota jurídica (envío fuera del plazo ordinario):** El plazo general de 1 mes "
@@ -123,6 +164,17 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
                 "caso de falta de preaviso fehaciente de 2 meses por parte de la aseguradora "
                 f"(límite {insurer_notice_iso}) ante cualquier variación de prima o condiciones "
                 "(art. 22.3 LCS).",
+                "",
+            ]
+        )
+    elif window_status == "fuera_de_plazo" and insurer_notice_breach and notice_iso is not None:
+        letter_lines.extend(
+            [
+                "> **Nota jurídica:** Aunque el plazo ordinario de 1 mes finalizó el "
+                f"{cancel_iso}, el art. 22.3 LCS exige a la aseguradora notificar cualquier "
+                f"modificación del contrato con al menos 2 meses de antelación (límite "
+                f"{insurer_notice_iso}). Al haberse recibido la notificación el {notice_iso}, "
+                "se deja constancia expresa de dicho incumplimiento para impedir la prórroga.",
                 "",
             ]
         )
@@ -149,17 +201,31 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
 
     checklist = [
         "Rellena localmente [NOMBRE Y APELLIDOS], [DNI/NIE], [NUMERO_DE_POLIZA] y datos postales.",
-        f"Verifica que la fecha de envío no supere el {cancel_iso} (o adjunta prueba de falta de "
-        f"preaviso anterior al {insurer_notice_iso}).",
-        f"Envía la notificación por {channel_label} guardando el justificante de entrega.",
-        "Confirma por escrito la baja antes de la fecha de cargo del siguiente recibo.",
     ]
+    if insurer_notice_breach and notice_iso is not None:
+        checklist.append(
+            f"Adjunta prueba fehaciente (email, carta o captura con fecha {notice_iso}) "
+            f"de la comunicación tardía recibida después del límite legal {insurer_notice_iso}."
+        )
+    else:
+        checklist.append(
+            f"Verifica que la fecha de envío no supere el {cancel_iso} (o adjunta prueba de falta "
+            f"de preaviso anterior al {insurer_notice_iso})."
+        )
+    checklist.extend(
+        [
+            f"Envía la notificación por {channel_label} guardando el justificante de entrega.",
+            "Confirma por escrito la baja antes de la fecha de cargo del siguiente recibo.",
+        ]
+    )
 
     result = CancellationLetterResult(
         insurer=params.insurer,
         ramo=params.ramo,
         window_status=window_status,
         legal_deadlines=deadlines,
+        notice_date=params.notice_date,
+        insurer_notice_breach=insurer_notice_breach,
         delivery_channel=params.delivery_channel,
         letter_markdown=letter_md,
         checklist=checklist,

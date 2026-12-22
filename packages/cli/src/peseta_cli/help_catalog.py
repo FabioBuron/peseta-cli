@@ -652,8 +652,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
             "de abrir cualquier conexión HTTP en redirecciones.",
-            "Orden de resolución: VPS PESETA_API_URL (Valhalla+PostGIS exacto) -> fallback "
-            "ORS_API_KEY + MITECO directo (degraded_mode=True) -> --demo offline.",
+            "Orden de resolución: VPS PESETA_API_URL (Valhalla+PostGIS doble pasada) -> "
+            "ORS_API_KEY (si configurada) -> Valhalla público FOSSGIS "
+            "(valhalla1.openstreetmap.de) + Photon + MITECO directo (degraded_mode=True, "
+            "sin API key) -> --demo offline.",
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
@@ -669,7 +671,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         exit_codes=(
             (0, "Ruta optimizada correctamente; JSON válido en stdout si --json está activo."),
-            (1, "URL SSRF/no permitida, fallo de VPS sin ORS_API_KEY o sin cobertura."),
+            (1, "URL SSRF/no permitida, ruta con ferry/imposible o fallo de MITECO/Valhalla."),
             (2, "Falta DESTINO con argumento no-URL, parámetros <=0 o --tui sin TTY."),
         ),
         params=(
@@ -852,8 +854,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         legacy_aliases=(),
         autodetected_formats=(
             "Parámetros directos (--fibra, --moviles '50,100' o --movil repetible, --fijo).",
-            "Filtro de red física (--red movistar|orange|vodafone|masorange|digi) y "
-            "--solo-un-operador.",
+            "Filtro de red física de fibra y móvil (--red y --excluir-red: "
+            "movistar|orange|vodafone|masorange|digi) y --solo-un-operador.",
             "Modo offline reproducible mediante --demo.",
         ),
         profile_integration=(
@@ -933,6 +935,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=None,
                 profile_field=None,
                 description="Filtrar por red física preferida (repetible o por comas).",
+            ),
+            ParamHelpSpec(
+                name="excluir_red",
+                kind="option",
+                flags=("--excluir-red",),
+                type="list[string] | null",
+                required=False,
+                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                factory_default=None,
+                profile_field=None,
+                description="Excluir redes físicas de fibra o móvil (repetible o por comas).",
             ),
             ParamHelpSpec(
                 name="solo_un_operador",
@@ -1022,6 +1035,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 profile_field=None,
                 description="Emite TelcoOptimizationOutput en JSON estricto.",
             ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre la comparativa Telco en la TUI interactiva (requiere TTY).",
+            ),
         ),
     ),
     "seguros": CommandHelpSpec(
@@ -1031,7 +1055,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
-            "(renovación interanual) y 'peseta seguros baja' (carta formal art. 22 LCS)."
+            "(renovación interanual PDF/JSON con --fecha-aviso) y 'peseta seguros baja' "
+            "(carta formal art. 22.2/22.3 LCS con --fecha-aviso)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
@@ -1376,7 +1401,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         panel="Integraciones y Agentes",
         summary="Servidor MCP stdio y configurador seguro de clientes (Claude, Cursor, etc.).",
         description=(
-            "Expone las 4 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
+            "Expone las 7 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
             "contaminando stdout) e instala la configuración JSON mediante merge seguro con .bak."
         ),
         legacy_aliases=(),

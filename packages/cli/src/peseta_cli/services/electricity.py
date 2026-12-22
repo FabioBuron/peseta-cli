@@ -302,8 +302,8 @@ def run_electricity_simulation(
         and not has_manual_kwh
     ):
         raise ElectricityError(
-            "Debes indicar --demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
-            "(--kwh-p1/--kwh-p2/--kwh-p3)."
+            "Debes indicar demo, entrada (QR, PDF o CSV Datadis) o consumo manual "
+            "(kwh_p1/kwh_p2/kwh_p3 / --kwh-p1/--kwh-p2/--kwh-p3)."
         )
     if billing_days < 1:
         raise ElectricityError("El número de días del periodo (--dias) debe ser >= 1.")
@@ -389,18 +389,23 @@ def run_electricity_simulation(
 
     if postal_code is not None:
         resolved_cp = postal_code
+        explicit_cp: str | None = postal_code
         territory = territory_from_postal_code(resolved_cp)
     elif cli_territory_cp is not None:
         resolved_cp = cli_territory_cp
+        explicit_cp = None
         territory = territory_from_postal_code(resolved_cp)
     elif qr_invoice is not None:
         resolved_cp = qr_invoice.postal_code
+        explicit_cp = qr_invoice.postal_code
         territory = qr_invoice.territory
     elif pdf_invoice is not None and pdf_invoice.postal_code is not None:
         resolved_cp = pdf_invoice.postal_code.value
+        explicit_cp = pdf_invoice.postal_code.value
         territory = territory_from_postal_code(resolved_cp)
     else:
         resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
+        explicit_cp = None
         territory = territory_from_postal_code(resolved_cp)
         if profile_snap.sources["territorio"] == "perfil":
             assumptions.append(
@@ -869,13 +874,33 @@ def run_electricity_simulation(
             "únicamente la financiación obligatoria."
         )
 
-    all_warnings = list(dict.fromkeys([*warnings, *report.warnings]))
+    _pvpc_detailed_warning = (
+        "PVPC estimado con promedios horarios oficiales del periodo al no disponer de "
+        "curva horaria Datadis."
+    )
+    _pvpc_generic_warning = (
+        "PVPC simulado con precios medios por periodo al no disponer de curva horaria."
+    )
+    filtered_report_warnings = [
+        w
+        for w in report.warnings
+        if not (_pvpc_detailed_warning in warnings and w == _pvpc_generic_warning)
+    ]
+    all_warnings = list(dict.fromkeys([*warnings, *filtered_report_warnings]))
     data_freshness = pvpc_fetch.data_freshness or datetime(
         curated.updated_at.year,
         curated.updated_at.month,
         curated.updated_at.day,
         tzinfo=UTC,
     )
+
+    territory_labels = {
+        "PENINSULA_BALEARES": "Península/Baleares",
+        "CANARIAS": "Canarias",
+        "CEUTA": "Ceuta",
+        "MELILLA": "Melilla",
+    }
+    label_target = cups_masked or explicit_cp or territory_labels.get(territory, territory)
 
     output = ElectricitySimulationOutput(
         input_mode=input_mode,
@@ -901,5 +926,5 @@ def run_electricity_simulation(
     return ElectricitySimulationBundle(
         output=output,
         simulations_by_offer=simulations_by_offer,
-        profile_label=f"Suministro 2.0TD ({cups_masked or resolved_cp})",
+        profile_label=f"Suministro 2.0TD ({label_target})",
     )

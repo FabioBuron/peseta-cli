@@ -243,6 +243,20 @@
           "default": null,
           "title": "Current Monthly Eur"
         },
+        "excluded_networks": {
+          "items": {
+            "enum": [
+              "movistar",
+              "orange",
+              "vodafone",
+              "masorange",
+              "digi"
+            ],
+            "type": "string"
+          },
+          "title": "Excluded Networks",
+          "type": "array"
+        },
         "include_promos": {
           "default": false,
           "title": "Include Promos",
@@ -348,6 +362,25 @@
           "title": "Fiber Mbps",
           "type": "integer"
         },
+        "fiber_network": {
+          "anyOf": [
+            {
+              "enum": [
+                "movistar",
+                "orange",
+                "vodafone",
+                "masorange",
+                "digi"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fiber Network"
+        },
         "has_5g": {
           "default": true,
           "title": "Has 5G",
@@ -411,6 +444,25 @@
           ],
           "default": null,
           "title": "Mobile Gb"
+        },
+        "mobile_network": {
+          "anyOf": [
+            {
+              "enum": [
+                "movistar",
+                "orange",
+                "vodafone",
+                "masorange",
+                "digi"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mobile Network"
         },
         "monthly_eur": {
           "title": "Monthly Eur",

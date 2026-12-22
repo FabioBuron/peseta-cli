@@ -418,6 +418,15 @@ def run_gas_simulation(
     if best_filtered_sim is not None:
         filtered_out = filtered_out.model_copy(update={"best_simulation": best_filtered_sim})
 
+    has_qr_toll_warning = any(
+        w.startswith("Posible peaje de gas desajustado en QR:") for w in filtered_out.warnings
+    )
+    if has_qr_toll_warning:
+        deduped_warnings = [
+            w for w in filtered_out.warnings if not w.startswith("Posible peaje RL mal asignado:")
+        ]
+        filtered_out = filtered_out.model_copy(update={"warnings": deduped_warnings})
+
     assert_no_pii(filtered_out.model_dump_json(), context="gas simulation output")
     return GasSimulationBundle(
         output=filtered_out,
