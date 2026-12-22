@@ -637,9 +637,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         description=(
             "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
             "combustible consumido en el desvío + valoración opcional del tiempo. "
-            "Aplica heurística local de sentido de calzada (margen MITECO y lado de la vía) "
+            "Aplica heurística local de sentido de calzada en vías rápidas divididas "
             "sin llamadas extra y ofrece --verificar-desvio para comprobar el desvío real "
-            "del Top 3 en Valhalla (con caché SQLite liviana)."
+            "en Valhalla (Branch-and-Bound, parada temprana, máx. 5, caché SQLite liviana)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -797,8 +797,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description=(
-                    "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
-                    "(con caché SQLite)."
+                    "Verifica desvío real y sentido de calzada en Valhalla "
+                    "(Branch-and-Bound, máx. 5, caché SQLite)."
                 ),
             ),
             ParamHelpSpec(
