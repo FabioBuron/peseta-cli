@@ -595,6 +595,7 @@ def _execute_electricity(
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
+    verify_detour: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
     no_input: bool = False,
@@ -1115,6 +1116,7 @@ def _execute_fuel(
     json_output: bool = False,
     no_qr: bool = False,
     offline: bool = False,
+    verify_detour: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
     no_input: bool = False,
@@ -1205,6 +1207,7 @@ def _execute_fuel(
                     time_value_eur_h=time_value,
                     include_qr=not no_qr and not json_output,
                     offline=offline,
+                    verify_detour=verify_detour,
                 )
         else:
             bundle = run_fuel_optimization(
@@ -1220,6 +1223,7 @@ def _execute_fuel(
                 time_value_eur_h=time_value,
                 include_qr=not no_qr and not json_output,
                 offline=offline,
+                verify_detour=verify_detour,
             )
         if report_md is not None:
             from peseta_core.reporting import render_markdown_report
@@ -1333,6 +1337,17 @@ def ruta_command(
         bool,
         typer.Option("--offline", help="No realiza llamadas de red externas."),
     ] = False,
+    verificar_desvio: Annotated[
+        bool,
+        typer.Option(
+            "--verificar-desvio",
+            "--verify-detour",
+            help=(
+                "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
+                "(con caché SQLite)."
+            ),
+        ),
+    ] = False,
     informe_md: Annotated[
         Path | None,
         typer.Option(
@@ -1368,6 +1383,7 @@ def ruta_command(
         json_output=json_output,
         no_qr=sin_qr,
         offline=offline,
+        verify_detour=verificar_desvio,
         report_md=informe_md,
         open_tui=tui,
         no_input=no_input,
@@ -1428,6 +1444,16 @@ def optimize_fuel_command(
         bool,
         typer.Option("--offline", help="No realiza llamadas de red externas."),
     ] = False,
+    verify_detour: Annotated[
+        bool,
+        typer.Option(
+            "--verify-detour",
+            help=(
+                "Verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
+                "(con caché SQLite)."
+            ),
+        ),
+    ] = False,
     report_md: Annotated[
         Path | None,
         typer.Option("--report-md", dir_okay=False, help="Exporta informe Markdown a esta ruta."),
@@ -1448,6 +1474,7 @@ def optimize_fuel_command(
         json_output=json_output,
         no_qr=no_qr,
         offline=offline,
+        verify_detour=verify_detour,
         report_md=report_md,
     )
 

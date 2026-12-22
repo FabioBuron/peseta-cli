@@ -211,6 +211,15 @@ def optimize_fuel_route(
     consumption_l_per_100km: float | None = None,
     remaining_range_km: float | None = None,
     time_value_eur_h: float = 0.0,
+    verify_detour: Annotated[
+        bool,
+        Field(
+            description=(
+                "Si es True, verifica el desvío real y sentido de calzada del Top 3 en Valhalla "
+                "(preferred_side='same') reutilizando la caché SQLite."
+            )
+        ),
+    ] = False,
     offline: bool = False,
     profile_mode: Annotated[
         _ProfileMode | None,
@@ -249,6 +258,7 @@ def optimize_fuel_route(
         time_value_eur_h=Decimal(str(time_value_eur_h)),
         include_qr=False,
         offline=offline,
+        verify_detour=verify_detour,
         use_profile=use_profile,
     )
     res = bundle.result
