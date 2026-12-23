@@ -1,4 +1,4 @@
-"""Script reproducible para generar las 7 capturas SVG de la TUI (--demo, 120x36)."""
+"""Script reproducible para generar las 8 capturas SVG de la TUI (--demo, 120x36)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ _TAB_CAPTURES: tuple[tuple[str, str], ...] = (
     ("4", "gas.svg"),
     ("5", "telco.svg"),
     ("6", "profile.svg"),
+    ("7", "mortgage.svg"),
 )
 _RICH_TERMINAL_ID_RE = re.compile(r"terminal-\d+-")
 
@@ -34,7 +35,7 @@ def _save_and_verify_svg(app: PesetaApp, filename: str, output_dir: Path) -> Pat
 
 
 async def capture_all_tabs(output_dir: Path = SCREENSHOTS_DIR) -> list[Path]:
-    """Arranca PesetaApp(demo=True) en 120x36 y exporta los 7 SVG sin PII."""
+    """Arranca PesetaApp(demo=True) en 120x36 y exporta los 8 SVG sin PII."""
     output_dir.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
 
@@ -60,7 +61,7 @@ async def capture_all_tabs(output_dir: Path = SCREENSHOTS_DIR) -> list[Path]:
 
 
 def main() -> None:
-    """Genera las 7 capturas SVG de la TUI en docs/screenshots/."""
+    """Genera las 8 capturas SVG de la TUI en docs/screenshots/."""
     paths = asyncio.run(capture_all_tabs())
     for path in paths:
         print(f"Captura generada: {path} ({path.stat().st_size} bytes)")

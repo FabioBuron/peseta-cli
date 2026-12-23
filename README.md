@@ -1,4 +1,4 @@
-# `peseta` — Auditor y Optimizador Local-First de Gastos Fijos, Suministros y Rutas en España
+# `peseta` — Auditor y Optimizador Local-First de Gastos Fijos, Suministros, Hipotecas y Rutas en España
 
 [![CI](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml)
 [![Security Audit](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml)
@@ -7,9 +7,9 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**`peseta`** cruza tus datos privados reales (QR de facturas CNMC, curvas horarias y de maxímetro de Datadis, consumos de gas, rutas reales y pólizas en PDF) contra datos públicos oficiales y catálogos comerciales de España mediante **motores deterministas al céntimo (`Decimal`)** e **IA quirúrgica protegida bajo Evals y privacidad *fail-closed***.
+**`peseta`** cruza tus datos privados reales (QR de facturas CNMC, curvas horarias y de maxímetro de Datadis, consumos de gas, rutas reales de combustión y vehículo eléctrico, pólizas en PDF y condiciones hipotecarias) contra datos públicos oficiales y catálogos comerciales de España mediante **motores deterministas al céntimo (`Decimal`)** e **IA quirúrgica protegida bajo Evals y privacidad *fail-closed***.
 
-No es otro wrapper MCP de datos abiertos crudos: la lógica fiscal, tarifaria, geoespacial y legal vive en motores auditables y offline, dejando los modelos de lenguaje únicamente para extraer PDFs no estructurados con *grounding* literal por página y cero PII saliente.
+No es otro wrapper MCP de datos abiertos crudos: la lógica fiscal, tarifaria, financiera, geoespacial y legal vive en motores auditables y offline, dejando los modelos de lenguaje únicamente para extraer PDFs no estructurados con *grounding* literal por página y cero PII saliente.
 
 ---
 
@@ -18,10 +18,10 @@ No es otro wrapper MCP de datos abiertos crudos: la lógica fiscal, tarifaria, g
 ```mermaid
 flowchart LR
     subgraph LOCAL["Cliente Local-First (uvx / pipx)"]
-        UI["TUI Textual (6 pestañas) · CLI Typer · MCP stdio (10 tools)"]
-        CORE["peseta-core (2.0TD, Gas TUR, CNMC, Fuel, Telco, Seguros)"]
+        UI["TUI Textual (7 pestañas) · CLI Typer · MCP stdio (15 tools)"]
+        CORE["peseta-core (2.0TD/Solar, Gas TUR, CNMC, Fuel/EV, Telco+Streaming, Seguros, Hipoteca)"]
         PII["Redactor PII 2 capas (Regex+Checksum + NER local)"]
-        SQLITE["SQLite Local liviano (< 1 MB, TTL + auto-vacuum)"]
+        SQLITE["SQLite v8 liviano (< 1 MB, TTL + auto-vacuum)"]
         AI["Extra opcional peseta-ai (pypdfium2 + Presidio/spaCy + BYOK/Ollama)"]
 
         UI --> CORE
@@ -34,6 +34,8 @@ flowchart LR
         CNMC["API pública CNMC (Luz + Gas + TUR BOE)"]
         REE["apidatos.ree.es (PVPC horario)"]
         MITECO["MITECO FiltroProvinciaProducto (paralelo)"]
+        REVE["REVE (mapareve.es) + fallback Overpass"]
+        BDE["Banco de España (Euríbor 12M CSV)"]
         VALPUB["Valhalla FOSSGIS + Photon (1 req/ruta)"]
     end
 
@@ -46,19 +48,22 @@ flowchart LR
     UI -->|"Tarifas vivas (caché 24 h)"| CNMC
     UI -->|"PVPC directo"| REE
     UI -->|"Solo provincias del corredor"| MITECO
+    UI -->|"Cargadores CCS2 >=50 kW"| REVE
+    UI -->|"Euríbor 12M (caché 24 h)"| BDE
     UI -->|"Geometría ruta (caché 24 h)"| VALPUB
     UI -.->|"Opcional (uso intensivo)"| API
 ```
 
-**Sin servidor, sin dominio y sin API keys**, los **5 verticales + Perfil** funcionan directamente en tu equipo:
-- **`luz`**: precios horarios PVPC reales de `apidatos.ree.es` + ofertas reales de la API pública de la **CNMC** (`127+` tarifas 2.0TD, caché SQLite de 24 h, `catalog_source: "cnmc_live"`, `degraded_mode: false`).
-- **`gas`**: tarifas **TUR BOE** (`RL.1`/`RL.2`/`RL.3`) y mercado libre reales de la **CNMC** (`193+` ofertas) reutilizando la misma caché diaria de 24 h (`degraded_mode: false`).
-- **`ruta`**: cálculo local ultrarrápido (**~1,5 s** en frío / **~0,7 s** en caliente) vía **Valhalla FOSSGIS** (`1` llamada `/route`), **Photon** en paralelo y **MITECO `FiltroProvinciaProducto`** descargando únicamente las provincias del corredor, con heurística local en vías rápidas divididas y opción `--verificar-desvio` (**Branch-and-Bound**, parada temprana, `2–6` llamadas / `4,16` de media, óptimo global demostrado en `84%` de rutas; `degraded_mode: false`; atribución OSM).
-- **`telco`**: optimizador exacto DP memoizado entre 11 operadores con catálogo curado local (sin red).
-- **`seguros`**: auditoría de pólizas PDF (`peseta[ai]`), comparativa de renovaciones PDF/JSON y cartas de baja art. 22.2/22.3 LCS (100% local).
-- **`perfil`**: preferencias compartidas entre CLI, TUI (pestaña `6`) y MCP (`10` tools con política `ask`/`always`/`never`).
+**Sin servidor, sin dominio y sin API keys**, los **6 verticales + Perfil** funcionan directamente en tu equipo:
+- **`luz`**: precios horarios PVPC reales de `apidatos.ree.es` + ofertas reales de la API pública de la **CNMC** (caché SQLite de 24 h, `catalog_source: "cnmc_live"`, `degraded_mode: false`), **4 territorios fiscales** (Península, Baleares, Canarias IGIC, Ceuta/Melilla IPSI), autoconsumo solar (RD 244/2019 + `--bateria-virtual`) y cruce doméstico de recarga EV en P3 valle (`--km-mensuales-ev`).
+- **`gas`**: tarifas **TUR BOE** (`RL.1`/`RL.2`/`RL.3`) y mercado libre reales de la **CNMC** reutilizando la misma caché diaria de 24 h (`degraded_mode: false`).
+- **`ruta`**: cálculo local ultrarrápido (**~1,5 s** en frío / **~0,7 s** en caliente) vía **Valhalla FOSSGIS**, **Photon** en paralelo y **MITECO `FiltroProvinciaProducto`** con `--verificar-desvio` (**Branch-and-Bound**). Además soporta **vehículo eléctrico (`--ev`)** multi-parada `0..N` con curva de carga por tramos (`0–60/60–80/80–95/95–100%`), cargadores vivos **REVE**, verificación multi-parada en Valhalla, comparativa vs combustión y benchmark empírico en [`docs/EV_BENCHMARK_30_ROUTES.md`](docs/EV_BENCHMARK_30_ROUTES.md) (**30/30 rutas reales España**, `51/53` paradas `reve_live`).
+- **`telco`**: optimizador exacto DP memoizado entre **17 operadores (106 ofertas)** + optimización de **streaming** (`--streaming netflix,prime,...`) + guardia histórica (`--incluir-historicas` para operadores descatalogados como Silbö), sin red.
+- **`seguros`**: auditoría de pólizas PDF (`peseta[ai]`), comparativa de renovaciones multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE` con alertas específicas por ramo), cartas art. 22.2/22.3 LCS, reclamación **DGSFP** y **directorio verificado de 14 aseguradoras** (`peseta seguros directorio`), 100% local.
+- **`hipoteca`**: 100% local-first con `bonificaciones` (`2^k` exacto + `switch_off_after_year`), `amortizar` (cuota vs plazo + rentabilidad alternativa neta de IRPF ahorro 5 tramos + topes LCCI Ley 5/2019) y `cambiar` (subrogación/novación con **Euríbor 12M oficial del Banco de España** + sensibilidad ±1 pp).
+- **`perfil` e `informe`**: preferencias compartidas entre CLI, TUI (pestaña `6`) y MCP (`15` tools con política `ask`/`always`/`never`), más consolidación real de los **6 verticales** desde SQLite en `peseta informe`.
 
-> **SQLite liviano autogestionado:** `peseta.db` usa `auto_vacuum = INCREMENTAL`, JSON compacto, coordenadas de ruta redondeadas a 5 decimales (~1,1 m), retención automática por TTL y topes de filas (`cache_geocode` ≤ 200 / 30 d, `cache_routes` ≤ 100 / 7 d, `cache_pvpc` 90 d, `cache_miteco` 24 h, `cache_cnmc_lkg` solo snapshot activo), manteniéndose típicamente por debajo de **1 MB**. Se puede desactivar CNMC en vivo con `PESETA_CNMC_LIVE=off` o Valhalla público con `PESETA_VALHALLA_URL=off`.
+> **SQLite v8 liviano autogestionado:** `peseta.db` usa `auto_vacuum = INCREMENTAL`, JSON compacto, coordenadas redondeadas a 5 decimales (~1,1 m), retención automática por TTL y topes de filas (`cache_geocode` ≤ 200 / 30 d, `cache_routes` ≤ 100 / 7 d, `cache_ev_chargers` ≤ 50 / 7 d, `cache_pvpc` 90 d, `cache_miteco` 24 h, `cache_euribor` 1 fila / 24 h, `cache_cnmc_lkg` solo snapshot activo), manteniéndose por debajo de **1 MB**. Se puede desactivar CNMC en vivo con `PESETA_CNMC_LIVE=off` o Valhalla público con `PESETA_VALHALLA_URL=off`.
 
 ---
 
@@ -72,9 +77,10 @@ uvx peseta --demo
 uv run peseta --demo
 ```
 
-Atajos dentro de la TUI (`Textual`):
-- **`1` / `2` / `3` / `4` / `5` / `6`**: cambiar entre **Luz**, **Ruta**, **Seguros**, **Gas**, **Telco** y **Perfil**.
+Atajos dentro de la TUI (`Textual`, arranque `--help` `< 100 ms`):
+- **`1` / `2` / `3` / `4` / `5` / `6` / `7`**: cambiar entre **Luz**, **Ruta**, **Seguros**, **Gas**, **Telco**, **Perfil** e **Hipoteca**.
 - **`r`**: alternar vista compacta/detallada de subperiodos fiscales (Electricidad y Gas).
+- **`m`**: abrir modal QR de Google Maps (pestaña Ruta).
 - **`?`**: abrir modal de ayuda con atajos, vertical activa y estado del entorno (`--demo`/`peseta[ai]`).
 - **`q`**: salir.
 
@@ -88,46 +94,38 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 | **2 · Ruta (Carburantes)** | ![TUI Carburantes en ruta](docs/screenshots/fuel.svg) |
 | **3 · Seguros (art. 22 LCS)** | ![TUI Seguros](docs/screenshots/insurance.svg) |
 | **4 · Gas Natural (TUR/RL)** | ![TUI Gas Natural](docs/screenshots/gas.svg) |
-| **5 · Telco (Fibra + Móvil + Fijo)** | ![TUI Telco](docs/screenshots/telco.svg) |
+| **5 · Telco (Fibra + Móvil + Streaming)** | ![TUI Telco](docs/screenshots/telco.svg) |
 | **6 · Perfil (Preferencias locales)** | ![TUI Perfil](docs/screenshots/profile.svg) |
+| **7 · Hipoteca (Bonificaciones / Amortizar / Cambio)** | ![TUI Hipoteca](docs/screenshots/mortgage.svg) |
 | **? · Modal de Ayuda y Entorno** | ![TUI Modal de Ayuda](docs/screenshots/help_modal.svg) |
 
 ---
 
-## Novedades `v0.4.0`
+## Novedades `v0.5.0` (en preparación sobre `feat/v0.5.0-deep-opt`)
 
-- **Arquitectura 100% local-first sin servidor ni API keys:** `uvx peseta` ofrece datos reales frescos en los 5 verticales directamente desde el equipo del usuario (`degraded_mode: false`), reservando `peseta-server` (VPS) únicamente como opción avanzada para uso intensivo.
-- **Catálogo CNMC vivo directo en local:** `peseta_core.cnmc` compartido entre CLI y servidor; **1 descarga cada 24 h** (`CnmcPublicClient`) rellena `luz` (`127+` tarifas 2.0TD) y `gas` (`193+` ofertas + TUR BOE) con `catalog_source: "cnmc_live"`. Desactivable con `PESETA_CNMC_LIVE=off`.
-- **Rutas provinciales ultrarrápidas + `--verificar-desvio` (Branch-and-Bound):** `MitecoClient.fetch_stations_for_corridor` consulta en paralelo únicamente `FiltroProvinciaProducto` de las provincias del corredor (52 *bboxes* saneadas) junto con Valhalla FOSSGIS (`1` llamada `/route`, `~1,5 s` frío / `~0,7 s` caliente) y Photon en paralelo. Con `--verificar-desvio`, ejecuta **Branch-and-Bound exacto** (`min(litros × precio) >= mejor_coste_real`, máx. 5 paradas, `4,16` llamadas medias, óptimo global demostrado en `84%` de las 50 rutas reales testadas, `-50%` trampas `≥ 5 km`).
-- **SQLite v6 liviano autogestionado:** `PRAGMA auto_vacuum = INCREMENTAL`, JSON compacto, coordenadas a 5 decimales (~1,1 m), poda automática por TTL y topes (`cache_geocode` ≤ 200 / 30 d, `cache_routes` ≤ 100 / 7 d, `cache_pvpc` 90 d, `cache_miteco` 24 h, `cache_cnmc_lkg` solo snapshot activo) y `compact_caches()` (`~660 KB` en uso normal).
-- **Perfil unificado en CLI, TUI (`6 · Perfil`) y MCP (`10` tools):** nuevas tools `get_user_profile`, `save_user_profile` y `reset_user_profile`, más `profile_mode` (`ask` / `use_saved` / `always` / `new`) en `luz`, `gas` y `ruta`.
-- **Pulido de auditoría a ciegas y política `User-Agent`:** filtrado de red dual en `telco` (móvil Movistar en Digi convergente), `--fecha-aviso` art. 22.3 LCS y placeholder neutral `[NOMBRE_ASEGURADORA]` en `seguros baja`, cabecera `User-Agent: peseta-cli/0.4.0` en todos los clientes HTTP directos, y nueva captura `docs/screenshots/profile.svg`.
+- **Optimización de arranque en frío (`--help` `-62%`):** imports estrictamente diferidos manteniendo `BAD_IMPORTS: []` y `--version < 20 ms` / `--help < 100 ms`.
+- **Rutas EV multi-parada `0..N` + benchmark de 30 rutas reales en España:** curva de carga DC por tramos (`0–60/60–80/80–95/95–100%`), deduplicación colocalizada por operador, DP exacto con verificador `Decimal`, tiling dinámico REVE (`<= 14` cajas, `<= 240` cargadores), verificación multi-parada Valhalla, URLs multi-parada Google/Apple Maps e informe reproducible en [`docs/EV_BENCHMARK_30_ROUTES.md`](docs/EV_BENCHMARK_30_ROUTES.md) (`30/30` OK, `0` HTTP 429, `51/53` paradas `reve_live`).
+- **Nuevo vertical `peseta hipoteca` (100% local-first):** `bonificaciones` (`2^k` exacto + `switch_off_after_year`), `amortizar` (cuota vs plazo + inversión alternativa neta de IRPF ahorro 5 tramos + topes LCCI Ley 5/2019), `cambiar` (subrogación/novación con **Euríbor 12M oficial del Banco de España** + sensibilidad ±1 pp) y nueva pestaña TUI **`7 · Hipoteca`**.
+- **Profundización en Luz, Telco y Seguros:** batería virtual solar (`--bateria-virtual`, separada del tope RD 244/2019 y bloqueada en PVPC), cruce doméstico EV en P3 valle (`--km-mensuales-ev`), catálogo telco auditado (**17 operadores / 106 ofertas**) con DP de **streaming** (`--streaming`) y guardia histórica Silbö, auditoría multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE`), **directorio verificado de 14 aseguradoras** (`peseta seguros directorio`) y cartas art. 22.3 LCS + DGSFP.
+- **SQLite v8, 15 tools MCP, 13 JSON Schemas y 8 capturas SVG:** `peseta informe` real consolidando los 6 verticales desde SQLite (`< 1 MB`, `0` PII), suite adversarial de PII/parsers y E2E Textual Pilot sobre las 7 pestañas.
 
-Detalle histórico de la release anterior en [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) y [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
+Detalle histórico de la release anterior en [`docs/RELEASE_NOTES_v0.4.0.md`](docs/RELEASE_NOTES_v0.4.0.md), [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) y [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
 
-## Novedades `v0.3.1` (histórico)
-
-- **Hardening integral y auditoría CNMC en vivo:** correcciones de rutas largas en Valhalla (`> 350 km`), fallback Nominatim, selección de periodo vigente y recargos de gestión ocultos en ofertas CNMC, validación de *symlinks* en cartas de baja, `pcs=0` explícito en QR de gas, cálculo legal de fechas año 0 y endurecimiento SQLite WAL (`busy_timeout=10000`). Detalle completo en [`docs/HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
-- **CLI en español con autodetección:** `peseta luz`, `peseta gas` (incluye QR CNMC oficial de gas), `peseta ruta` (Google Maps / Apple Maps con anti-SSRF), `peseta telco` (optimizador exacto DP memoizado entre 11 operadores), `peseta seguros` (`comparar` y `baja` art. 22 LCS), `peseta perfil`, `peseta informe`, `peseta describe [COMANDO] --json` y `peseta ayuda`. Los comandos en inglés de `v0.2.0` permanecen como alias ocultos (`hidden=True`).
-- **Catálogo CNMC vivo directo en local:** `luz` y `gas` consultan la API pública OpenAPI 3.0.1 de la CNMC una sola vez cada 24 h sin necesitar VPS (`cnmc_live` + TUR BOE), guardando ambos catálogos compactos en SQLite (`< 150 KB` entre los dos).
-- **Rutas locales ultrarrápidas y SQLite liviano:** `peseta ruta` descarga solo las provincias y el producto del corredor vía `MITECO FiltroProvinciaProducto` en paralelo, cachea geocodificación/rutas con topes acotados y mantiene `peseta.db` compacto con `auto_vacuum = INCREMENTAL`.
-- **10 tools MCP sobre `stdio`:** `simulate_electricity_20td`, `simulate_gas_tur`, `optimize_fuel_route`, `optimize_telco_bundle`, `audit_insurance_policies`, `compare_insurance_renewals`, `generate_cancellation_letter`, `get_user_profile`, `save_user_profile` y `reset_user_profile`.
-- **11 JSON Schemas versionados sin *drift*** en [`docs/schemas/`](docs/schemas/), guías de despliegue HTTPS en Coolify ([`docs/DEPLOY_COOLIFY_HTTPS.md`](docs/DEPLOY_COOLIFY_HTTPS.md)) y publicación OIDC en PyPI ([`docs/PYPI_TRUSTED_PUBLISHING.md`](docs/PYPI_TRUSTED_PUBLISHING.md)), y notas en [`docs/RELEASE_NOTES_v0.3.1.md`](docs/RELEASE_NOTES_v0.3.1.md) (previo: [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md)).
-
-## Referencia CLI (5 verticales + Perfil + Informe + MCP)
+## Referencia CLI (6 verticales + Perfil + Informe + MCP)
 
 Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout`, validado con Pydantic v2 y verificado contra PII) y `--no-input`. Los alias en inglés de `v0.2.0` (`electricity simulate`, `gas simulate`, `fuel optimize`, `insurance audit`, `report`) permanecen disponibles de forma oculta (`hidden=True`).
 
 | Comando | Qué resuelve | Entradas principales |
 | :--- | :--- | :--- |
-| `peseta luz` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima | QR CNMC, PDF (`peseta[ai]`), CSV Datadis, `--kwh-p1/--kwh-p2/--kwh-p3`, `--cp`, `--territorio`, `--bono-social`, `--demo` |
+| `peseta luz` | Compara PVPC horario y mercado libre 2.0TD al céntimo + potencia óptima + solar/EV doméstico | QR CNMC, PDF (`peseta[ai]`), CSV Datadis, `--kwh-p1/--kwh-p2/--kwh-p3`, `--territorio`, `--excedentes-kwh`, `--bateria-virtual`, `--km-mensuales-ev`, `--bono-social`, `--demo` |
 | `peseta gas` | Compara TUR BOE (`RL.1`/`RL.2`/`RL.3`) vs mercado libre con IEH, contador e IVA | QR CNMC gas, `--kwh` o `--m3` (`--pcs`), `--dias`, `--peaje`, `--importe-actual`, `--cp`, `--demo` |
-| `peseta ruta` | Optimiza repostaje en ruta (local Valhalla + Photon + MITECO provincial con `--verificar-desvio` Branch-and-Bound opcional, o VPS opcional) + QR `segno` | `ORIGEN DESTINO` o URL Google/Apple Maps, `--carburante`, `--litros`, `--consumo`, `--autonomia`, `--verificar-desvio`, `--demo` |
-| `peseta telco` | Optimiza combinaciones de fibra, fijo y hasta 10 líneas móviles entre 11 operadores | `--fibra`, `--moviles` / `--movil`, `--fijo`, `--5g`, `--red`, `--excluir-red`, `--solo-un-operador`, `--sin-permanencia`, `--actual`/`--gasto-actual`, `--demo` |
-| `peseta seguros` | Audita pólizas PDF vs presupuestos con citas por página (`comparar` PDF/JSON y `baja` art. 22.2/22.3 LCS) | `--poliza-actual`, `--presupuesto`, `--ramo`, `--proveedor`, `--modelo`, subcomandos `comparar`/`baja` (`--fecha-aviso`), `--demo` |
-| `peseta perfil` | Gestiona preferencias locales y política MCP (CLI o pestaña `Perfil` en TUI con `--tui`) | `mostrar`, `configurar` (`--politica-mcp`), `reset`, `--tui` |
-| `peseta informe` | Consolida el ahorro estimado en un único informe ejecutivo Markdown/JSON sin PII | `--demo`, `--salida <ruta.md>`, `--json` |
-| `peseta describe` | Inspecciona comandos, flags, defaults de perfil y los 11 JSON Schemas embebidos | `[COMANDO]`, `--json` |
+| `peseta ruta` | Optimiza repostaje en ruta o **viaje EV multi-parada `0..N`** (REVE vivo + Valhalla + QR `segno`) | `ORIGEN DESTINO` o URL Maps, `--carburante`, `--litros`, `--verificar-desvio`, `--ev`, `--bateria-kwh`, `--consumo-ev`, `--potencia-dc`, `--valor-tiempo`, `--demo` |
+| `peseta telco` | Optimiza combinaciones de fibra, fijo, hasta 10 líneas móviles y streaming entre **17 operadores** | `--fibra`, `--moviles`, `--fijo`, `--streaming`, `--5g`, `--red`, `--excluir-red`, `--solo-un-operador`, `--incluir-historicas`, `--demo` |
+| `peseta seguros` | Audita pólizas PDF vs presupuestos, compara 4 ramos, directorio 14 aseguradoras y cartas legales | `comparar`, `directorio --buscar`, `baja` (`--fecha-aviso`), `oposicion-subida`, `reclamacion-dgsfp`, `--demo` |
+| `peseta hipoteca` | Analiza bonificaciones (`2^k`), amortización anticipada (cuota/plazo + IRPF) y cambio con Euríbor BdE | `bonificaciones --producto`, `amortizar --importe`, `cambiar --nueva-modalidad --euribor`, `--offline`, `--tui`, `--demo` |
+| `peseta perfil` | Gestiona preferencias locales (hogar, combustión, EV y política MCP) en SQLite | `mostrar`, `configurar` (`--politica-mcp`), `reset`, `--tui` |
+| `peseta informe` | Consolida el ahorro estimado real de los **6 verticales** desde SQLite en Markdown/JSON sin PII | `--demo`, `--salida <ruta.md>`, `--json` |
+| `peseta describe` | Inspecciona comandos, flags, defaults de perfil y los **13 JSON Schemas** embebidos | `[COMANDO]`, `--json` |
 | `peseta ayuda` | Muestra ayuda progresiva de raíz o detalle extendido de un comando concreto | `[COMANDO]`, `--json` |
 | `peseta mcp serve` | Arranca el servidor MCP sobre transporte `stdio` estricto (logs a `stderr`) | — |
 | `peseta mcp config` | Instala el servidor MCP haciendo *merge* JSON seguro y copia `.bak` | `--target <claude\|cursor\|vscode\|opencode>`, `--dry-run`, `--config-path` |
@@ -143,21 +141,26 @@ uvx peseta mcp config --target cursor --dry-run
 uvx peseta mcp config --target claude
 ```
 
-Expone **10 *tools*** tipadas sobre `FastMCP` (`stdio`):
+Expone **15 *tools*** tipadas sobre `FastMCP` (`stdio`):
 1. `simulate_electricity_20td`
 2. `simulate_gas_tur`
 3. `optimize_fuel_route`
-4. `optimize_telco_bundle`
-5. `audit_insurance_policies`
-6. `compare_insurance_renewals`
-7. `generate_cancellation_letter`
-8. `get_user_profile`
-9. `save_user_profile`
-10. `reset_user_profile`
+4. `optimize_ev_route`
+5. `optimize_telco_bundle`
+6. `audit_insurance_policies`
+7. `compare_insurance_renewals`
+8. `generate_cancellation_letter`
+9. `analyze_mortgage_bonuses`
+10. `simulate_mortgage_prepayment`
+11. `compare_mortgage_switch`
+12. `generate_executive_report`
+13. `get_user_profile`
+14. `save_user_profile`
+15. `reset_user_profile`
 
 Con `profile_mode` (`ask` / `use_saved` / `always` / `new`), si existe un perfil guardado con política `ask`, `luz`/`gas`/`ruta` piden confirmación previa (`action_required: "choose_profile_mode"`) antes de aplicarlo o ignorarlo.
 
-Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`, `source`, `degraded_mode`, `taxes_included`, `assumptions`, `warnings`) y pasa la puerta *fail-closed* `assert_no_pii`, bloqueando DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos.
+Toda respuesta usa el *envelope* `McpToolResponse[T]` (`data`, `data_freshness`, `source`, `degraded_mode`, `taxes_included`, `assumptions`, `warnings`) y pasa la puerta *fail-closed* `assert_no_pii`, bloqueando DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos personales.
 
 ---
 
@@ -172,8 +175,8 @@ uv tool install 'peseta[ai]'
 python -m spacy download es_core_news_md
 ```
 
-- **Capa 1 (`peseta-core`, siempre activa):** redacción determinista con validación por *checksum* (DNI/NIE mod-23, CIF, IBAN mod-97, CUPS mod-529, matrículas, teléfonos y emails).
-- **Capa 2 (`peseta[ai]`):** NER local en español (`Presidio` + `spaCy`) para nombres propios y direcciones postales antes de llamar a BYOK (`OPENAI_API_KEY` con `OPENAI_BASE_URL`/`PESETA_AI_BASE_URL` opcional para pasarelas OpenAI-compatibles como NVIDIA NIM, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) o ejecución 100% local con `OLLAMA_HOST`. Si falta NER local al usar una API externa, el pipeline aborta en modo *fail-closed*.
+- **Capa 1 (`peseta-core`, siempre activa):** redacción determinista con validación por *checksum* (DNI/NIE mod-23, CIF, IBAN mod-97, CUPS mod-529, matrículas con lista de exclusión de unidades físicas, teléfonos y emails con allowlist corporativa SAC verificada).
+- **Capa 2 (`peseta[ai]`):** NER local en español (`Presidio` + `spaCy`) para nombres propios y direcciones postales antes de llamar a BYOK (`OPENAI_API_KEY` con `OPENAI_BASE_URL`/`PESETA_AI_BASE_URL` opcional, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) o ejecución 100% local con `OLLAMA_HOST`. Si falta NER local al usar una API externa, el pipeline aborta en modo *fail-closed*.
 
 La suite `pytest -m evals` evalúa los **6 PDFs multipágina** del [Golden Dataset](evals/golden_dataset/README.md) bajo **4 puertas duras** (resultados reales **`6/6` al `100%`** en [evals/RESULTS.md](evals/RESULTS.md)) y registra trazas en Langfuse (`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, degradando limpiamente a `NoOpEvalTracer` si no están presentes):
 
@@ -197,17 +200,18 @@ uv run pytest -m integration -v
 uv run --all-packages --extra ai --group evals --with https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl pytest -m evals -v
 ```
 
-- **Self-hosting opcional (VPS):** `peseta-server` (FastAPI + PostGIS + Valhalla con doble pasada exacta de sentido en autovía) sigue disponible para uso intensivo configurando `PESETA_API_URL`, con guía de despliegue en [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md).
+- **Self-hosting opcional (VPS):** `peseta-server` (FastAPI + PostGIS + Valhalla con doble pasada exacta de sentido en autovía) sigue disponible como opción avanzada configurando `PESETA_API_URL`, con guía de despliegue en [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md).
 - **Documentación y métricas técnicas:**
-  - [docs/HARD_EVAL_REPORT_v0.3.1.md](docs/HARD_EVAL_REPORT_v0.3.1.md): informe técnico de hardening `v0.3.1`, auditoría forense del catálogo CNMC en vivo, estado HTTPS en Coolify y PyPI Trusted Publishing.
+  - [docs/EV_BENCHMARK_30_ROUTES.md](docs/EV_BENCHMARK_30_ROUTES.md): benchmark empírico de 30 rutas EV reales en España (`scripts/benchmark_ev_routes.py`).
+  - [docs/HARD_EVAL_REPORT_v0.3.1.md](docs/HARD_EVAL_REPORT_v0.3.1.md): informe técnico de hardening `v0.3.1` y auditoría forense del catálogo CNMC en vivo.
   - [docs/RELEASE_NOTES_v0.4.0.md](docs/RELEASE_NOTES_v0.4.0.md) (previos: [v0.3.1](docs/RELEASE_NOTES_v0.3.1.md), [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
-  - [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md): override Compose y guía para exponer `peseta-server` tras HTTPS en Coolify.
+  - [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md): override Compose opcional para exponer `peseta-server` tras HTTPS en Coolify.
   - [docs/PYPI_TRUSTED_PUBLISHING.md](docs/PYPI_TRUSTED_PUBLISHING.md): configuración exacta de Trusted Publishing (OIDC) para `peseta-core` y `peseta`.
   - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, `bandit -ll` y `pip-audit`.
-  - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid (arquitectura híbrida, doble pasada PostGIS+Valhalla y pipeline PII *fail-closed* de 2 capas).
+  - [docs/ARCHITECTURE_DEEP_DIVE.md](docs/ARCHITECTURE_DEEP_DIVE.md): diseño técnico profundo con diagramas Mermaid.
   - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (`scripts/bench_core.py` y `scripts/bench_server.py`): benchmarks reproducibles deterministas y de carga live.
-  - [evals/RESULTS.md](evals/RESULTS.md): informe real de Evals sobre los 6 PDFs del Golden Dataset (`numeric_exactness`, `date_exactness`, `grounding_rate` y `pii_zero_leak`).
-  - [docs/schemas/](docs/schemas/): **11 contratos JSON Schema** versionados sin *drift* (`cancellation`, `describe`, `electricity`, `fuel`, `gas`, `insurance`, `insurance_renewal`, `mcp`, `profile`, `report`, `telco`).
+  - [evals/RESULTS.md](evals/RESULTS.md): informe real de Evals sobre los 6 PDFs del Golden Dataset.
+  - [docs/schemas/](docs/schemas/): **13 contratos JSON Schema** versionados sin *drift* (`cancellation`, `describe`, `electricity`, `ev_route`, `fuel`, `gas`, `insurance`, `insurance_renewal`, `mcp`, `mortgage`, `profile`, `report`, `telco`).
 
 ---
 
@@ -216,13 +220,15 @@ uv run --all-packages --extra ai --group evals --with https://github.com/explosi
 ```text
 peseta-cli/
 ├── packages/
-│   ├── core/          # peseta-core: motores deterministas, fiscalidad, PII base, reporting (py.typed)
-│   ├── cli/           # peseta: CLI Typer, TUI Textual, SQLite local, MCP stdio y extra [ai]
-│   └── server/        # peseta-server: FastAPI, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
-├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS
+│   ├── core/          # peseta-core: motores deterministas (2.0TD, gas, fuel, EV, telco, seguros, hipoteca), PII base, reporting
+│   ├── cli/           # peseta: CLI Typer, TUI Textual (7 pestañas), SQLite v8 local, MCP stdio (15 tools) y extra [ai]
+│   └── server/        # peseta-server: FastAPI opcional, workers ESIOS/MITECO/CNMC LKG, PostGIS+Valhalla
+├── infra/             # Docker Compose, Dockerfile.server, build_tiles.sh y guía VPS opcional
+├── scripts/           # export_schemas.py, generate_screenshots.py, audit_telco_catalog.py, benchmark_ev_routes.py
 ├── docs/
-│   ├── schemas/           # 11 JSON Schemas oficiales generados desde scripts/export_schemas.py
-│   ├── screenshots/       # 7 capturas SVG TUI generadas vía scripts/generate_screenshots.py
+│   ├── schemas/           # 13 JSON Schemas oficiales generados desde scripts/export_schemas.py
+│   ├── screenshots/       # 8 capturas SVG TUI generadas vía scripts/generate_screenshots.py
+│   ├── EV_BENCHMARK_30_ROUTES.md
 │   ├── ARCHITECTURE_DEEP_DIVE.md
 │   ├── BENCHMARKS.md
 │   ├── DEPLOY_COOLIFY_HTTPS.md
@@ -234,7 +240,7 @@ peseta-cli/
 │   ├── RELEASE_NOTES_v0.4.0.md
 │   └── SECURITY_AUDIT.md
 ├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md
-├── tests/                 # Suite unitaria/propiedades/Pilot, integración live y evals
+├── tests/                 # Suite unitaria/propiedades/Pilot/adversarial PII, integración live y evals
 ├── CONTRIBUTING.md        # Guía de contribución, gates locales y política de privacidad
 ├── ARCHITECTURE.md        # Diseño técnico inicial y decisiones de arquitectura
 ├── ROADMAP.md             # Plan por vertical slices y criterios Definition of Done
