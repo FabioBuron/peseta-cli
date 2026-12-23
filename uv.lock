@@ -2424,7 +2424,7 @@ wheels = [
 
 [[package]]
 name = "peseta"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "fastmcp" },
@@ -2458,7 +2458,7 @@ provides-extras = ["ai"]
 
 [[package]]
 name = "peseta-core"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/core" }
 dependencies = [
     { name = "pydantic" },
@@ -2473,7 +2473,7 @@ requires-dist = [
 
 [[package]]
 name = "peseta-server"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/server" }
 dependencies = [
     { name = "asyncpg" },
@@ -2494,7 +2494,7 @@ requires-dist = [
 
 [[package]]
 name = "peseta-workspace"
-version = "0.4.0"
+version = "0.5.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

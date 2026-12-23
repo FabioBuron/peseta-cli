@@ -4,18 +4,44 @@ Auditor y optimizador **100% local-first** de gastos fijos, suministros, hipotec
 
 - **Repositorio:** https://github.com/FabioBuron/peseta-cli
 - **Benchmark EV España (30 rutas):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md
-- **Notas de lanzamiento (`v0.4.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.4.0.md
+- **Notas de lanzamiento (`v0.5.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.5.0.md
 - **Documentación y arquitectura:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/ARCHITECTURE_DEEP_DIVE.md
 - **Seguridad y privacidad:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/SECURITY_AUDIT.md
 - **Licencia:** [MIT](https://github.com/FabioBuron/peseta-cli/blob/main/packages/cli/LICENSE)
 
 ---
 
-## Inicio rápido (`uvx peseta`, sin claves ni servidor)
+## Inicio rápido: prompt para tu agente de IA o uso manual (`uvx peseta`)
+
+### Opción A — Copia y pega este prompt en tu agente de IA
+
+Funciona con **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **OpenCode**, **Gemini CLI** o cualquier agente con acceso a terminal o MCP:
+
+```text
+Usa `peseta` (100% local-first, sin clonar repositorio, sin servidor y sin API keys) para ayudarme a ahorrar en mis gastos fijos en España.
+
+1. Ejecuta siempre `uvx peseta` con `--json --no-input` (o conecta el servidor MCP `uvx peseta mcp serve` / `uvx peseta mcp config --target <claude|cursor|vscode|opencode>`).
+2. Si necesitas ver los comandos y flags exactos disponibles, consulta primero `uvx peseta describe --json`.
+3. No inventes tarifas, peajes, impuestos, tipos de Euríbor ni precios de gasolineras/cargadores: basa todas las cifras en la salida determinista (`Decimal`) de `peseta` e indica siempre `source`, `data_freshness`, `degraded_mode` y `warnings` si existen.
+4. Mantén toda mi información personal en local (nunca publiques ni copies DNI, IBAN, CUPS completos, teléfonos o emails personales).
+5. Pregúntame qué quiero optimizar primero:
+   - Luz (2.0TD, QR CNMC, Datadis, solar / batería virtual o recarga EV doméstica)
+   - Gas natural (TUR BOE vs mercado libre)
+   - Ruta en coche (combustión o vehículo eléctrico multi-parada `--ev`)
+   - Fibra + móvil + streaming (`telco`)
+   - Seguros (comparativa de renovación, directorio de aseguradoras o cartas art. 22 LCS / DGSFP)
+   - Hipoteca (bonificaciones, amortización anticipada o cambio/subrogación con Euríbor BdE)
+   - Informe consolidado (`informe`)
+```
+
+### Opción B — Instalación y uso manual (`uvx peseta`, sin claves ni servidor)
 
 ```bash
 # Ejecutar la TUI interactiva (7 pestañas) con datos demo offline
 uvx peseta --demo
+
+# O instalarla de forma permanente en tu terminal
+uv tool install peseta
 
 # Simular directamente con datos vivos oficiales (sin env vars)
 uvx peseta luz --kwh-p1 85 --kwh-p2 95 --kwh-p3 140 --dias 30 --excedentes-kwh 300 --bateria-virtual
