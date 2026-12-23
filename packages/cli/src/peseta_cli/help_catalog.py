@@ -363,6 +363,50 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
             ),
             ParamHelpSpec(
+                name="bateria_virtual",
+                kind="option",
+                flags=("--bateria-virtual",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Modela batería virtual comercial para excedentes (mercado libre).",
+            ),
+            ParamHelpSpec(
+                name="cuota_bateria_virtual",
+                kind="option",
+                flags=("--cuota-bateria-virtual",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0.00",
+                profile_field=None,
+                description="Cuota mensual sin IVA de la batería virtual (EUR/mes).",
+            ),
+            ParamHelpSpec(
+                name="km_mensuales_ev",
+                kind="option",
+                flags=("--km-mensuales-ev",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Km/mes estimados de recarga doméstica EV en horario valle P3.",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="17.0",
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo EV (kWh/100km) para recarga doméstica nocturna.",
+            ),
+            ParamHelpSpec(
                 name="json",
                 kind="option",
                 flags=("--json",),
@@ -1236,9 +1280,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
-            "(renovación interanual PDF/JSON con --fecha-aviso) y 'peseta seguros baja' "
-            "con directorio verificado de 14 aseguradoras, --ramo vida y --tipo "
-            "baja|oposicion-subida|reclamacion-dgsfp (art. 22.2/22.3 LCS, Orden ECO/734/2004)."
+            "(renovación interanual PDF/JSON en auto, hogar, salud y vida con trampas por ramo), "
+            "'peseta seguros directorio' (14 aseguradoras + DGSFP) y 'peseta seguros baja' "
+            "(baja|oposicion-subida|reclamacion-dgsfp, art. 22.2/22.3 LCS, Orden ECO/734/2004)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
@@ -1255,6 +1299,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         examples=(
             ("Ejecutar auditoría demo de seguros en JSON", "peseta seguros --demo --json"),
+            (
+                "Listar directorio verificado de 14 aseguradoras y DGSFP",
+                "peseta seguros directorio --json",
+            ),
             (
                 "Auditar póliza actual contra dos presupuestos PDF (auto)",
                 "peseta seguros actual.pdf --presupuesto oferta1.pdf "

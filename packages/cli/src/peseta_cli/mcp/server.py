@@ -159,6 +159,10 @@ def simulate_electricity_20td(
     no_permanence_only: bool = False,
     include_local_offers: bool = False,
     surplus_kwh: float | None = None,
+    virtual_battery: bool = False,
+    virtual_battery_fee_eur_month: float = 0.0,
+    ev_monthly_km: float = 0.0,
+    ev_consumption_kwh_100km: float | None = None,
     offline: bool = False,
     profile_mode: Annotated[
         _ProfileMode | None,
@@ -195,6 +199,12 @@ def simulate_electricity_20td(
         sin_permanencia=no_permanence_only,
         incluir_locales=include_local_offers,
         excedentes_kwh=Decimal(str(surplus_kwh)) if surplus_kwh is not None else Decimal("0"),
+        bateria_virtual=virtual_battery,
+        cuota_bateria_virtual_eur_mes=Decimal(str(virtual_battery_fee_eur_month)),
+        km_mensuales_ev=Decimal(str(ev_monthly_km)),
+        consumo_ev_kwh_100km=(
+            Decimal(str(ev_consumption_kwh_100km)) if ev_consumption_kwh_100km is not None else None
+        ),
         offline=offline,
         use_profile=use_profile,
     )

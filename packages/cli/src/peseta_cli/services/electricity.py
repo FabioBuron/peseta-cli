@@ -261,6 +261,10 @@ def run_electricity_simulation(
     solo_regulada: bool = False,
     incluir_locales: bool = False,
     excedentes_kwh: Decimal = Decimal("0"),
+    bateria_virtual: bool = False,
+    cuota_bateria_virtual_eur_mes: Decimal = Decimal("0.00"),
+    km_mensuales_ev: Decimal = Decimal("0"),
+    consumo_ev_kwh_100km: Decimal | None = None,
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -303,7 +307,12 @@ def run_electricity_simulation(
         )
         return bundle.model_copy(update={"output": new_out})
 
-    has_manual_kwh = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    has_manual_kwh = (
+        kwh_p1 is not None
+        or kwh_p2 is not None
+        or kwh_p3 is not None
+        or km_mensuales_ev > Decimal("0")
+    )
     if (
         qr_input is None
         and datadis_hourly_path is None
@@ -323,6 +332,14 @@ def run_electricity_simulation(
         raise ElectricityError("El importe actual de factura no puede ser negativo.")
     if excedentes_kwh < Decimal("0"):
         raise ElectricityError("Los excedentes solares (--excedentes-kwh) no pueden ser negativos.")
+    if cuota_bateria_virtual_eur_mes < Decimal("0"):
+        raise ElectricityError(
+            "La cuota de batería virtual (--cuota-bateria-virtual) no puede ser negativa."
+        )
+    if km_mensuales_ev < Decimal("0"):
+        raise ElectricityError("Los km mensuales EV (--km-mensuales-ev) no pueden ser negativos.")
+    if consumo_ev_kwh_100km is not None and consumo_ev_kwh_100km <= Decimal("0"):
+        raise ElectricityError("El consumo EV (--consumo-ev) debe ser mayor que 0 kWh/100km.")
 
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_core.profile import factory_profile_snapshot
@@ -572,6 +589,49 @@ def run_electricity_simulation(
         if is_annual_projection
         else None
     )
+
+    ev_home_charging_kwh = Decimal("0.00")
+    effective_hourly_points = list(hourly_ds.points) if hourly_ds is not None else None
+    if km_mensuales_ev > Decimal("0"):
+        if consumo_ev_kwh_100km is not None:
+            resolved_ev_cons = consumo_ev_kwh_100km
+            ev_cons_src = "CLI"
+        elif profile_snap.profile.consumo_ev_kwh_100km is not None:
+            resolved_ev_cons = profile_snap.profile.consumo_ev_kwh_100km
+            ev_cons_src = "perfil"
+        else:
+            resolved_ev_cons = Decimal("17.0")
+            ev_cons_src = "fábrica"
+        ev_home_charging_kwh = round_eur(
+            (km_mensuales_ev * (Decimal(billing_days) / Decimal("30")))
+            * (resolved_ev_cons / Decimal("100"))
+        )
+        if effective_hourly_points is not None:
+            night_indices = [
+                i
+                for i, pt in enumerate(effective_hourly_points)
+                if 1 <= pt.ts_utc.astimezone(MADRID_TZ).hour <= 6
+            ]
+            if night_indices:
+                per_hour_kwh = ev_home_charging_kwh / Decimal(len(night_indices))
+                for idx in night_indices:
+                    pt = effective_hourly_points[idx]
+                    effective_hourly_points[idx] = pt.model_copy(
+                        update={"kwh": pt.kwh + per_hour_kwh}
+                    )
+            else:
+                per_hour_kwh = ev_home_charging_kwh / Decimal(max(1, len(effective_hourly_points)))
+                effective_hourly_points = [
+                    pt.model_copy(update={"kwh": pt.kwh + per_hour_kwh})
+                    for pt in effective_hourly_points
+                ]
+        else:
+            invoice_p3_kwh = (invoice_p3_kwh or Decimal("0")) + ev_home_charging_kwh
+        assumptions.append(
+            f"Recarga doméstica EV en P3 valle: +{ev_home_charging_kwh:.2f} kWh en {billing_days} "
+            f"días ({km_mensuales_ev:.0f} km/mes x {resolved_ev_cons:.1f} kWh/100km, origen: "
+            f"{ev_cons_src})."
+        )
 
     database = db or LocalDatabase()
     _persist_private_inputs(
@@ -855,7 +915,7 @@ def run_electricity_simulation(
             contracted_power_p1_kw=p1_kw,
             contracted_power_p2_kw=p2_kw,
             territory=territory,
-            hourly_consumption=hourly_ds.points if hourly_ds else None,
+            hourly_consumption=effective_hourly_points,
             hourly_prices=hourly_prices,
             consumption_p1_kwh=invoice_p1_kwh if has_aggregated_kwh else None,
             consumption_p2_kwh=invoice_p2_kwh if has_aggregated_kwh else None,
@@ -864,6 +924,8 @@ def run_electricity_simulation(
             bono_social_discount_rate=invoice_bs_discount,
             bono_social_severe=invoice_bs_severe,
             surplus_kwh=excedentes_kwh,
+            virtual_battery=bateria_virtual,
+            virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
         )
         baseline_total = round_eur(baseline_sim.total_eur)
         assumptions.append(
@@ -894,7 +956,7 @@ def run_electricity_simulation(
         consumption_p1_kwh=(invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None),
         consumption_p2_kwh=(invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None),
         consumption_p3_kwh=(invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None),
-        hourly_consumption=hourly_ds.points if hourly_ds else None,
+        hourly_consumption=effective_hourly_points,
         hourly_prices=hourly_prices,
         maximeter_peaks=maximeter_ds.peaks if maximeter_ds else None,
         meter_rental_eur=invoice_meter_rental,
@@ -902,6 +964,8 @@ def run_electricity_simulation(
         bono_social_discount_rate=invoice_bs_discount,
         bono_social_severe=invoice_bs_severe,
         surplus_kwh=excedentes_kwh,
+        virtual_battery=bateria_virtual,
+        virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
     )
     if len(report.comparisons) > top_n:
         report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
@@ -925,13 +989,15 @@ def run_electricity_simulation(
                 consumption_p3_kwh=(
                     invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None
                 ),
-                hourly_consumption=hourly_ds.points if hourly_ds else None,
+                hourly_consumption=effective_hourly_points,
                 hourly_prices=hourly_prices,
                 meter_rental_eur=invoice_meter_rental,
                 bono_social_active=invoice_bs_active,
                 bono_social_discount_rate=invoice_bs_discount,
                 bono_social_severe=invoice_bs_severe,
                 surplus_kwh=excedentes_kwh,
+                virtual_battery=bateria_virtual,
+                virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
             )
         except ElectricityError:
             continue
@@ -973,6 +1039,12 @@ def run_electricity_simulation(
             f"a {applied_rate:.4f} EUR/kWh ({rate_origin}), valor bruto {raw_val:.2f} EUR, "
             f"compensación aplicada -{best_sim.surplus_compensation_eur:.2f} EUR{cap_note}."
         )
+        if bateria_virtual and best_sim.mode != "pvpc":
+            assumptions.append(
+                f"Batería virtual comercial: cuota {best_sim.virtual_battery_fee_eur:.2f} EUR "
+                f"(IVA incl.), crédito extra aplicado -{best_sim.virtual_battery_applied_eur:.2f} "
+                f"EUR, hucha acumulada {best_sim.virtual_battery_wallet_credit_eur:.2f} EUR."
+            )
     if invoice_bs_active and invoice_bs_discount > Decimal("0"):
         assumptions.append(
             "Bono social eléctrico (RD 897/2017): el descuento de consumidor vulnerable aplica "
@@ -1023,6 +1095,8 @@ def run_electricity_simulation(
         billing_days=billing_days,
         is_annual_projection=is_annual_projection,
         projection_note=projection_note,
+        virtual_battery_enabled=bateria_virtual,
+        ev_home_charging_kwh=ev_home_charging_kwh,
         baseline_simulation=baseline_sim,
         best_simulation=best_sim,
         report=report,

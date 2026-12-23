@@ -169,6 +169,7 @@ def _load_allowlisted_sac_emails() -> frozenset[str]:
     except (OSError, ValueError):
         return frozenset()
     allowed: set[str] = set()
+    note_email_re = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
     for entry in data.get("insurers", ()):
         if not isinstance(entry, dict):
             continue
@@ -176,6 +177,10 @@ def _load_allowlisted_sac_emails() -> frozenset[str]:
             val = entry.get(field)
             if isinstance(val, str) and "@" in val and val != "[CANAL_NO_VERIFICADO]":
                 allowed.add(val.strip().lower())
+        notes_val = entry.get("notes")
+        if isinstance(notes_val, str) and "@" in notes_val:
+            for matched in note_email_re.findall(notes_val):
+                allowed.add(matched.rstrip(".,;:").lower())
     return frozenset(allowed)
 
 
