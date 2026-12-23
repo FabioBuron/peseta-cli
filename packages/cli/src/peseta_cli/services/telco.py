@@ -68,6 +68,9 @@ def run_telco_optimization(
     single_operator_only: bool = False,
     streaming_services: list[StreamingServiceId] | None = None,
     current_monthly_eur: Decimal | None = None,
+    cancellation_penalty_eur: Decimal | None = None,
+    remaining_commitment_months: int | None = None,
+    fixed_penalty: bool = False,
     top_n: int = 5,
     offline: bool = False,
     db: LocalDatabase | None = None,
@@ -103,6 +106,9 @@ def run_telco_optimization(
             single_operator_only=single_operator_only,
             streaming_services=streaming_services or [],
             current_monthly_eur=current_monthly_eur or Decimal("68.00"),
+            cancellation_penalty_eur=cancellation_penalty_eur,
+            remaining_commitment_months=remaining_commitment_months,
+            fixed_penalty=fixed_penalty,
             max_combinations=top_n,
         )
         out = optimize_telco_bundle(
@@ -133,6 +139,9 @@ def run_telco_optimization(
         single_operator_only=single_operator_only,
         streaming_services=streaming_services or [],
         current_monthly_eur=current_monthly_eur,
+        cancellation_penalty_eur=cancellation_penalty_eur,
+        remaining_commitment_months=remaining_commitment_months,
+        fixed_penalty=fixed_penalty,
         max_combinations=top_n,
     )
 

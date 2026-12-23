@@ -3405,6 +3405,45 @@ def _print_telco_summary(out: Any) -> None:
             )
         console.print(lines_table)
 
+    if out.commitment_analysis is not None:
+        ca = out.commitment_analysis
+        verdict_labels = {
+            "switch_now": "Cambiar hoy",
+            "wait_end_of_commitment": "Esperar fin permanencia",
+            "stay_current": "Mantener tarifa actual",
+        }
+        cm_lines = [
+            f"Veredicto: {verdict_labels.get(ca.recommendation, ca.recommendation)}",
+            (
+                f"Ahorro: {ca.monthly_savings_eur:+.2f} EUR/mes | "
+                f"Penalización: {ca.cancellation_penalty_eur:.2f} EUR"
+                + (
+                    f" | Amort.: {ca.break_even_months:.1f} m"
+                    if ca.break_even_months is not None
+                    else ""
+                )
+            ),
+            (
+                f"Cambiar hoy — 12m: {ca.switch_now_net_12m_eur:+.2f} EUR | "
+                f"24m: {ca.switch_now_net_24m_eur:+.2f} EUR"
+            ),
+        ]
+        if (
+            ca.remaining_commitment_months is not None
+            and ca.wait_net_12m_eur is not None
+            and ca.wait_net_24m_eur is not None
+            and ca.net_advantage_switch_now_vs_wait_eur is not None
+        ):
+            cm_lines.append(
+                f"Esperar {ca.remaining_commitment_months}m — "
+                f"12m: {ca.wait_net_12m_eur:+.2f} EUR | "
+                f"24m: {ca.wait_net_24m_eur:+.2f} EUR"
+            )
+            adv = ca.net_advantage_switch_now_vs_wait_eur
+            cm_lines.append(f"Ventaja cambiar hoy vs esperar: {adv:+.2f} EUR")
+        cm_lines.append(ca.proration_note)
+        console.print(Panel("\n".join(cm_lines), title="Simulador de Permanencia"))
+
     for warn in out.warnings:
         console.print(f"[yellow]Aviso:[/yellow] {warn}")
 
@@ -3479,9 +3518,31 @@ def telco_command(
         typer.Option(
             "--actual",
             "--gasto-actual",
+            "--importe-actual",
             help="Cuota mensual actual en EUR (IVA incl.) para ahorro.",
         ),
     ] = None,
+    penalizacion_baja: Annotated[
+        str | None,
+        typer.Option(
+            "--penalizacion-baja",
+            help="Penalización por baja anticipada en EUR (requiere --importe-actual).",
+        ),
+    ] = None,
+    meses_permanencia: Annotated[
+        int | None,
+        typer.Option(
+            "--meses-permanencia",
+            help="Meses restantes de permanencia (0..60, art. 67 LGTel).",
+        ),
+    ] = None,
+    penalizacion_fija: Annotated[
+        bool,
+        typer.Option(
+            "--penalizacion-fija",
+            help="Tratar la penalización como fija en lugar de prorrateable.",
+        ),
+    ] = False,
     sin_permanencia: Annotated[
         bool,
         typer.Option("--sin-permanencia", help="Excluir ofertas con permanencia (>0 meses)."),
@@ -3593,6 +3654,53 @@ def telco_command(
                 json_output=json_output,
             )
 
+    parsed_penalty: Decimal | None = None
+    if penalizacion_baja is not None:
+        try:
+            parsed_penalty = Decimal(penalizacion_baja.strip().replace(",", "."))
+        except InvalidOperation as exc:
+            _fail(
+                f"Importe inválido para --penalizacion-baja: '{penalizacion_baja}'.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Usa un importe numérico >= 0 en euros, ej. --penalizacion-baja 120",
+                json_output=json_output,
+                cause=exc,
+            )
+        if parsed_penalty < 0:
+            _fail(
+                "La penalización (--penalizacion-baja) no puede ser negativa.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Indica un importe >= 0 en euros, ej. --penalizacion-baja 120",
+                json_output=json_output,
+            )
+
+    if meses_permanencia is not None and not (0 <= meses_permanencia <= 60):
+        _fail(
+            "Los meses de permanencia (--meses-permanencia) deben estar entre 0 y 60.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--meses-permanencia 5'.",
+            json_output=json_output,
+        )
+    if parsed_penalty is not None and parsed_penalty > 0 and parsed_actual is None and not demo:
+        _fail(
+            "Para simular permanencia (--penalizacion-baja) indica tu cuota actual.",
+            code=2,
+            error_code="MISSING_CURRENT_AMOUNT",
+            hint="Añade '--importe-actual 78' (o '--actual 78').",
+            json_output=json_output,
+        )
+    if meses_permanencia is not None and (parsed_penalty is None or parsed_penalty <= 0):
+        _fail(
+            "Indica --penalizacion-baja (> 0) junto con --meses-permanencia.",
+            code=2,
+            error_code="MISSING_PENALTY_AMOUNT",
+            hint="Ejemplo: '--penalizacion-baja 120 --meses-permanencia 5'.",
+            json_output=json_output,
+        )
+
     try:
         parsed_networks = normalize_telco_networks(red) if red else None
         parsed_excluded_networks = normalize_telco_networks(excluir_red) if excluir_red else None
@@ -3612,6 +3720,9 @@ def telco_command(
             single_operator_only=solo_un_operador,
             streaming_services=parsed_streaming,
             current_monthly_eur=parsed_actual,
+            cancellation_penalty_eur=parsed_penalty,
+            remaining_commitment_months=meses_permanencia,
+            fixed_penalty=penalizacion_fija,
             top_n=top,
             offline=offline,
         )
