@@ -113,6 +113,7 @@ def _build_ranked_stop(
     refuel_time_min: Decimal | None = None,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
 ) -> tuple[RankedFuelStop, str]:
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)
     detour_fuel_l = ((cand.extra_km / _HUNDRED) * consumption_l_per_100km).quantize(
@@ -143,11 +144,19 @@ def _build_ranked_stop(
             if cand.leg_direction != "return"
             else (round_trip_turnaround, stop_point)
         )
-        google_url = build_google_maps_multistop_url(origin, origin, rt_wps)
-        apple_url, apple_warning = build_apple_maps_multistop_url(origin, origin, rt_wps)
+        google_url = build_google_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
     else:
-        google_url = build_google_maps_dir_url(origin, destination, stop_point)
-        apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+        google_url = build_google_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
     return (
         RankedFuelStop(
             rank=rank,
@@ -269,6 +278,7 @@ def _reconstruct_decimal_plan(
     avg_price: Decimal,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
 ) -> tuple[list[RankedFuelStop], Decimal, Decimal, Decimal, Decimal, Decimal, list[str]]:
     """Reconstruye y verifica al céntimo en Decimal la secuencia óptima de paradas."""
     stops: list[RankedFuelStop] = []
@@ -351,6 +361,7 @@ def _reconstruct_decimal_plan(
             refuel_time_min=_REFUEL_STOP_MIN,
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
         )
         if apple_warn not in warnings:
             warnings.append(apple_warn)
@@ -503,6 +514,7 @@ def optimize_fuel_multistop(
                     multistop_tank_mode=False,
                     round_trip=round_trip,
                     round_trip_turnaround=round_trip_turnaround,
+                    avoid_tolls=avoid_tolls,
                 )
                 if apple_warn not in warnings:
                     warnings.append(apple_warn)
@@ -515,11 +527,19 @@ def optimize_fuel_multistop(
                 for idx, s in enumerate(evaluated_opt[:max_optional_stops], start=1)
             ]
         if round_trip and round_trip_turnaround is not None:
-            g_url = build_google_maps_multistop_url(origin, origin, (round_trip_turnaround,))
-            a_url, _ = build_apple_maps_multistop_url(origin, origin, (round_trip_turnaround,))
+            g_url = build_google_maps_multistop_url(
+                origin, origin, (round_trip_turnaround,), avoid_tolls=avoid_tolls
+            )
+            a_url, _ = build_apple_maps_multistop_url(
+                origin, origin, (round_trip_turnaround,), avoid_tolls=avoid_tolls
+            )
         else:
-            g_url = build_google_maps_multistop_url(origin, destination, ())
-            a_url, _ = build_apple_maps_multistop_url(origin, destination, ())
+            g_url = build_google_maps_multistop_url(
+                origin, destination, (), avoid_tolls=avoid_tolls
+            )
+            a_url, _ = build_apple_maps_multistop_url(
+                origin, destination, (), avoid_tolls=avoid_tolls
+            )
         return FuelRouteOptimizationResult(
             origin=origin,
             destination=destination,
@@ -642,6 +662,7 @@ def optimize_fuel_multistop(
             refuel_time_min=_REFUEL_STOP_MIN,
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
         )
         single_stop_plans.append((stop_obj, apple_warn))
 
@@ -898,6 +919,7 @@ def optimize_fuel_multistop(
         avg_price=avg_price,
         round_trip=round_trip,
         round_trip_turnaround=round_trip_turnaround,
+        avoid_tolls=avoid_tolls,
     )
     warnings.extend(plan_warnings)
     if APPLE_MAPS_MULTISTOP_WARNING not in warnings:
@@ -919,12 +941,20 @@ def optimize_fuel_multistop(
             if s.leg_direction == "return"
         ]
         rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
-        g_itin_url = build_google_maps_multistop_url(origin, origin, rt_waypoints)
-        a_itin_url, _ = build_apple_maps_multistop_url(origin, origin, rt_waypoints)
+        g_itin_url = build_google_maps_multistop_url(
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
+        )
+        a_itin_url, _ = build_apple_maps_multistop_url(
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
+        )
     else:
         stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo) for s in plan_stops]
-        g_itin_url = build_google_maps_multistop_url(origin, destination, stop_points)
-        a_itin_url, _ = build_apple_maps_multistop_url(origin, destination, stop_points)
+        g_itin_url = build_google_maps_multistop_url(
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
+        )
+        a_itin_url, _ = build_apple_maps_multistop_url(
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
+        )
 
     return FuelRouteOptimizationResult(
         origin=origin,
@@ -1156,6 +1186,7 @@ def optimize_fuel_stops(
             multistop_tank_mode=False,
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
         )
         if apple_warning not in warnings:
             warnings.append(apple_warning)

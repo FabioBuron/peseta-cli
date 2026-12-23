@@ -271,12 +271,12 @@ def build_toll_notices(
     elif avoid_tolls and has_toll is False:
         assumptions.append(
             "Ruta calculada evitando peajes (Valhalla use_tolls=0); "
-            "al abrir Google/Apple Maps, activa 'Evitar peajes' en la app."
+            "los enlaces de Google/Apple Maps incluyen avoid=tolls ('Evitar peajes')."
         )
     elif avoid_tolls and has_toll is True:
         assumptions.append(
             "Ruta calculada intentando evitar peajes (Valhalla use_tolls=0); "
-            "al abrir Google/Apple Maps, activa 'Evitar peajes' en la app."
+            "los enlaces de Google/Apple Maps incluyen avoid=tolls ('Evitar peajes')."
         )
         if km_str:
             warnings.append(
@@ -290,7 +290,8 @@ def build_toll_notices(
             )
     elif avoid_tolls and has_toll is None:
         assumptions.append(
-            "Modo --sin-peajes solicitado; el proveedor actual no informó metadatos de peaje."
+            "Modo --sin-peajes solicitado (los enlaces de Google/Apple Maps incluyen avoid=tolls); "
+            "el proveedor actual no informó metadatos de peaje."
         )
     return assumptions, warnings
 

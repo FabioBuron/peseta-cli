@@ -777,15 +777,23 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 "--consumo 6.8 --combustible-inicial-pct 60 --json",
             ),
             (
-                "Autodetectar URL de Apple/Google Maps con combustible explícito",
-                'peseta ruta "https://www.google.com/maps/dir/Palencia/Madrid" '
+                "Autodetectar enlace corto o largo de Google/Apple Maps con combustible explícito",
+                'peseta ruta "https://maps.app.goo.gl/ejemploRuta" '
                 "--carburante GOA+ --litros 50 --json",
+            ),
+            (
+                "Buscar gasolineras cercanas a partir de un pin de Google Maps",
+                'peseta ruta cerca "https://maps.app.goo.gl/ejemploPin" --json',
             ),
         ),
         exit_codes=(
             (0, "Ruta optimizada correctamente; JSON válido en stdout si --json está activo."),
-            (1, "URL SSRF/no permitida, ruta con ferry/imposible o fallo de MITECO/Valhalla."),
-            (2, "Falta DESTINO con argumento no-URL, parámetros <=0 o --tui sin TTY."),
+            (1, "Ruta con ferry/imposible o fallo de MITECO/Valhalla."),
+            (
+                2,
+                "URL de Maps inválida/bloqueada (anti-SSRF) o sin origen, falta DESTINO, "
+                "parámetros <=0 o --tui sin TTY.",
+            ),
         ),
         params=(
             ParamHelpSpec(

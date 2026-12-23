@@ -342,6 +342,7 @@ def _evaluate_single_stop_decimal(
     valor_tiempo_eur_h: Decimal,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
 ) -> tuple[RankedEvStop, str] | None:
     half_detour_km = cand.extra_km / _TWO
     leg1_km = cand.distance_from_origin_km + half_detour_km
@@ -390,11 +391,19 @@ def _evaluate_single_stop_decimal(
             if cand.leg_direction != "return"
             else (round_trip_turnaround, stop_point)
         )
-        google_url = build_google_maps_multistop_url(origin, origin, rt_wps)
-        apple_url, apple_warning = build_apple_maps_multistop_url(origin, origin, rt_wps)
+        google_url = build_google_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
     else:
-        google_url = build_google_maps_dir_url(origin, destination, stop_point)
-        apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+        google_url = build_google_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
 
     return (
         RankedEvStop(
@@ -472,6 +481,7 @@ def _build_exact_itinerary(
     stop_reserve_pct: Decimal,
     margen_llegada_pct: Decimal,
     valor_tiempo_eur_h: Decimal,
+    avoid_tolls: bool = False,
 ) -> (
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal] | None
 ):
@@ -560,8 +570,12 @@ def _build_exact_itinerary(
 
         end_soc_pct = end_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
         stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-        google_url = build_google_maps_dir_url(origin, destination, stop_point)
-        apple_url, _ = build_apple_maps_dir_url(origin, destination, stop_point)
+        google_url = build_google_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
+        apple_url, _ = build_apple_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
 
         ranked_stops.append(
             RankedEvStop(
@@ -641,6 +655,7 @@ def _solve_multistop_dp(
     valor_tiempo_eur_h: Decimal,
     min_stop_count: int = 2,
     max_plan_stops: int = _MAX_PLAN_STOPS,
+    avoid_tolls: bool = False,
 ) -> dict[
     int,
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal],
@@ -828,6 +843,7 @@ def _solve_multistop_dp(
             stop_reserve_pct=stop_reserve_pct,
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            avoid_tolls=avoid_tolls,
         )
         if verified is not None:
             exact_plans[k] = verified
@@ -1081,6 +1097,7 @@ def optimize_ev_route(
             valor_tiempo_eur_h=valor_tiempo_eur_h,
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
         )
         if single is not None:
             stop_obj, apple_warning = single
@@ -1136,6 +1153,7 @@ def optimize_ev_route(
             valor_tiempo_eur_h=valor_tiempo_eur_h,
             min_stop_count=2,
             max_plan_stops=dp_max_stops,
+            avoid_tolls=avoid_tolls,
         )
         if ranked_single:
             cand_2 = multi_plans.get(2)
@@ -1259,15 +1277,19 @@ def optimize_ev_route(
             if s.leg_direction == "return"
         ]
         rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
-        google_itinerary = build_google_maps_multistop_url(origin, origin, rt_waypoints)
+        google_itinerary = build_google_maps_multistop_url(
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
+        )
         apple_itinerary, apple_warning = build_apple_maps_multistop_url(
-            origin, origin, rt_waypoints
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
         )
     else:
         stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
-        google_itinerary = build_google_maps_multistop_url(origin, destination, stop_points)
+        google_itinerary = build_google_maps_multistop_url(
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
+        )
         apple_itinerary, apple_warning = build_apple_maps_multistop_url(
-            origin, destination, stop_points
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
         )
     if apple_warning not in warnings:
         warnings.append(apple_warning)
