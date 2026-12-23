@@ -458,6 +458,8 @@ def _verify_top_candidates_with_valhalla(
         reserve_margin_pct=request.reserve_margin_pct,
         arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         max_stops=len(all_candidates),
     )
     by_id = {c.station_id: c for c in all_candidates}
@@ -1171,6 +1173,8 @@ def _run_ors_miteco_fallback(
         reserve_margin_pct=request.reserve_margin_pct,
         arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         data_freshness=miteco_res.data_freshness,
         source=f"fallback:ors+{miteco_res.source}",
         degraded_mode=True,
@@ -1421,6 +1425,8 @@ def _run_valhalla_direct_fallback(
         reserve_margin_pct=request.reserve_margin_pct,
         arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         corridor_avg_price_eur_l=corridor_avg_price,
         data_freshness=miteco_res.data_freshness,
         source=f"{source_prefix}:{source_engine}+{miteco_res.source}",
@@ -1457,6 +1463,8 @@ def run_fuel_optimization(
     include_brands: Sequence[str] | None = None,
     exclude_brands: Sequence[str] | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
+    max_stops: int | None = None,
+    stop_penalty_eur: Decimal = Decimal("2.00"),
     include_qr: bool = True,
     offline: bool = False,
     use_profile: bool = True,
@@ -1503,6 +1511,8 @@ def run_fuel_optimization(
             reserve_margin_pct=reserve_margin_pct,
             arrival_fuel_pct=arrival_fuel_pct,
             time_value_eur_h=time_value_eur_h,
+            stop_friction_eur=stop_penalty_eur,
+            max_itinerary_stops=max_stops,
             candidates=demo_cands,
             data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
             source="demo.json (offline)",
@@ -1552,6 +1562,11 @@ def run_fuel_optimization(
     )
     resolved_tank = tank_capacity_l if tank_capacity_l is not None else prof.deposito_litros
     # Si el usuario pide explícitamente parámetros de multi-parada sin depósito, fallar limpio.
+    if resolved_tank is None and max_stops is not None:
+        raise FuelError(
+            "Para fijar --max-paradas debes indicar --deposito-litros "
+            "(o guardarlo en 'peseta perfil configurar --deposito-litros N')."
+        )
     if resolved_tank is None and (
         initial_fuel_pct is not None
         or reserve_margin_pct is not None
@@ -1614,6 +1629,8 @@ def run_fuel_optimization(
         include_brands=brand_filter.include_brands,
         exclude_brands=brand_filter.exclude_brands,
         time_value_eur_h=time_value_eur_h,
+        max_stops=max_stops,
+        stop_penalty_eur=stop_penalty_eur,
     )
 
     if offline:

@@ -85,6 +85,8 @@ class FuelRouteRequest(BaseModel):
     exclude_brands: list[str] = Field(default_factory=list)
     corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
     time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    max_stops: int | None = Field(default=None, ge=1, le=20)
+    stop_penalty_eur: Decimal = Field(default=Decimal("2.00"), ge=Decimal("0"))
 
     @model_validator(mode="after")
     def _validate_route_inputs(self) -> "FuelRouteRequest":

@@ -930,5 +930,254 @@ def test_p2_3_multistop_savings_total_equals_sum_of_stops() -> None:
     assert stops_fuel_sum == res.total_trip_fuel_cost_eur
     assert stops_net_sum == res.total_trip_net_cost_eur
 
+
+def test_staircase_micro_refuels_collapsed_by_default_stop_friction() -> None:
+    """Escalera de precios GLP en 930 km colapsa a <=3 paradas con fricción 2,00 €/parada."""
+    origin = GeoPoint(lat=36.72, lon=-4.42, label="Málaga")
+    dest = GeoPoint(lat=43.26, lon=-2.93, label="Bilbao")
+    # 38 L, 8.5 L/100km, 60% inicio (22.8 L -> 201 km), 15% reserva (5.7 L -> 380 km/depósito).
+    # Estaciones en escalera descendente: km 180 (1.05), 350 (1.00), 490 (0.96), 540 (0.90),
+    # 560 (0.87). Desde km 560+380 = 940 >= 930, así que 180 -> 560 (2 paradas) o 180 -> 490 -> 560
+    # (3 paradas) son factibles.
+    cands = [
+        _st("G1", "REPSOL", "110", "1.050", extra_km="0.40", base_km=930.0),
+        _st("G2", "REPSOL", "180", "1.020", extra_km="0.40", base_km=930.0),
+        _st("G3", "REPSOL", "350", "0.990", extra_km="0.40", base_km=930.0),
+        _st("G4", "REPSOL", "490", "0.960", extra_km="0.40", base_km=930.0),
+        _st("G5", "REPSOL", "540", "0.900", extra_km="0.40", base_km=930.0),
+        _st("G6", "REPSOL", "560", "0.870", extra_km="0.40", base_km=930.0),
+    ]
+    res_default = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        reserve_margin_pct=15,
+        arrival_fuel_pct=15,
+        candidates=cands,
+    )
+    res_pure = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        reserve_margin_pct=15,
+        arrival_fuel_pct=15,
+        stop_friction_eur=Decimal("0.00"),
+        candidates=cands,
+    )
+    assert res_default.stops_required <= 3
+    assert res_pure.stops_required > res_default.stops_required
+    assert res_pure.total_trip_fuel_cost_eur < res_default.total_trip_fuel_cost_eur
+    # Contabilidad honesta: la fricción NO se suma al gasto real en bomba.
+    assert sum((s.refuel_cost_eur for s in res_default.stops), Decimal("0.00")) == (
+        res_default.total_trip_fuel_cost_eur
+    )
+    assert res_default.total_trip_net_cost_eur == res_default.total_trip_fuel_cost_eur
+    assert any("2,00 €/parada" in a for a in res_default.assumptions)
+    assert not any("fricción anti-microparadas" in a for a in res_pure.assumptions)
+    for stop in res_default.stops:
+        assert stop.arrival_fuel_pct is not None and stop.arrival_fuel_pct >= Decimal("14.5")
+        assert stop.departure_fuel_pct is not None and stop.departure_fuel_pct <= Decimal("100.0")
+    assert res_default.final_fuel_pct is not None and res_default.final_fuel_pct >= Decimal("14.9")
+
+    # Sin doble conteo con --valor-tiempo: 12 EUR/h * 5 min = 1 EUR < 2 EUR -> sigue max=2 EUR.
+    res_vt_low = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        time_value_eur_h=Decimal("12.00"),
+        candidates=cands,
+    )
+    assert [s.station_id for s in res_vt_low.stops] == [s.station_id for s in res_default.stops]
+
+    # Con 60 EUR/h * 5 min = 5 EUR > 2 EUR -> aplica 5 EUR (sin sumar 2 + 5 = 7 EUR).
+    res_vt_high = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        time_value_eur_h=Decimal("60.00"),
+        candidates=cands,
+    )
+    assert res_vt_high.stops_required <= res_default.stops_required
+
+
+def test_short_tail_stop_eliminated_by_friction() -> None:
+    """Evita parar a 70 km del destino por ~1.4 L si desplazar la parada previa ahorra 1 parada."""
+    origin = GeoPoint(lat=36.72, lon=-4.42, label="Málaga")
+    dest = GeoPoint(lat=43.26, lon=-2.93, label="Bilbao")
+    # 38 L, 8.5 L/100km, 60% inicio, 15% reserva (alcance útil 380 km).
+    # G1 en km 190 -> llega a km 535 y km 560.
+    # Desde km 535 (0.870): 535+380 = 915 < 930 -> fuerza cola corta en km 860 (1.119, ~1.3 L).
+    # Desde km 560 (0.900): 560+380 = 940 >= 930 -> elimina totalmente la parada en km 860.
+    cands = [
+        _st("T1", "REPSOL", "190", "0.990", extra_km="0.20", base_km=930.0),
+        _st("T2_CHEAP", "REPSOL", "535", "0.870", extra_km="0.20", base_km=930.0),
+        _st("T2_SHIFT", "REPSOL", "560", "0.900", extra_km="0.20", base_km=930.0),
+        _st("TAIL", "SHELL", "860", "1.119", extra_km="0.20", base_km=930.0),
+    ]
+    res_pure = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        stop_friction_eur=Decimal("0.00"),
+        candidates=cands,
+    )
+    res_def = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        candidates=cands,
+    )
+    assert res_pure.stops_required == 3
+    assert "T2_CHEAP" in [s.station_id for s in res_pure.stops]
+    assert [s.station_id for s in res_def.stops] == ["T1", "T2_SHIFT"]
+    assert res_def.stops_required == 2
+
+
+def test_max_stops_feasible_impossible_cli_and_mcp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--max-paradas respeta topes factibles, rechaza imposibles con mínimo y valida CLI/MCP."""
+    origin = GeoPoint(lat=36.72, lon=-4.42, label="Málaga")
+    dest = GeoPoint(lat=43.26, lon=-2.93, label="Bilbao")
+    cands = [
+        _st("M1", "REPSOL", "180", "1.020", extra_km="0.40", base_km=930.0),
+        _st("M2", "REPSOL", "350", "0.990", extra_km="0.40", base_km=930.0),
+        _st("M3", "REPSOL", "555", "0.870", extra_km="0.40", base_km=930.0),
+    ]
+    res_ok = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("38"),
+        consumption_l_per_100km=Decimal("8.5"),
+        initial_fuel_pct=Decimal("60"),
+        stop_friction_eur=Decimal("0.00"),
+        max_stops=2,
+        candidates=cands,
+    )
+    assert res_ok.stops_required == 2
+    assert any("Límite máximo de paradas aplicado: 2" in a for a in res_ok.assumptions)
+
+    with pytest.raises(FuelError, match=r"al menos 2 parada\(s\)"):
+        optimize_fuel_multistop(
+            origin=origin,
+            destination=dest,
+            fuel_type="GLP",
+            base_distance_km=Decimal("930.00"),
+            base_duration_min=Decimal("537.0"),
+            tank_capacity_l=Decimal("38"),
+            consumption_l_per_100km=Decimal("8.5"),
+            initial_fuel_pct=Decimal("60"),
+            max_stops=1,
+            candidates=cands,
+        )
+
+    # CLI valida --max-paradas 0 y --penalizacion-parada -1 con exit 2
+    bad_max = runner.invoke(app, ["ruta", "--demo", "--max-paradas", "0", "--json"])
+    assert bad_max.exit_code == 2
+    bad_pen = runner.invoke(app, ["ruta", "--demo", "--penalizacion-parada", "-1", "--json"])
+    assert bad_pen.exit_code == 2
+
+    # MCP acepta max_stops y stop_penalty_eur
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "mcp_stops.db"))
+    mcp_res = optimize_fuel_route(demo=True, max_stops=1, stop_penalty_eur=0.0)
+    assert mcp_res["data"]["stops_required"] >= 0
+
+
+def test_g95e5_regression_and_dp_performance_550_stations() -> None:
+    """G95E5 45 L en 930 km mantiene 2 paradas y el DP con 550 estaciones corre rápido."""
+    import time
+
+    origin = GeoPoint(lat=36.72, lon=-4.42, label="Málaga")
+    dest = GeoPoint(lat=43.26, lon=-2.93, label="Bilbao")
+    g95_cands = [
+        _st(
+            "P1", "REPSOL", "113.4", "1.259", municipality="Atarfe", extra_km="1.18", base_km=930.0
+        ),
+        _st(
+            "P2",
+            "BALLENOIL",
+            "499.6",
+            "1.219",
+            municipality="Valdemoro",
+            extra_km="0.04",
+            base_km=930.0,
+        ),
+        _st("P3", "SHELL", "720.0", "1.450", municipality="Burgos", extra_km="0.50", base_km=930.0),
+    ]
+    res_g95 = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("930.39"),
+        base_duration_min=Decimal("537.1"),
+        tank_capacity_l=Decimal("45"),
+        consumption_l_per_100km=Decimal("6.8"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=g95_cands,
+    )
+    assert res_g95.stops_required == 2
+    assert [s.station_id for s in res_g95.stops] == ["P1", "P2"]
+
+    dense_cands = [
+        _st(
+            f"D-{i}",
+            "REPSOL" if i % 2 == 0 else "PLENERGY",
+            f"{15 + i * 1.65:.2f}",
+            f"{1.25 + ((i * 7) % 23) * 0.01:.3f}",
+            extra_km=f"{(i % 5) * 0.3:.2f}",
+            base_km=930.0,
+        )
+        for i in range(550)
+    ]
+    t0 = time.perf_counter()
+    res_dense = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("930.00"),
+        base_duration_min=Decimal("537.0"),
+        tank_capacity_l=Decimal("45"),
+        consumption_l_per_100km=Decimal("6.8"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=dense_cands,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert res_dense.stops_required == 2
+    assert elapsed_ms < 50.0, f"DP took too long: {elapsed_ms:.1f} ms"
+
     # También comprobar que el JSON valida contra el modelo Pydantic
-    FuelRouteOptimizationResult.model_validate_json(res.model_dump_json())
+    FuelRouteOptimizationResult.model_validate_json(res_dense.model_dump_json())

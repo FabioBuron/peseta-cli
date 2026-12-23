@@ -240,6 +240,8 @@ def optimize_fuel_route(
     include_brands: list[str] | None = None,
     exclude_brands: list[str] | None = None,
     time_value_eur_h: float = 0.0,
+    max_stops: int | None = None,
+    stop_penalty_eur: float = 2.0,
     verify_detour: Annotated[
         bool,
         Field(
@@ -292,6 +294,8 @@ def optimize_fuel_route(
         include_brands=include_brands,
         exclude_brands=exclude_brands,
         time_value_eur_h=Decimal(str(time_value_eur_h)),
+        max_stops=max_stops,
+        stop_penalty_eur=Decimal(str(stop_penalty_eur)),
         include_qr=False,
         offline=offline,
         verify_detour=verify_detour,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -35,6 +36,7 @@ _DEFAULT_RESERVE_MARGIN_PCT = 15
 _DEFAULT_ARRIVAL_FUEL_PCT = 15
 _DEFAULT_INITIAL_FUEL_PCT = Decimal("50")
 _REFUEL_STOP_MIN = Decimal("5.0")
+_DEFAULT_STOP_FRICTION_EUR = Decimal("2.00")
 _MAX_DP_CANDIDATES = 120
 _DP_BUCKET_KM = 25.0
 
@@ -191,6 +193,50 @@ def _max_reachable_km(
     return min(base_dist_km, max_reach)
 
 
+def _min_physical_stops(
+    *,
+    dists: Sequence[float],
+    half_dets: Sequence[float],
+    init_f: float,
+    res_f: float,
+    cap_f: float,
+    arr_min_f: float,
+    base_d_f: float,
+    c_per_km: float,
+    eps: float,
+) -> int | None:
+    """Calcula por BFS el mínimo físico de paradas necesarias para llegar a destino."""
+    n = len(dists)
+    start_min_arr = res_f if init_f >= res_f else 0.0
+    max_leg_fuel = cap_f - res_f + eps
+    max_dest_fuel = cap_f - arr_min_f + eps
+    visited = [False] * n
+    queue: deque[tuple[int, int]] = deque()
+    for i in range(n):
+        leg_0_i = dists[i] * c_per_km + half_dets[i]
+        arr_i = init_f - leg_0_i
+        if arr_i >= start_min_arr - eps and arr_i <= cap_f + eps:
+            visited[i] = True
+            queue.append((i, 1))
+    while queue:
+        idx, hops = queue.popleft()
+        leg_i_d = half_dets[idx] + max(0.0, base_d_f - dists[idx]) * c_per_km
+        if leg_i_d <= max_dest_fuel:
+            return hops
+        d_i = dists[idx]
+        h_i = half_dets[idx]
+        for j in range(idx + 1, n):
+            if visited[j]:
+                continue
+            base_leg = (dists[j] - d_i) * c_per_km + h_i
+            if base_leg > max_leg_fuel:
+                break
+            if base_leg + half_dets[j] <= max_leg_fuel:
+                visited[j] = True
+                queue.append((j, hops + 1))
+    return None
+
+
 def _reconstruct_decimal_plan(
     *,
     selected: Sequence[StationCandidate],
@@ -328,6 +374,8 @@ def optimize_fuel_multistop(
     reserve_margin_pct: int = _DEFAULT_RESERVE_MARGIN_PCT,
     arrival_fuel_pct: int = _DEFAULT_ARRIVAL_FUEL_PCT,
     time_value_eur_h: Decimal = Decimal("0.00"),
+    stop_friction_eur: Decimal = _DEFAULT_STOP_FRICTION_EUR,
+    max_stops: int | None = None,
     corridor_avg_price_eur_l: Decimal | None = None,
     max_optional_stops: int = 5,
     data_freshness: datetime | None = None,
@@ -349,6 +397,10 @@ def optimize_fuel_multistop(
         raise FuelError("El margen de reserva debe estar entre 5 y 40 %.")
     if not (5 <= arrival_fuel_pct <= 50):
         raise FuelError("El nivel mínimo de llegada debe estar entre 5 y 50 %.")
+    if stop_friction_eur < Decimal("0"):
+        raise FuelError("La penalización por parada (--penalizacion-parada) no puede ser negativa.")
+    if max_stops is not None and max_stops < 1:
+        raise FuelError("El máximo de paradas (--max-paradas) debe ser mayor o igual que 1.")
 
     initial_l = (tank_capacity_l * initial_fuel_pct) / _HUNDRED
     reserve_l = (tank_capacity_l * Decimal(reserve_margin_pct)) / _HUNDRED
@@ -360,8 +412,16 @@ def optimize_fuel_multistop(
         f"reserva {reserve_margin_pct}%, llegada mín. {arrival_fuel_pct}%).",
         f"Valor del tiempo aplicado en desvío + repostaje ({_REFUEL_STOP_MIN:.0f} min/parada): "
         f"{time_value_eur_h:.2f} EUR/h.",
-        *extra_assumptions,
     ]
+    if stop_friction_eur > Decimal("0"):
+        friction_str = f"{stop_friction_eur:.2f}".replace(".", ",")
+        assumptions.append(
+            f"Selección multi-parada con fricción anti-microparadas de {friction_str} €/parada "
+            "(no incluida en el coste real de carburante)."
+        )
+    if max_stops is not None:
+        assumptions.append(f"Límite máximo de paradas aplicado: {max_stops}.")
+    assumptions.extend(extra_assumptions)
     warnings = list(extra_warnings)
 
     avg_price = (
@@ -484,7 +544,9 @@ def optimize_fuel_multistop(
     dists = [float(s.distance_from_origin_km) for s in stations]
     prices = [float(s.price_eur_l) for s in stations]
     half_dets = [float(s.extra_km) * 0.5 * c_per_km for s in stations]
-    fix_costs = [(float(s.extra_min) + stop_pen_min) * vt_per_min for s in stations]
+    # Evitar doble conteo entre fricción anti-microparadas y valor del tiempo de repostaje.
+    refuel_stop_penalty = max(float(stop_friction_eur), stop_pen_min * vt_per_min)
+    fix_costs = [float(s.extra_min) * vt_per_min + refuel_stop_penalty for s in stations]
 
     # Comprobación rápida de viabilidad de 1 parada (mantiene Top 5 si basta 1 parada)
     single_stop_plans: list[tuple[RankedFuelStop, str]] = []
@@ -534,55 +596,46 @@ def optimize_fuel_multistop(
         )
         single_stop_plans.append((stop_obj, apple_warn))
 
-    # Gas Station Problem exacto en DP (Khuller et al.)
-    # Estado: (node_idx, fuel_src)
+    # Gas Station Problem exacto en DP con coste fijo por parada (Khuller et al.)
+    # Estado: (node_idx, fuel_src, stops_cnt)
     #   fuel_src == -2: llegó directo desde el origen (arr = init_f - leg_0_i)
     #   fuel_src == -1: llegó a nivel de reserva exacto (arr = res_f)
     #   fuel_src >= 0 : llenó depósito completo en estación k (arr = cap_f - leg_k_i)
+    #   stops_cnt     : 0 si no hay --max-paradas, 1..max_stops si se acota el nº de paradas
     # Valor: coste mínimo acumulado hasta llegar a node_idx (sin incluir aún el repostaje en i).
-    best_state_cost: dict[tuple[int, int], float] = {}
-    parent: dict[tuple[int, int], tuple[int, int] | None] = {}
-    states_by_node: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    track_stops = max_stops is not None
+    best_state_cost: dict[tuple[int, int, int], float] = {}
+    parent: dict[tuple[int, int, int], tuple[int, int, int] | None] = {}
+    states_by_node: list[list[tuple[int, float, int]]] = [[] for _ in range(n)]
 
     start_min_arr = res_f if init_f >= res_f else 0.0
+    init_stops_cnt = 1 if track_stops else 0
     for i in range(n):
         leg_0_i = dists[i] * c_per_km + half_dets[i]
         arr_i = init_f - leg_0_i
         if arr_i >= start_min_arr - eps and arr_i <= cap_f + eps:
-            key = (i, -2)
+            key = (i, -2, init_stops_cnt)
             best_state_cost[key] = 0.0
             parent[key] = None
-            states_by_node[i].append((-2, max(0.0, arr_i)))
+            states_by_node[i].append((-2, max(0.0, arr_i), init_stops_cnt))
 
     best_dest_cost = math.inf
-    best_dest_state: tuple[int, int] | None = None
+    best_dest_state: tuple[int, int, int] | None = None
     best_dest_stops = 0
-
-    def _update_state(
-        node_idx: int,
-        fuel_src: int,
-        arr_fuel: float,
-        new_cost: float,
-        prev_state: tuple[int, int],
-    ) -> None:
-        key = (node_idx, fuel_src)
-        old = best_state_cost.get(key)
-        if old is None or new_cost < old - 1e-9:
-            best_state_cost[key] = new_cost
-            parent[key] = prev_state
-            if old is None:
-                states_by_node[node_idx].append((fuel_src, arr_fuel))
+    _best_get = best_state_cost.get
+    _tol = 1e-9
 
     # Expandir nodos en orden creciente de km
     for i in range(n):
-        if not states_by_node[i]:
+        node_states = states_by_node[i]
+        if not node_states:
             continue
-        # Quedarnos con la mejor pareja de cada src ya está en best_state_cost
         p_i = prices[i]
         d_i = dists[i]
         h_i = half_dets[i]
         f_i = fix_costs[i]
-        leg_i_d = h_i + max(0.0, base_d_f - d_i) * c_per_km
+        rem_km = base_d_f - d_i
+        leg_i_d = h_i + (rem_km * c_per_km if rem_km > 0.0 else 0.0)
         can_reach_dest = leg_i_d <= cap_f - arr_min_f + eps
 
         # Precalcular vecinos alcanzables j > i con depósito lleno (cap_f - res_f)
@@ -596,33 +649,81 @@ def optimize_fuel_multistop(
             if leg_i_j <= max_leg_fuel:
                 neighbors.append((j, leg_i_j, prices[j] < p_i))
 
-        for fuel_src, arr_i in states_by_node[i]:
-            cur_cost = best_state_cost[(i, fuel_src)]
-            cur_key = (i, fuel_src)
+        for fuel_src, arr_i, stops_cnt in node_states:
+            cur_key = (i, fuel_src, stops_cnt)
+            cur_cost = best_state_cost[cur_key]
 
             # 1) Ir directo a destino D desde i
             if can_reach_dest:
-                fill_d = max(0.0, arr_min_f + leg_i_d - arr_i)
+                diff_d = arr_min_f + leg_i_d - arr_i
+                fill_d = diff_d if diff_d > 0.0 else 0.0
                 if arr_i + fill_d <= cap_f + eps:
                     total_c = cur_cost + fill_d * p_i + f_i
-                    if total_c < best_dest_cost - 1e-9:
+                    if total_c < best_dest_cost - _tol:
                         best_dest_cost = total_c
                         best_dest_state = cur_key
 
             # 2) Transiciones óptimas Khuller a estación j > i
+            if max_stops is not None and stops_cnt >= max_stops:
+                continue
+            next_stops_cnt = stops_cnt + 1 if track_stops else 0
             for j, leg_i_j, j_cheaper in neighbors:
                 if j_cheaper:
                     target_dep = res_f + leg_i_j
-                    if arr_i <= target_dep + eps:
-                        fill = max(0.0, target_dep - arr_i)
-                        _update_state(j, -1, res_f, cur_cost + fill * p_i + f_i, cur_key)
+                    if arr_i > target_dep + eps:
+                        continue
+                    diff_f = target_dep - arr_i
+                    fill = diff_f if diff_f > 0.0 else 0.0
+                    n_src = -1
+                    arr_j = res_f
                 else:
-                    if arr_i <= cap_f + eps:
-                        fill = max(0.0, cap_f - arr_i)
-                        arr_j = max(res_f, cap_f - leg_i_j)
-                        _update_state(j, i, arr_j, cur_cost + fill * p_i + f_i, cur_key)
+                    if arr_i > cap_f + eps:
+                        continue
+                    diff_f = cap_f - arr_i
+                    fill = diff_f if diff_f > 0.0 else 0.0
+                    n_src = i
+                    raw_arr = cap_f - leg_i_j
+                    arr_j = raw_arr if raw_arr > res_f else res_f
+                new_cost = cur_cost + fill * p_i + f_i
+                if track_stops:
+                    dominated = False
+                    for prev_k in range(1, next_stops_cnt + 1):
+                        prev_cost = _best_get((j, n_src, prev_k))
+                        if prev_cost is not None and prev_cost <= new_cost + _tol:
+                            dominated = True
+                            break
+                    if dominated:
+                        continue
+                n_key = (j, n_src, next_stops_cnt)
+                old = _best_get(n_key)
+                if old is None:
+                    best_state_cost[n_key] = new_cost
+                    parent[n_key] = cur_key
+                    states_by_node[j].append((n_src, arr_j, next_stops_cnt))
+                elif new_cost < old - _tol:
+                    best_state_cost[n_key] = new_cost
+                    parent[n_key] = cur_key
 
     if best_dest_state is None:
+        if max_stops is not None:
+            min_needed = _min_physical_stops(
+                dists=dists,
+                half_dets=half_dets,
+                init_f=init_f,
+                res_f=res_f,
+                cap_f=cap_f,
+                arr_min_f=arr_min_f,
+                base_d_f=base_d_f,
+                c_per_km=c_per_km,
+                eps=eps,
+            )
+            if min_needed is not None:
+                raise FuelError(
+                    f"Imposible completar la ruta en máximo {max_stops} parada(s): con depósito "
+                    f"{tank_capacity_l:.0f} L, inicio {initial_fuel_pct:.0f}% y reserva "
+                    f"{reserve_margin_pct}% se necesitan físicamente al menos {min_needed} "
+                    f"parada(s). Aumenta --max-paradas a {min_needed} o más, o omítelo."
+                )
         max_km = _max_reachable_km(
             stations=stations,
             init_l=init_f,
@@ -646,7 +747,7 @@ def optimize_fuel_multistop(
 
     # Reconstruir secuencia óptima
     chosen_indices: list[int] = []
-    cursor: tuple[int, int] | None = best_dest_state
+    cursor: tuple[int, int, int] | None = best_dest_state
     while cursor is not None:
         chosen_indices.append(cursor[0])
         cursor = parent[cursor]
@@ -809,6 +910,8 @@ def optimize_fuel_stops(
     reserve_margin_pct: int | None = None,
     arrival_fuel_pct: int | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
+    stop_friction_eur: Decimal = _DEFAULT_STOP_FRICTION_EUR,
+    max_itinerary_stops: int | None = None,
     corridor_avg_price_eur_l: Decimal | None = None,
     max_stops: int = 5,
     data_freshness: datetime | None = None,
@@ -842,6 +945,8 @@ def optimize_fuel_stops(
                 arrival_fuel_pct if arrival_fuel_pct is not None else _DEFAULT_ARRIVAL_FUEL_PCT
             ),
             time_value_eur_h=time_value_eur_h,
+            stop_friction_eur=stop_friction_eur,
+            max_stops=max_itinerary_stops,
             corridor_avg_price_eur_l=corridor_avg_price_eur_l,
             max_optional_stops=max_stops,
             data_freshness=data_freshness,

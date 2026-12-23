@@ -875,6 +875,31 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Nivel mínimo de combustible en destino (5-50%).",
             ),
             ParamHelpSpec(
+                name="max_paradas",
+                kind="option",
+                flags=("--max-paradas",),
+                type="integer | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Máximo de paradas permitidas en modo depósito (1-20; sin tope).",
+            ),
+            ParamHelpSpec(
+                name="penalizacion_parada",
+                kind="option",
+                flags=("--penalizacion-parada",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="2.00",
+                profile_field=None,
+                description=(
+                    "Fricción anti-microparadas en EUR/parada para el DP "
+                    "(0 = óptimo teórico puro; no se suma al coste real de bomba)."
+                ),
+            ),
+            ParamHelpSpec(
                 name="sin_low_cost",
                 kind="option",
                 flags=("--sin-low-cost", "--incluir-low-cost"),
