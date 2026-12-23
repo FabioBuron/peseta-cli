@@ -14,6 +14,7 @@ from peseta_core.electricity.simulator import (
     HourlyPricePoint,
     MaximeterPeakPoint,
 )
+from peseta_core.ev.models import EvCpoCatalog, EvCpoTariffEntry
 from peseta_core.fuel.models import DemoFuelScenario
 from peseta_core.gas.models import DemoGasScenario, GasTariff
 from peseta_core.insurance.models import DemoInsuranceScenario
@@ -104,3 +105,16 @@ def load_curated_telco_catalog() -> TelcoCatalogData:
 def load_curated_telco_offers() -> list[TelcoTariffOffer]:
     """Devuelve una copia superficial de las ofertas telco del catálogo curado."""
     return list(load_curated_telco_catalog().offers)
+
+
+@lru_cache(maxsize=1)
+def load_ev_cpo_catalog() -> EvCpoCatalog:
+    """Carga (cacheado) el catálogo curado de tarifas públicas DC de CPOs en España."""
+    raw = files("peseta_core.data").joinpath("ev_cpo_catalog.json").read_text(encoding="utf-8")
+    parsed = json.loads(raw)
+    return EvCpoCatalog.model_validate(parsed)
+
+
+def load_ev_cpo_operators() -> list[EvCpoTariffEntry]:
+    """Devuelve una copia superficial de los operadores CPO del catálogo curado EV."""
+    return list(load_ev_cpo_catalog().operators)
