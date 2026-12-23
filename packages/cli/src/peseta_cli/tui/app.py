@@ -661,6 +661,18 @@ class PesetaApp(App[None]):
                                     id="profile-reserva",
                                     classes="profile-control",
                                 )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Evitar peajes", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("No (permitir)", "no"),
+                                        ("Sí (evitar)", "yes"),
+                                    ],
+                                    value="no",
+                                    allow_blank=False,
+                                    id="profile-evitar-peajes",
+                                    classes="profile-control",
+                                )
                         with Vertical(classes="profile-col"):
                             yield Static("Filtros de marca (ruta)", classes="profile-col-title")
                             with Horizontal(classes="profile-field-row"):
@@ -1005,13 +1017,16 @@ class PesetaApp(App[None]):
 
         res = self._fuel_bundle.result
         brand_tag = f" · {res.brand_filter_applied}" if res.brand_filter_applied else ""
+        toll_tag = (
+            " · Sin peajes" if res.avoid_tolls else (" · Peaje" if res.has_toll is True else "")
+        )
         if res.tank_capacity_l is not None:
             meta_line = (
                 f"{res.base_distance_km} km · Dep. {res.tank_capacity_l:.0f} L "
-                f"({res.stops_required} par.){brand_tag}"
+                f"({res.stops_required} par.){brand_tag}{toll_tag}"
             )
         else:
-            meta_line = f"{res.base_distance_km} km · {res.liters_to_refuel} L{brand_tag}"
+            meta_line = f"{res.base_distance_km} km · {res.liters_to_refuel} L{brand_tag}{toll_tag}"
         self.query_one("#fuel-kpi-route", Static).update(
             f"[bold #38bdf8]Ruta ({res.fuel_type})[/bold #38bdf8]\n"
             f"[bold]{self._fuel_bundle.scenario_label}[/bold]\n"
@@ -1863,6 +1878,9 @@ class PesetaApp(App[None]):
         self.query_one("#profile-descuentos", Input).value = ",".join(
             f"{k}:{v}" for k, v in sorted(prof.descuentos_marca.items())
         )
+        self.query_one("#profile-evitar-peajes", Select).value = (
+            "yes" if prof.evitar_peajes else "no"
+        )
         self._update_profile_banner(active)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -1904,6 +1922,7 @@ class PesetaApp(App[None]):
                 raw_pref = self.query_one("#profile-marcas-pref", Input).value.strip()
                 raw_excl = self.query_one("#profile-marcas-excl", Input).value.strip()
                 raw_disc = self.query_one("#profile-descuentos", Input).value.strip()
+                evitar_peajes = str(self.query_one("#profile-evitar-peajes", Select).value) == "yes"
                 from peseta_core.fuel.brands import parse_brand_discounts
 
                 parsed_disc = parse_brand_discounts([raw_disc]) if raw_disc else {}
@@ -1934,6 +1953,7 @@ class PesetaApp(App[None]):
                     marcas_preferidas=[raw_pref] if raw_pref else [],
                     marcas_excluidas=[raw_excl] if raw_excl else [],
                     descuentos_marca=parsed_disc,
+                    evitar_peajes=evitar_peajes,
                     mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
                 )
             except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:

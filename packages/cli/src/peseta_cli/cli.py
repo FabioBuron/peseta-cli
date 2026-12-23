@@ -1301,6 +1301,15 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     if res.brand_discounts_applied:
         disc_txt = ", ".join(f"{k}:{v}" for k, v in sorted(res.brand_discounts_applied.items()))
         console.print(f"[dim]Descuentos fidelización: {disc_txt}[/dim]")
+    if res.avoid_tolls and res.has_toll is False:
+        console.print(
+            "[dim]Peajes: evitados (use_tolls=0) · "
+            "En Google/Apple Maps activa 'Evitar peajes'.[/dim]"
+        )
+    elif res.avoid_tolls and res.has_toll is True:
+        console.print(
+            "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
+        )
 
     if res.stops_required == 0 and res.tank_capacity_l is not None:
         console.print(
@@ -1497,6 +1506,7 @@ def _execute_fuel(
     brand_discounts: list[str] | None = None,
     ignore_discounts: bool = False,
     round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     time_value: Decimal = Decimal("0.00"),
     max_stops: int | None = None,
     stop_penalty_eur: Decimal = Decimal("2.00"),
@@ -1651,6 +1661,7 @@ def _execute_fuel(
                     brand_discounts=brand_discounts,
                     ignore_discounts=ignore_discounts,
                     round_trip=round_trip,
+                    avoid_tolls=avoid_tolls,
                     time_value_eur_h=time_value,
                     max_stops=max_stops,
                     stop_penalty_eur=stop_penalty_eur,
@@ -1680,6 +1691,7 @@ def _execute_fuel(
                 brand_discounts=brand_discounts,
                 ignore_discounts=ignore_discounts,
                 round_trip=round_trip,
+                avoid_tolls=avoid_tolls,
                 time_value_eur_h=time_value,
                 max_stops=max_stops,
                 stop_penalty_eur=stop_penalty_eur,
@@ -1785,6 +1797,15 @@ def _print_ev_summary(
         f"Margen llegada: {res.margen_llegada_pct:.0f}% · "
         f"Fuente: {res.source}"
     )
+    if res.avoid_tolls and res.has_toll is False:
+        console.print(
+            "[dim]Peajes: evitados (use_tolls=0) · "
+            "En Google/Apple Maps activa 'Evitar peajes'.[/dim]"
+        )
+    elif res.avoid_tolls and res.has_toll is True:
+        console.print(
+            "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
+        )
 
     if res.stops_required == 0:
         console.print(
@@ -1921,6 +1942,7 @@ def _execute_ev_route(
     margen_llegada: int | None = None,
     valor_tiempo: Decimal = Decimal("0.00"),
     round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     comparar_combustion: bool = False,
     demo: bool = False,
     json_output: bool = False,
@@ -2013,6 +2035,7 @@ def _execute_ev_route(
             margen_llegada_pct=margen_llegada,
             valor_tiempo_eur_h=valor_tiempo,
             round_trip=round_trip,
+            avoid_tolls=avoid_tolls,
             include_qr=not no_qr and not json_output,
             offline=offline,
             verify_detour=verify_detour,
@@ -2245,6 +2268,20 @@ def ruta_command(
             help="Planifica trayecto completo A->B->A (combustión y --ev).",
         ),
     ] = False,
+    sin_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--sin-peajes",
+            help="Evita autopistas de peaje (Valhalla use_tolls=0) en combustión y --ev.",
+        ),
+    ] = False,
+    con_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--con-peajes",
+            help="Permite peajes anulando puntualmente un perfil guardado con evitar_peajes=True.",
+        ),
+    ] = False,
     valor_tiempo: Annotated[
         Decimal,
         typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
@@ -2360,6 +2397,15 @@ def ruta_command(
     """Encuentra la parada más rentable en ruta (combustión o --ev, ORIGEN DESTINO o Maps URL)."""
     if ctx.invoked_subcommand is not None:
         return
+    if sin_peajes and con_peajes:
+        _fail(
+            "No puedes combinar --sin-peajes y --con-peajes a la vez.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa solo '--sin-peajes' o '--con-peajes'.",
+            json_output=json_output,
+        )
+    avoid_tolls_override: bool | None = True if sin_peajes else (False if con_peajes else None)
     if ev:
         _execute_ev_route(
             origen=origen,
@@ -2375,6 +2421,7 @@ def ruta_command(
             margen_llegada=margen_llegada,
             valor_tiempo=valor_tiempo,
             round_trip=ida_y_vuelta,
+            avoid_tolls=avoid_tolls_override,
             comparar_combustion=comparar_combustion,
             demo=demo,
             json_output=json_output,
@@ -2405,6 +2452,7 @@ def ruta_command(
         brand_discounts=descuento,
         ignore_discounts=sin_descuentos,
         round_trip=ida_y_vuelta,
+        avoid_tolls=avoid_tolls_override,
         time_value=valor_tiempo,
         max_stops=max_paradas,
         stop_penalty_eur=penalizacion_parada,
@@ -4701,6 +4749,7 @@ def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
             if prof.descuentos_marca
             else "— (ninguno)",
         ),
+        ("evitar_peajes", "sí" if prof.evitar_peajes else "no"),
     )
     for field_name, formatted in rows:
         src = snapshot.sources.get(field_name, "fabrica")
@@ -4914,6 +4963,20 @@ def configurar_perfil_command(
             help="Borra todos los descuentos de fidelización del perfil.",
         ),
     ] = False,
+    sin_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--sin-peajes",
+            help="Evita peajes por defecto en peseta ruta (combustión y --ev).",
+        ),
+    ] = False,
+    con_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--con-peajes",
+            help="Permite peajes por defecto en peseta ruta (combustión y --ev).",
+        ),
+    ] = False,
     politica_mcp: Annotated[
         str | None,
         typer.Option(
@@ -4927,6 +4990,15 @@ def configurar_perfil_command(
     ] = False,
 ) -> None:
     """Guarda preferencias personales en SQLite local (actualización parcial segura)."""
+    if sin_peajes and con_peajes:
+        _fail(
+            "No puedes combinar --sin-peajes y --con-peajes a la vez.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa solo '--sin-peajes' o '--con-peajes'.",
+            json_output=json_output,
+        )
+    evitar_peajes_opt: bool | None = True if sin_peajes else (False if con_peajes else None)
     from peseta_cli.services.profile import configure_profile
     from peseta_core.fuel import FuelDiscountValidationError, parse_brand_discounts
     from peseta_core.privacy import PiiLeakError
@@ -4955,6 +5027,7 @@ def configurar_perfil_command(
             limpiar_marcas=limpiar_marcas,
             descuentos_marca=parsed_disc,
             limpiar_descuentos=limpiar_descuentos,
+            evitar_peajes=evitar_peajes_opt,
             mcp_profile_policy=politica_mcp,
         )
     except (ProfileValidationError, FuelDiscountValidationError) as exc:

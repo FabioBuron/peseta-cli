@@ -1,6 +1,7 @@
 """Contratos Pydantic v2 y excepciones para optimización de carburantes en ruta."""
 
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -85,6 +86,7 @@ class FuelRouteRequest(BaseModel):
     exclude_brands: list[str] = Field(default_factory=list)
     brand_discounts: dict[str, str] = Field(default_factory=dict)
     round_trip: bool = False
+    avoid_tolls: bool = False
     corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
     time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
     max_stops: int | None = Field(default=None, ge=1, le=20)
@@ -186,6 +188,10 @@ class FuelRouteOptimizationResult(BaseModel):
     stations_excluded_by_brand: int = 0
     brand_discounts_applied: dict[str, str] = Field(default_factory=dict)
     round_trip: bool = False
+    avoid_tolls: bool = False
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: list[str] = Field(default_factory=list)
     corridor_avg_price_eur_l: Decimal
     candidate_count: int
     best_stop: RankedFuelStop | None = None
@@ -236,6 +242,59 @@ class NearbyFuelResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+def build_toll_notices(
+    *,
+    avoid_tolls: bool,
+    has_toll: bool | None,
+    toll_km: Decimal | None,
+    toll_roads: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """Construye avisos y supuestos honestos sobre peajes para rutas de combustión y EV."""
+    assumptions: list[str] = []
+    warnings: list[str] = []
+    km_str = (
+        f"{toll_km:.1f}".replace(".", ",") if toll_km is not None and toll_km > Decimal("0") else ""
+    )
+    roads_part = f" ({', '.join(toll_roads)})" if toll_roads else ""
+
+    if has_toll is True and not avoid_tolls:
+        if km_str:
+            warnings.append(
+                f"La ruta incluye ~{km_str} km de peaje{roads_part}, no sumados al coste. "
+                "Usa --sin-peajes para evitarlos."
+            )
+        else:
+            warnings.append(
+                f"La ruta incluye tramos de peaje{roads_part}, no sumados al coste. "
+                "Usa --sin-peajes para evitarlos."
+            )
+    elif avoid_tolls and has_toll is False:
+        assumptions.append(
+            "Ruta calculada evitando peajes (Valhalla use_tolls=0); "
+            "al abrir Google/Apple Maps, activa 'Evitar peajes' en la app."
+        )
+    elif avoid_tolls and has_toll is True:
+        assumptions.append(
+            "Ruta calculada intentando evitar peajes (Valhalla use_tolls=0); "
+            "al abrir Google/Apple Maps, activa 'Evitar peajes' en la app."
+        )
+        if km_str:
+            warnings.append(
+                f"No se pudo evitar por completo el peaje con --sin-peajes: "
+                f"quedan ~{km_str} km de peaje{roads_part}, no sumados al coste."
+            )
+        else:
+            warnings.append(
+                f"No se pudo evitar por completo el peaje con --sin-peajes: "
+                f"quedan tramos de peaje{roads_part}, no sumados al coste."
+            )
+    elif avoid_tolls and has_toll is None:
+        assumptions.append(
+            "Modo --sin-peajes solicitado; el proveedor actual no informó metadatos de peaje."
+        )
+    return assumptions, warnings
+
+
 __all__ = [
     "DemoFuelScenario",
     "FuelError",
@@ -247,5 +306,6 @@ __all__ = [
     "NearbyFuelResult",
     "RankedFuelStop",
     "StationCandidate",
+    "build_toll_notices",
     "normalize_fuel_type",
 ]

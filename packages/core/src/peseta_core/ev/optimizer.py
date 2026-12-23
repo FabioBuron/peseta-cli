@@ -22,7 +22,7 @@ from peseta_core.fuel.maps import (
     build_google_maps_dir_url,
     build_google_maps_multistop_url,
 )
-from peseta_core.fuel.models import GeoPoint
+from peseta_core.fuel.models import GeoPoint, build_toll_notices
 
 _HUNDRED = Decimal("100")
 _SIXTY = Decimal("60")
@@ -877,6 +877,10 @@ def optimize_ev_route(
     max_stops: int = 5,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
+    has_toll: bool | None = None,
+    toll_km: Decimal | None = None,
+    toll_roads: Sequence[str] = (),
     data_freshness: datetime | None = None,
     source: str = "peseta-core",
     degraded_mode: bool = False,
@@ -923,6 +927,12 @@ def optimize_ev_route(
         _PCT_QUANT, rounding=ROUND_HALF_UP
     )
 
+    toll_assumptions, toll_warnings = build_toll_notices(
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=toll_roads,
+    )
     assumptions = [
         (
             f"Curva de carga DC por tramos (factor sobre min(cargador_kW, coche_DC_kW)): "
@@ -941,9 +951,10 @@ def optimize_ev_route(
             f"{combustion_price_eur_l:.3f} EUR/L)."
         ),
         f"Valor del tiempo aplicado en carga + desvío: {valor_tiempo_eur_h:.2f} EUR/h.",
+        *toll_assumptions,
         *extra_assumptions,
     ]
-    warnings = list(extra_warnings)
+    warnings = [*toll_warnings, *extra_warnings]
 
     # Caso 0: 0 paradas necesarias (llega con >= margen_llegada_pct)
     if arrival_soc_no_stop_pct >= margen_llegada_pct:
@@ -969,6 +980,10 @@ def optimize_ev_route(
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
             round_trip=round_trip,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=list(toll_roads),
             stops_required=0,
             arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
             total_trip_duration_min=base_duration_min,
@@ -1286,6 +1301,10 @@ def optimize_ev_route(
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=valor_tiempo_eur_h,
         round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=list(toll_roads),
         stops_required=len(planned_stops),
         arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
         total_trip_duration_min=total_trip_duration,

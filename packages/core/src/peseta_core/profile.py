@@ -43,6 +43,7 @@ PROFILE_FIELDS: tuple[str, ...] = (
     "marcas_preferidas",
     "marcas_excluidas",
     "descuentos_marca",
+    "evitar_peajes",
 )
 
 _TERRITORY_ALIASES: dict[str, ProfileTerritory] = {
@@ -199,6 +200,7 @@ class UserProfile(BaseModel):
     marcas_preferidas: list[str] = Field(default_factory=list)
     marcas_excluidas: list[str] = Field(default_factory=list)
     descuentos_marca: dict[str, str] = Field(default_factory=dict)
+    evitar_peajes: bool = False
 
     @model_validator(mode="after")
     def _validate_brands(self) -> UserProfile:

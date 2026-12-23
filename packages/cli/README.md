@@ -62,12 +62,12 @@ Atajos en la TUI (`Textual`): `1` Luz · `2` Ruta · `3` Seguros · `4` Gas · `
 
 ---
 
-## Arquitectura 100% Local-First y SQLite v10 liviano
+## Arquitectura 100% Local-First y SQLite v11 liviano
 
 - **`luz`**: precios horarios PVPC reales de `apidatos.ree.es` + ofertas reales de la API pública de la **CNMC** (caché diaria compartida, `catalog_source: "cnmc_live"`, `degraded_mode: false`), 4 territorios fiscales (Península, Baleares, Canarias IGIC, Ceuta/Melilla IPSI), autoconsumo solar (RD 244/2019 + `--bateria-virtual`) y cruce doméstico de recarga EV en P3 valle (`--km-mensuales-ev`). Desactivable con `PESETA_CNMC_LIVE=off`.
 - **`gas`**: tarifas **TUR BOE** (`RL.1`/`RL.2`/`RL.3`) y mercado libre reales de la **CNMC** reutilizando la misma caché diaria de 24 h.
 - **`ruta` (combustión y `--ev` multi-parada)**:
-  - **Combustión:** **Valhalla FOSSGIS** (`1` llamada `/route`), **Photon** y **MITECO `FiltroProvinciaProducto`** (`~1,5 s` frío / `~0,7 s` caliente; atribución © OpenStreetMap contributors), con `--verificar-desvio` (**Branch-and-Bound exacto**).
+  - **Combustión:** **Valhalla FOSSGIS** (`1` llamada `/route`), **Photon** y **MITECO `FiltroProvinciaProducto`** (`~1,5 s` frío / `~0,7 s` caliente; atribución © OpenStreetMap contributors), con detección automática de peajes, `--sin-peajes` / `--con-peajes` y `--verificar-desvio` (**Branch-and-Bound exacto**).
   - **Eléctrico (`--ev`):** optimizador **multi-parada `0..N`** con curva DC por tramos (`0–60/60–80/80–95/95–100%`), cargadores vivos **REVE (`mapareve.es`)** con fallback Overpass, verificación multi-parada en Valhalla y comparativa vs combustión (**30/30 rutas reales España**, `51/53` paradas `reve_live` en https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md).
 - **`telco`**: optimización combinatoria exacta (DP memoizado) entre **17 operadores (106 ofertas)** con filtrado de red dual, **streaming** (`--streaming`) y guardia histórica (`--incluir-historicas` para operadores descatalogados como Silbö).
 - **`seguros`**: auditoría de pólizas PDF (`peseta[ai]`), comparativa de renovaciones multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE` con alertas específicas por ramo), cartas art. 22.2/22.3 LCS, reclamación **DGSFP** y **directorio verificado de 14 aseguradoras** (`peseta seguros directorio`).
@@ -99,7 +99,7 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout` valid
 | :--- | :--- |
 | `peseta luz` | Compara PVPC horario y mercado libre 2.0TD (`cnmc_live`) al céntimo, CSV multi-distribuidora sin `CUPS`/PII (`Datadis`/`i-DE`/`e-distribución`/`UFD`/`E-REDES`), optimización P1/P2 (`--margen-potencia-pct`, RD 1955/2000), solar RD 244/2019 + `--bateria-virtual` y recarga EV doméstica (`--km-mensuales-ev`). |
 | `peseta gas` | QR oficial CNMC de gas, conversión `m³ → kWh`, TUR BOE (`RL.1`/`RL.2`/`RL.3`), IEH, contador e impuestos frente a mercado libre (`cnmc_live`). |
-| `peseta ruta` | Repostaje en ruta (1 parada o **multi-parada DP**), `ruta cerca UBICACIÓN` (ida/vuelta 2x), descuentos de fidelización (`--descuento waylet:0.10`, `--sin-descuentos`), `--ida-y-vuelta`, filtros de marca (`--sin-low-cost`, `--solo-primeras-marcas`, `--marca`, `--excluir-marca`), `--verificar-desvio` y **EV multi-parada `0..N`** (`--ev`). |
+| `peseta ruta` | Repostaje en ruta (1 parada o **multi-parada DP**), `ruta cerca UBICACIÓN` (ida/vuelta 2x), descuentos de fidelización (`--descuento waylet:0.10`, `--sin-descuentos`), `--ida-y-vuelta`, detección de peajes y `--sin-peajes` / `--con-peajes`, filtros de marca (`--sin-low-cost`, `--solo-primeras-marcas`, `--marca`, `--excluir-marca`), `--verificar-desvio` y **EV multi-parada `0..N`** (`--ev`). |
 | `peseta telco` | Optimizador combinatorio exacto (DP memoizado) entre **17 operadores (106 ofertas)** con filtrado de red dual, `--streaming`, `--incluir-historicas`, `--solo-un-operador` y simulador de permanencia (`--penalizacion-baja`, `--meses-permanencia`, `--penalizacion-fija`). |
 | `peseta seguros` | Auditoría PDF con citas por página, `comparar` multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE`), `directorio` verificado de 14 aseguradoras y cartas (`baja`, `oposicion-subida` art. 22.3 LCS, `reclamacion-dgsfp`). |
 | `peseta hipoteca` | Subcomandos `bonificaciones` (`2^k` exacto + `switch_off_after_year`), `amortizar` (cuota vs plazo + IRPF ahorro 5 tramos + LCCI) y `cambiar` (Euríbor 12M Banco de España + sensibilidad ±1 pp). |

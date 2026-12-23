@@ -73,6 +73,11 @@
           "title": "Descuentos Marca",
           "type": "object"
         },
+        "evitar_peajes": {
+          "default": false,
+          "title": "Evitar Peajes",
+          "type": "boolean"
+        },
         "excluir_low_cost": {
           "default": false,
           "title": "Excluir Low Cost",

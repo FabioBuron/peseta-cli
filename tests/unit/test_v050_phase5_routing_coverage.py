@@ -160,7 +160,7 @@ def test_ev_projection_and_valhalla_errors_and_single_stop_verify(tmp_path: Path
     )
     # Caché hit para c1
     key_c1 = (
-        f"ev_detour:https://val.invalid:{orig.lat:.5f},{orig.lon:.5f}|"
+        f"ev_detour:https://val.invalid:tolls=1:{orig.lat:.5f},{orig.lon:.5f}|"
         f"{c1.charger_id}|{dest.lat:.5f},{dest.lon:.5f}"
     )
     db.save_route_cache(key_c1, Decimal("351.00"), Decimal("212.0"), [])
