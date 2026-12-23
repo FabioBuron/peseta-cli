@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -9,8 +10,10 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
+from peseta_core.cnmc import is_offer_allowed_for_location, resolve_territory_label
 from peseta_core.data import load_curated_catalog, load_demo_profile
 from peseta_core.electricity import (
+    DEFAULT_SURPLUS_COMPENSATION_EUR_KWH,
     MADRID_TZ,
     BillSimulationResult,
     CatalogSource,
@@ -175,6 +178,7 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
         ),
         cups_masked=mask_cups(demo.cups),
         territory=qr_demo.territory,
+        ree_geo_id=8741,
         start_date=start_date,
         end_date=end_date,
         billing_days=billing_days,
@@ -255,6 +259,8 @@ def run_electricity_simulation(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
+    excedentes_kwh: Decimal = Decimal("0"),
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -315,6 +321,8 @@ def run_electricity_simulation(
             raise ElectricityError(f"El consumo {lbl} no puede ser negativo.")
     if current_bill_eur is not None and current_bill_eur < Decimal("0"):
         raise ElectricityError("El importe actual de factura no puede ser negativo.")
+    if excedentes_kwh < Decimal("0"):
+        raise ElectricityError("Los excedentes solares (--excedentes-kwh) no pueden ser negativos.")
 
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_core.profile import factory_profile_snapshot
@@ -324,9 +332,10 @@ def run_electricity_simulation(
     else:
         profile_snap = factory_profile_snapshot()
     cli_bono_override = normalize_bono_social(bono_social) if bono_social is not None else None
+    cli_territory_name = normalize_profile_territory(territorio) if territorio is not None else None
     cli_territory_cp = (
-        profile_territory_to_postal_code(normalize_profile_territory(territorio))
-        if territorio is not None
+        profile_territory_to_postal_code(cli_territory_name)
+        if cli_territory_name is not None
         else None
     )
 
@@ -580,7 +589,21 @@ def run_electricity_simulation(
     from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient, resolve_ree_geo
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
-    geo_id, _ = resolve_ree_geo(territory=territory, postal_code=resolved_cp)
+    explicit_terr_for_ree = (
+        cli_territory_name
+        if cli_territory_name is not None
+        else (
+            profile_snap.profile.territorio
+            if (postal_code is None and qr_invoice is None and pdf_invoice is None)
+            else None
+        )
+    )
+    geo_id, geo_limit = resolve_ree_geo(
+        territory=territory,
+        postal_code=resolved_cp,
+        explicit_territory=explicit_terr_for_ree,
+    )
+    assumptions.append(f"Precio PVPC consultado con REE geo_id={geo_id} ({geo_limit}).")
     active_vps = (
         vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
     )
@@ -627,6 +650,7 @@ def run_electricity_simulation(
             end_date,
             territory=territory,
             postal_code=resolved_cp,
+            explicit_territory=explicit_terr_for_ree,
             offline=offline,
         )
         degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
@@ -736,6 +760,33 @@ def run_electricity_simulation(
             catalog_source = cnmc_res.catalog_source
             catalog_updated_at = cnmc_res.data_freshness or catalog_updated_at
 
+    user_terr_label = resolve_territory_label(
+        postal_code=resolved_cp,
+        territory=explicit_terr_for_ree or territory,
+    )
+    if not incluir_locales:
+        kept_market: list[ElectricityTariff] = []
+        filtered_out_local = 0
+        for tariff in market_tariffs:
+            if is_offer_allowed_for_location(
+                is_local_only=tariff.is_local_only,
+                territorial_scope=tariff.territorial_scope,
+                allowed_territories=tariff.allowed_territories,
+                allowed_provinces=tariff.allowed_provinces,
+                postal_code=resolved_cp,
+                territory_label=user_terr_label,
+            ):
+                kept_market.append(tariff)
+            else:
+                filtered_out_local += 1
+        market_tariffs = kept_market
+        if filtered_out_local > 0:
+            assumptions.append(
+                f"Filtro territorial (CP {resolved_cp} / {user_terr_label}): "
+                f"{filtered_out_local} oferta(s) local(es)/restringida(s) excluida(s) "
+                "(usa --incluir-locales para incluirlas)."
+            )
+
     tariffs_to_compare: list[ElectricityTariff] = []
     hourly_prices: list[HourlyPricePoint] | None = None
 
@@ -812,6 +863,7 @@ def run_electricity_simulation(
             bono_social_active=invoice_bs_active,
             bono_social_discount_rate=invoice_bs_discount,
             bono_social_severe=invoice_bs_severe,
+            surplus_kwh=excedentes_kwh,
         )
         baseline_total = round_eur(baseline_sim.total_eur)
         assumptions.append(
@@ -849,6 +901,7 @@ def run_electricity_simulation(
         bono_social_active=invoice_bs_active,
         bono_social_discount_rate=invoice_bs_discount,
         bono_social_severe=invoice_bs_severe,
+        surplus_kwh=excedentes_kwh,
     )
     if len(report.comparisons) > top_n:
         report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
@@ -878,6 +931,7 @@ def run_electricity_simulation(
                 bono_social_active=invoice_bs_active,
                 bono_social_discount_rate=invoice_bs_discount,
                 bono_social_severe=invoice_bs_severe,
+                surplus_kwh=excedentes_kwh,
             )
         except ElectricityError:
             continue
@@ -887,6 +941,38 @@ def run_electricity_simulation(
         if report.best_offer is not None
         else None
     )
+    if excedentes_kwh > Decimal("0") and best_sim is not None:
+        best_tariff_obj = next(
+            (t for t in tariffs_to_compare if t.offer_id == best_sim.tariff_id), None
+        )
+        applied_rate = (
+            best_tariff_obj.surplus_compensation_eur_kwh
+            if (
+                best_tariff_obj is not None
+                and best_tariff_obj.surplus_compensation_eur_kwh is not None
+            )
+            else DEFAULT_SURPLUS_COMPENSATION_EUR_KWH
+        )
+        rate_origin = (
+            "tarifa CNMC"
+            if (
+                best_tariff_obj is not None
+                and best_tariff_obj.surplus_compensation_eur_kwh is not None
+            )
+            else "referencia conservadora"
+        )
+        raw_val = round_eur(excedentes_kwh * applied_rate)
+        cap_note = (
+            f" (tope legal RD 244/2019 aplicado: limitado a "
+            f"{best_sim.surplus_compensation_eur:.2f} EUR sobre término de energía)"
+            if raw_val > best_sim.surplus_compensation_eur
+            else ""
+        )
+        assumptions.append(
+            f"Autoconsumo solar RD 244/2019: {excedentes_kwh:.2f} kWh de excedentes "
+            f"a {applied_rate:.4f} EUR/kWh ({rate_origin}), valor bruto {raw_val:.2f} EUR, "
+            f"compensación aplicada -{best_sim.surplus_compensation_eur:.2f} EUR{cap_note}."
+        )
     if invoice_bs_active and invoice_bs_discount > Decimal("0"):
         assumptions.append(
             "Bono social eléctrico (RD 897/2017): el descuento de consumidor vulnerable aplica "
@@ -915,7 +1001,7 @@ def run_electricity_simulation(
     )
 
     territory_labels = {
-        "PENINSULA_BALEARES": "Península/Baleares",
+        "PENINSULA_BALEARES": "Baleares" if geo_id == 8743 else "Península/Baleares",
         "CANARIAS": "Canarias",
         "CEUTA": "Ceuta",
         "MELILLA": "Melilla",
@@ -931,6 +1017,7 @@ def run_electricity_simulation(
         data_freshness=data_freshness,
         cups_masked=cups_masked,
         territory=territory,
+        ree_geo_id=geo_id,
         start_date=start_date,
         end_date=end_date,
         billing_days=billing_days,
@@ -943,6 +1030,47 @@ def run_electricity_simulation(
         warnings=all_warnings,
     )
     assert_no_pii(output.model_dump_json(), context="electricity simulation output")
+
+    tariff_sav_annual = (
+        max(Decimal("0.00"), report.best_offer.savings_annual_eur)
+        if report.best_offer is not None
+        else Decimal("0.00")
+    )
+    power_sav_annual = max(
+        Decimal("0.00"), report.power_recommendation.estimated_annual_savings_eur
+    )
+    combined_sav_annual = tariff_sav_annual + power_sav_annual
+    summary_payload = {
+        "territory": territory,
+        "ree_geo_id": geo_id,
+        "billing_days": billing_days,
+        "baseline_annualized_eur": str(report.baseline_annualized_eur),
+        "best_offer_marketer": report.best_offer.marketer if report.best_offer else None,
+        "best_offer_name": report.best_offer.tariff_name if report.best_offer else None,
+        "best_offer_annual_eur": str(report.best_offer.annualized_eur)
+        if report.best_offer
+        else None,
+        "tariff_savings_annual_eur": str(tariff_sav_annual),
+        "power_savings_annual_eur": str(power_sav_annual),
+        "power_confidence": report.power_recommendation.confidence,
+        "surplus_kwh": str(best_sim.surplus_kwh) if best_sim is not None else "0.00",
+        "surplus_compensation_eur": (
+            str(best_sim.surplus_compensation_eur) if best_sim is not None else "0.00"
+        ),
+        "data_freshness": data_freshness.isoformat() if data_freshness else None,
+    }
+    database.save_recent_analysis(
+        "luz",
+        source=output.source,
+        degraded_mode=output.degraded_mode,
+        estimated_annual_savings_eur=combined_sav_annual,
+        summary_label=(
+            f"Luz 2.0TD ({territory_labels.get(territory, territory)}, "
+            f"geo_id={geo_id}, {billing_days}d)"
+        ),
+        payload_json=json.dumps(summary_payload, separators=(",", ":"), ensure_ascii=False),
+    )
+
     return ElectricitySimulationBundle(
         output=output,
         simulations_by_offer=simulations_by_offer,
