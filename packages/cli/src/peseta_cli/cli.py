@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.electricity import ElectricitySimulationBundle
+    from peseta_cli.services.ev_route import EvRouteOptimizationBundle
     from peseta_cli.services.fuel import FuelOptimizationBundle
     from peseta_cli.services.gas import GasSimulationBundle
     from peseta_cli.services.insurance import InsuranceAuditBundle
@@ -1258,6 +1259,236 @@ def _execute_fuel(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _print_ev_summary(
+    bundle: EvRouteOptimizationBundle,
+    *,
+    highlight_combustion: bool = False,
+) -> None:
+    """Renderiza el resumen legible de optimización EV (0 o 1 parada) y comparativa combustión."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    res = bundle.result
+    console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
+    console.print(
+        f"Distancia: [bold]{res.base_distance_km:.1f} km[/bold] · "
+        f"Tiempo base: {res.base_duration_min:.0f} min · "
+        f"Batería: {res.bateria_kwh:.1f} kWh · "
+        f"Consumo EV: {res.consumo_ev_kwh_100km:.1f} kWh/100km · "
+        f"Máx DC coche: {res.potencia_max_dc_kw:.0f} kW"
+    )
+    console.print(
+        f"SoC inicial: {res.soc_inicial_pct:.0f}% · "
+        f"Margen llegada: {res.margen_llegada_pct:.0f}% · "
+        f"Fuente: {res.source}"
+    )
+
+    if res.stops_required == 0:
+        console.print(
+            f"[bold green]0 paradas necesarias:[/bold green] llegas al destino con "
+            f"[bold]{res.arrival_soc_without_stop_pct:.1f}% SoC[/bold] "
+            f"(tiempo total {res.total_trip_duration_min:.0f} min)."
+        )
+    else:
+        table = Table(title="Top cargadores rápidos DC (1 parada, ordenados por coste neto)")
+        table.add_column("#", justify="right")
+        table.add_column("Operador / Estación")
+        table.add_column("Potencia (ef.)", justify="right")
+        table.add_column("Precio", justify="right")
+        table.add_column("kWh", justify="right")
+        table.add_column("Carga+Desvío", justify="right")
+        table.add_column("Coste neto", justify="right")
+        table.add_column("Origen precio")
+
+        for stop in res.stops:
+            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            table.add_row(
+                str(stop.rank),
+                f"{stop.operator}: {stop.name}{loc_str}",
+                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
+                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                f"{stop.energy_added_kwh:.1f}",
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
+                f"{stop.net_cost_eur:.2f} EUR",
+                stop.price_source,
+            )
+        console.print(table)
+
+        if res.best_stop is not None:
+            best = res.best_stop
+            console.print(
+                f"[bold green]Parada EV óptima:[/bold green] {best.operator} — {best.name} · "
+                f"Llega {best.arrival_soc_pct:.0f}% -> carga hasta {best.target_soc_pct:.0f}% "
+                f"(+{best.energy_added_kwh:.1f} kWh en {best.charging_min:.0f} min, "
+                f"desvío +{best.extra_km:.1f} km / +{best.extra_min:.0f} min) · "
+                f"Coste neto {best.net_cost_eur:.2f} EUR · "
+                f"Duración total {res.total_trip_duration_min:.0f} min"
+            )
+            console.print(f"Google Maps: {best.google_maps_url}")
+            console.print(f"Apple Maps:  {best.apple_maps_url}")
+
+    comp = res.combustion_comparison
+    comp_title = (
+        "[bold magenta]Comparativa EV vs Combustión (destacada)[/bold magenta]"
+        if highlight_combustion
+        else "[bold]Comparativa EV vs Combustión[/bold]"
+    )
+    console.print(
+        f"{comp_title}: EV total [bold]{comp.ev_total_trip_cost_eur:.2f} EUR[/bold] "
+        f"(casa {comp.ev_home_cost_eur:.2f} EUR + rápida {comp.ev_fast_charge_cost_eur:.2f} EUR; "
+        f"{comp.ev_cost_per_100km_eur:.2f} EUR/100km) vs {comp.combustion_fuel_type} "
+        f"[bold]{comp.combustion_total_trip_cost_eur:.2f} EUR[/bold] "
+        f"({comp.combustion_cost_per_100km_eur:.2f} EUR/100km) -> "
+        f"[bold green]ahorro EV {comp.ev_savings_eur:+.2f} EUR "
+        f"({comp.ev_savings_pct:+.1f}%)[/bold green]"
+    )
+
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+    if bundle.qr_unicode:
+        typer.echo("\nEscanea en tu móvil (Google Maps con parada EV inyectada):")
+        typer.echo(bundle.qr_unicode)
+
+
+def _execute_ev_route(
+    *,
+    origen: str | None = None,
+    destino: str | None = None,
+    from_location: str | None = None,
+    to_location: str | None = None,
+    via: list[str] | None = None,
+    maps_url: str | None = None,
+    bateria_kwh: Decimal | None = None,
+    consumo_ev: Decimal | None = None,
+    potencia_dc: Decimal | None = None,
+    soc_inicial: Decimal = Decimal("80"),
+    margen_llegada: int | None = None,
+    valor_tiempo: Decimal = Decimal("0.00"),
+    comparar_combustion: bool = False,
+    demo: bool = False,
+    json_output: bool = False,
+    no_qr: bool = False,
+    offline: bool = False,
+    verify_detour: bool = False,
+) -> None:
+    from_location, to_location, maps_url = _resolve_ruta_inputs(
+        origen,
+        destino,
+        from_location=from_location,
+        to_location=to_location,
+        maps_url=maps_url,
+        json_output=json_output,
+    )
+    if not demo and not maps_url and not (from_location and to_location):
+        _fail(
+            "Debes indicar 'ORIGEN DESTINO', una URL de Google/Apple Maps o --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint='Ejemplo: \'peseta ruta --ev "Madrid" "Valencia" --bateria-kwh 60 --json\' '
+            "o 'peseta ruta --ev --demo'.",
+            json_output=json_output,
+        )
+    if bateria_kwh is not None and (bateria_kwh <= Decimal("0") or bateria_kwh > Decimal("250")):
+        _fail(
+            "La batería (--bateria-kwh) debe estar entre > 0 y 250 kWh.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--bateria-kwh 60'.",
+            json_output=json_output,
+        )
+    if consumo_ev is not None and (consumo_ev <= Decimal("0") or consumo_ev > Decimal("60")):
+        _fail(
+            "El consumo EV (--consumo-ev) debe estar entre > 0 y 60 kWh/100km.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--consumo-ev 17.5'.",
+            json_output=json_output,
+        )
+    if potencia_dc is not None and (potencia_dc <= Decimal("0") or potencia_dc > Decimal("500")):
+        _fail(
+            "La potencia DC (--potencia-dc) debe estar entre > 0 y 500 kW.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--potencia-dc 150'.",
+            json_output=json_output,
+        )
+    if soc_inicial <= Decimal("0") or soc_inicial > Decimal("100"):
+        _fail(
+            "El SoC inicial (--soc-inicial) debe estar entre 1 y 100 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--soc-inicial 80'.",
+            json_output=json_output,
+        )
+    if margen_llegada is not None and not (5 <= margen_llegada <= 50):
+        _fail(
+            "El margen de llegada (--margen-llegada) debe estar entre 5 y 50 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--margen-llegada 15'.",
+            json_output=json_output,
+        )
+    if valor_tiempo < Decimal("0"):
+        _fail(
+            "La valoración del tiempo (--valor-tiempo) no puede ser negativa.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa un valor en EUR/hora >= 0.",
+            json_output=json_output,
+        )
+
+    from peseta_cli.services.ev_route import run_ev_route_optimization
+    from peseta_core.ev import EvRouteError
+    from peseta_core.fuel import FuelError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        bundle = run_ev_route_optimization(
+            demo=demo,
+            origin=from_location,
+            destination=to_location,
+            waypoints=via,
+            maps_url=maps_url,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev,
+            potencia_max_dc_kw=potencia_dc,
+            soc_inicial_pct=soc_inicial,
+            margen_llegada_pct=margen_llegada,
+            valor_tiempo_eur_h=valor_tiempo,
+            include_qr=not no_qr and not json_output,
+            offline=offline,
+            verify_detour=verify_detour,
+        )
+    except EvRouteError as exc:
+        err_code = exc.code
+        exit_code = 2 if err_code in {"MISSING_EV_BATTERY", "INVALID_EV_PARAMS"} else 1
+        _fail(
+            f"Error optimizando ruta EV: {exc}",
+            code=exit_code,
+            error_code=err_code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        _fail(
+            f"Error optimizando ruta EV: {exc}",
+            code=1,
+            error_code="EV_ROUTE_FAILED",
+            hint="Comprueba la ruta, tu conexión o prueba con 'peseta ruta --ev --demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
+        return
+
+    _print_ev_summary(bundle, highlight_combustion=comparar_combustion)
+
+
 @app.command("ruta", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def ruta_command(
     origen: Annotated[
@@ -1316,6 +1547,55 @@ def ruta_command(
         Decimal,
         typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
     ] = Decimal("0.00"),
+    ev: Annotated[
+        bool,
+        typer.Option(
+            "--ev",
+            help="Modo vehículo eléctrico (0 o 1 parada de recarga DC rápida + comparativa).",
+        ),
+    ] = False,
+    bateria_kwh: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--bateria-kwh",
+            help="Capacidad útil de batería EV en kWh (solo --ev; defecto desde perfil).",
+        ),
+    ] = None,
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--consumo-ev",
+            help="Consumo medio EV en kWh/100km (solo --ev; defecto desde perfil o 17.0).",
+        ),
+    ] = None,
+    potencia_dc: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--potencia-dc",
+            help="Potencia máxima carga rápida DC del vehículo en kW (defecto perfil o 150).",
+        ),
+    ] = None,
+    soc_inicial: Annotated[
+        Decimal,
+        typer.Option(
+            "--soc-inicial",
+            help="Porcentaje inicial de batería al salir (1-100%, defecto 80%).",
+        ),
+    ] = Decimal("80"),
+    margen_llegada: Annotated[
+        int | None,
+        typer.Option(
+            "--margen-llegada",
+            help="Porcentaje mínimo de batería al llegar a destino (5-50%, defecto perfil/15%).",
+        ),
+    ] = None,
+    comparar_combustion: Annotated[
+        bool,
+        typer.Option(
+            "--comparar-combustion",
+            help="Destaca la comparativa económica EV vs combustión en el resumen.",
+        ),
+    ] = False,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Ejecuta el escenario demo Madrid->Valencia offline."),
@@ -1361,7 +1641,29 @@ def ruta_command(
         typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
     ] = False,
 ) -> None:
-    """Encuentra la gasolinera más rentable en ruta (admite ORIGEN DESTINO o URL de Maps)."""
+    """Encuentra la parada más rentable en ruta (combustión o --ev, ORIGEN DESTINO o Maps URL)."""
+    if ev:
+        _execute_ev_route(
+            origen=origen,
+            destino=destino,
+            from_location=desde,
+            to_location=hasta,
+            via=parada,
+            maps_url=url,
+            bateria_kwh=bateria_kwh,
+            consumo_ev=consumo_ev,
+            potencia_dc=potencia_dc,
+            soc_inicial=soc_inicial,
+            margen_llegada=margen_llegada,
+            valor_tiempo=valor_tiempo,
+            comparar_combustion=comparar_combustion,
+            demo=demo,
+            json_output=json_output,
+            no_qr=sin_qr,
+            offline=offline,
+            verify_detour=verificar_desvio,
+        )
+        return
     _execute_fuel(
         origen=origen,
         destino=destino,
@@ -3218,6 +3520,23 @@ def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
         ("litros_repostaje", f"{prof.litros_repostaje} L"),
         ("potencia_p1_kw", f"{prof.potencia_p1_kw} kW"),
         ("potencia_p2_kw", f"{prof.potencia_p2_kw} kW"),
+        (
+            "bateria_kwh",
+            f"{prof.bateria_kwh} kWh" if prof.bateria_kwh is not None else "— (sin configurar)",
+        ),
+        (
+            "consumo_ev_kwh_100km",
+            f"{prof.consumo_ev_kwh_100km} kWh/100km"
+            if prof.consumo_ev_kwh_100km is not None
+            else "— (defecto 17.0 kWh/100km)",
+        ),
+        (
+            "potencia_max_dc_kw",
+            f"{prof.potencia_max_dc_kw} kW"
+            if prof.potencia_max_dc_kw is not None
+            else "— (defecto 150 kW)",
+        ),
+        ("margen_llegada_pct", f"{prof.margen_llegada_pct} %"),
     )
     for field_name, formatted in rows:
         src = snapshot.sources.get(field_name, "fabrica")
@@ -3367,6 +3686,22 @@ def configurar_perfil_command(
         Decimal | None,
         typer.Option("--potencia-p2", help="Potencia contratada P2 (kW, > 0 y <= 15)."),
     ] = None,
+    bateria_kwh: Annotated[
+        Decimal | None,
+        typer.Option("--bateria-kwh", help="Capacidad útil batería EV (kWh, > 0 y <= 250)."),
+    ] = None,
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option("--consumo-ev", help="Consumo medio EV (kWh/100km, > 0 y <= 60)."),
+    ] = None,
+    potencia_dc: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-dc", help="Potencia máxima DC EV (kW, > 0 y <= 500)."),
+    ] = None,
+    margen_llegada: Annotated[
+        int | None,
+        typer.Option("--margen-llegada", help="Margen mínimo SoC en destino (5-50 %)."),
+    ] = None,
     politica_mcp: Annotated[
         str | None,
         typer.Option(
@@ -3393,6 +3728,10 @@ def configurar_perfil_command(
             litros_repostaje=litros,
             potencia_p1_kw=potencia_p1,
             potencia_p2_kw=potencia_p2,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev,
+            potencia_max_dc_kw=potencia_dc,
+            margen_llegada_pct=margen_llegada,
             mcp_profile_policy=politica_mcp,
         )
     except ProfileValidationError as exc:
