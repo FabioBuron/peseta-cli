@@ -31,6 +31,7 @@ VALID_COMMAND_NAMES: tuple[str, ...] = (
     "ruta",
     "telco",
     "seguros",
+    "hipoteca",
     "perfil",
     "informe",
     "mcp",
@@ -46,6 +47,7 @@ LEGACY_COMMAND_ALIASES: dict[str, str] = {
     "fuel optimize": "ruta",
     "insurance": "seguros",
     "insurance audit": "seguros",
+    "mortgage": "hipoteca",
     "report": "informe",
 }
 
@@ -1786,6 +1788,78 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Si falla por comando desconocido, emite error JSON en stderr.",
+            ),
+        ),
+    ),
+    "hipoteca": CommandHelpSpec(
+        name="hipoteca",
+        panel="Comandos principales",
+        summary="Analiza bonificaciones, amortización parcial y cambio hipotecario (BdE).",
+        description=(
+            "Optimiza hipotecas en España 100% en local y en Decimal exacto: "
+            "`bonificaciones` evalúa todos los subconjuntos 2^k de productos vinculados; "
+            "`amortizar` compara reducir cuota vs plazo con topes Ley 5/2019 (LCCI Art. 23) "
+            "e IRPF del ahorro (19-28%); `cambiar` evalúa subrogación/novación con "
+            "Euríbor 12M oficial del Banco de España (`ti_1_7.csv`)."
+        ),
+        legacy_aliases=("mortgage",),
+        autodetected_formats=(
+            "Subcomando `bonificaciones` con --producto 'nombre:coste_banco:coste_mercado:dto'.",
+            "Subcomando `amortizar` con capital, TIN, plazo e importe a amortizar.",
+            "Subcomando `cambiar` con Euríbor 12M en vivo de BdE o --euribor manual.",
+        ),
+        profile_integration=(
+            "Totalmente independiente del perfil de suministros; guarda únicamente resumen "
+            "numérico cero-PII en `recent_analyses` (vertical 'hipoteca')."
+        ),
+        privacy_and_fallback=(
+            "Cero datos personales (sin nombres, IBAN, DNI ni direcciones).",
+            "Consulta `bde.es` solo cuando se requiere Euríbor 12M en `cambiar` (caché SQLite "
+            "24 h); cae a caché caducada o referencia verificada con `--offline`.",
+        ),
+        examples=(
+            ("Analizar bonificaciones en demo", "peseta hipoteca bonificaciones --demo --json"),
+            ("Simular amortización parcial", "peseta hipoteca amortizar --demo --json"),
+            ("Evaluar cambio variable a fija", "peseta hipoteca cambiar --demo --json"),
+        ),
+        exit_codes=(
+            (0, "Análisis hipotecario completado."),
+            (1, "Error operativo o de privacidad."),
+            (2, "Parámetros inválidos o incompletos."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Ejecuta el escenario de demostración 100% offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre el resultado en la pestaña Hipoteca de Textual.",
             ),
         ),
     ),

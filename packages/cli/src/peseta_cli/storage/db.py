@@ -52,7 +52,7 @@ _MITECO_ALL_STATIONS_MAX_MINUTES = 60
 _GEOCODE_RETENTION_DAYS = 30
 _ROUTE_RETENTION_DAYS = 7
 _EV_CHARGER_RETENTION_DAYS = 7
-_VALID_ANALYSIS_VERTICALS = frozenset({"luz", "gas", "ruta", "telco", "seguros"})
+_VALID_ANALYSIS_VERTICALS = frozenset({"luz", "gas", "ruta", "telco", "seguros", "hipoteca"})
 
 
 def _downsample_polyline(
@@ -117,7 +117,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 7
+    SCHEMA_VERSION = 8
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -369,6 +369,67 @@ class LocalDatabase:
                     );
                     """
                 )
+
+            if current_version < 8:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS cache_euribor (
+                        series_code TEXT PRIMARY KEY,
+                        rate_pct TEXT NOT NULL,
+                        reference_period TEXT NOT NULL,
+                        latest_daily_pct TEXT,
+                        latest_daily_date TEXT,
+                        source TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL
+                    )
+                    """
+                )
+                ra_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'recent_analyses'"
+                ).fetchone()
+                ra_ddl = str(ra_row[0]) if (ra_row is not None and ra_row[0] is not None) else ""
+                if not ra_ddl:
+                    conn.execute(
+                        """
+                        CREATE TABLE recent_analyses (
+                            vertical TEXT PRIMARY KEY CHECK (
+                                vertical IN ('luz', 'gas', 'ruta', 'telco', 'seguros', 'hipoteca')
+                            ),
+                            executed_at TEXT NOT NULL,
+                            source TEXT NOT NULL,
+                            degraded_mode INTEGER NOT NULL DEFAULT 0,
+                            estimated_annual_savings_eur TEXT NOT NULL,
+                            summary_label TEXT NOT NULL,
+                            payload_json TEXT NOT NULL
+                        )
+                        """
+                    )
+                elif "'hipoteca'" not in ra_ddl:
+                    conn.executescript(
+                        """
+                        CREATE TABLE recent_analyses_v8 (
+                            vertical TEXT PRIMARY KEY CHECK (
+                                vertical IN ('luz', 'gas', 'ruta', 'telco', 'seguros', 'hipoteca')
+                            ),
+                            executed_at TEXT NOT NULL,
+                            source TEXT NOT NULL,
+                            degraded_mode INTEGER NOT NULL DEFAULT 0,
+                            estimated_annual_savings_eur TEXT NOT NULL,
+                            summary_label TEXT NOT NULL,
+                            payload_json TEXT NOT NULL
+                        );
+                        INSERT INTO recent_analyses_v8 (
+                            vertical, executed_at, source, degraded_mode,
+                            estimated_annual_savings_eur, summary_label, payload_json
+                        )
+                        SELECT vertical, executed_at, source, degraded_mode,
+                               estimated_annual_savings_eur, summary_label, payload_json
+                        FROM recent_analyses;
+                        DROP TABLE recent_analyses;
+                        ALTER TABLE recent_analyses_v8 RENAME TO recent_analyses;
+                        """
+                    )
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -1629,3 +1690,108 @@ class LocalDatabase:
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def save_euribor_cache(
+        self,
+        series_code: str,
+        snapshot: Any,
+        *,
+        fetched_at: datetime | None = None,
+    ) -> None:
+        """Persiste una fila compacta de referencia Euríbor 12M en `cache_euribor`."""
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC)
+        latest_date_str = (
+            snapshot.latest_daily_date.isoformat()
+            if snapshot.latest_daily_date is not None
+            else None
+        )
+        latest_pct_str = (
+            str(snapshot.latest_daily_pct) if snapshot.latest_daily_pct is not None else None
+        )
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_euribor (
+                    series_code, rate_pct, reference_period,
+                    latest_daily_pct, latest_daily_date, source, fetched_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(series_code) DO UPDATE SET
+                    rate_pct = excluded.rate_pct,
+                    reference_period = excluded.reference_period,
+                    latest_daily_pct = excluded.latest_daily_pct,
+                    latest_daily_date = excluded.latest_daily_date,
+                    source = excluded.source,
+                    fetched_at = excluded.fetched_at
+                """,
+                (
+                    series_code,
+                    str(snapshot.rate_pct),
+                    snapshot.reference_period,
+                    latest_pct_str,
+                    latest_date_str,
+                    snapshot.source,
+                    ts.isoformat(),
+                ),
+            )
+
+    def _row_to_euribor(self, row: sqlite3.Row, *, source_override: str) -> tuple[Any, datetime]:
+        from peseta_core.mortgage.models import EuriborSnapshot
+
+        fetched_dt = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        latest_date_raw = row["latest_daily_date"]
+        latest_pct_raw = row["latest_daily_pct"]
+        snap = EuriborSnapshot(
+            rate_pct=Decimal(str(row["rate_pct"])),
+            reference_period=str(row["reference_period"]),
+            latest_daily_pct=Decimal(str(latest_pct_raw)) if latest_pct_raw is not None else None,
+            latest_daily_date=(
+                date.fromisoformat(str(latest_date_raw)) if latest_date_raw is not None else None
+            ),
+            source=source_override,  # type: ignore[arg-type]
+            verified_at=fetched_dt.date(),
+            source_url="https://www.bde.es/webbe/es/estadisticas/compartido/datos/csv/ti_1_7.csv",
+        )
+        return snap, fetched_dt
+
+    def get_cached_euribor(
+        self,
+        series_code: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_hours: int = 24,
+    ) -> tuple[Any, datetime] | None:
+        """Devuelve Euríbor 12M en caché local si no ha superado `ttl_hours`."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT rate_pct, reference_period, latest_daily_pct,
+                       latest_daily_date, source, fetched_at
+                FROM cache_euribor
+                WHERE series_code = ?
+                """,
+                (series_code,),
+            ).fetchone()
+        if row is None:
+            return None
+        fetched_dt = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
+        now_dt = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        if now_dt - fetched_dt > timedelta(hours=ttl_hours):
+            return None
+        return self._row_to_euribor(row, source_override="bde_live:cache")
+
+    def get_stale_euribor_cache(self, series_code: str) -> tuple[Any, datetime] | None:
+        """Devuelve la última referencia Euríbor 12M guardada aunque haya caducado."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT rate_pct, reference_period, latest_daily_pct,
+                       latest_daily_date, source, fetched_at
+                FROM cache_euribor
+                WHERE series_code = ?
+                """,
+                (series_code,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_euribor(row, source_override="bde_live:stale_cache")

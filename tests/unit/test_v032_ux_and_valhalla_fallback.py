@@ -477,7 +477,7 @@ def test_mcp_7_tools_parity_manual_elec_qr_gas_5g_telco_and_cancellation(
     async def _exercise() -> None:
         server = create_mcp_server()
         tools = await server.list_tools()
-        assert len(tools) == 12
+        assert len(tools) == 15
 
         # 1. Luz manual en MCP (offline sin llamar a REE)
         elec_manual = await server.call_tool(

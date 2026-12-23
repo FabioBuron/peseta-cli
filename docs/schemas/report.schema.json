@@ -52,6 +52,11 @@
       "title": "Missing Verticals",
       "type": "array"
     },
+    "mortgage_savings_eur": {
+      "default": "0.00",
+      "title": "Mortgage Savings Eur",
+      "type": "string"
+    },
     "saved_to": {
       "anyOf": [
         {

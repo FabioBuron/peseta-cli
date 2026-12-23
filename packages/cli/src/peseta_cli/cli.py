@@ -271,9 +271,17 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode=None,
 )
+hipoteca_app = typer.Typer(
+    cls=_PesetaHelpGroup,
+    name="hipoteca",
+    help="Analiza bonificaciones, amortización parcial y cambio hipotecario (BdE).",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
 
 app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
 app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
+app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
 
@@ -3997,6 +4005,512 @@ def describe_command(
         sys.stdout.write(doc.model_dump_json(indent=2) + "\n")
         return
     render_describe_human(doc)
+
+
+def _launch_mortgage_tui(
+    *,
+    result: object,
+    demo: bool,
+    json_output: bool,
+) -> None:
+    if _is_non_interactive(False):
+        _fail(
+            "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Usa '--json' o ejecuta en una terminal interactiva.",
+            json_output=json_output,
+        )
+    from peseta_cli.tui.app import PesetaApp
+
+    PesetaApp(demo=demo, mortgage_result=result, initial_tab="tab-mortgage").run()  # type: ignore[arg-type]
+
+
+@hipoteca_app.command("bonificaciones", cls=_PesetaHelpCommand)
+def hipoteca_bonificaciones_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente de la hipoteca en EUR."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses (ej. 300 = 25 años)."),
+    ] = None,
+    tin_sin_bonificar: Annotated[
+        Decimal | None,
+        typer.Option("--tin-sin-bonificar", help="TIN base anual sin bonificaciones (%)."),
+    ] = None,
+    producto: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--producto",
+            help="Producto vinculado 'nombre:coste_banco:coste_mercado:dto_tin' (repetible).",
+        ),
+    ] = None,
+    estado_actual: Annotated[
+        str,
+        typer.Option("--estado-actual", help="Situación actual: 'bonificada' o 'sin_bonificar'."),
+    ] = "bonificada",
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Evalúa todos los subconjuntos (2^k) de productos vinculados bancarios."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if estado_actual not in {"bonificada", "sin_bonificar"}:
+        _fail(
+            "El parámetro --estado-actual debe ser 'bonificada' o 'sin_bonificar'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa '--estado-actual bonificada' o '--estado-actual sin_bonificar'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_bonuses
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_bonuses(
+            demo=demo,
+            capital_eur=capital,
+            plazo_meses=plazo_meses,
+            tin_sin_bonificar_pct=tin_sin_bonificar,
+            product_specs=producto or [],
+            current_status="bonificada" if estado_actual == "bonificada" else "sin_bonificar",
+        )
+    except MortgageError as exc:
+        code = (
+            2
+            if exc.code
+            in {
+                "MISSING_MORTGAGE_PARAMS",
+                "INVALID_MORTGAGE_PARAMS",
+                "INVALID_PRODUCT_SPEC",
+                "TOO_MANY_PRODUCTS",
+                "MISSING_BONUS_PRODUCTS",
+            }
+            else 1
+        )
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Análisis de bonificaciones[/bold cyan]")
+    console.print(
+        f"Capital: {res.capital_eur:.2f} EUR · Plazo: {res.plazo_meses} meses · "
+        f"TIN actual: {res.tin_current_pct:.2f}% -> óptimo: {res.tin_optimal_pct:.2f}% · "
+        f"TAE orient.: {res.tae_current_pct:.2f}% -> {res.tae_optimal_pct:.2f}%"
+    )
+    table = Table(title="Evaluación por producto vinculado")
+    table.add_column("Producto")
+    table.add_column("Banco/año", justify="right")
+    table.add_column("Mercado/año", justify="right")
+    table.add_column("Sobrecoste", justify="right")
+    table.add_column("Dto. TIN", justify="right")
+    table.add_column("Neto vida", justify="right")
+    table.add_column("Cambiar en", justify="right")
+    table.add_column("Veredicto")
+    for item in res.products:
+        sw = f"Año {item.switch_off_after_year}" if item.switch_off_after_year else "—"
+        table.add_row(
+            item.name,
+            f"{item.bank_annual_cost_eur:.2f}",
+            f"{item.external_annual_cost_eur:.2f}",
+            f"{item.annual_overcost_eur:+.2f}",
+            f"-{item.tin_discount_pct:.2f}%",
+            f"{item.lifetime_net_benefit_eur:+.2f}",
+            sw,
+            f"{item.verdict} ({'MANTENER' if item.recommended_keep else 'QUITAR'})",
+        )
+    console.print(table)
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@hipoteca_app.command("amortizar", cls=_PesetaHelpCommand)
+def hipoteca_amortizar_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente de la hipoteca en EUR."),
+    ] = None,
+    tin: Annotated[
+        Decimal | None,
+        typer.Option("--tin", help="TIN anual actual (%)."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+    ] = None,
+    importe: Annotated[
+        Decimal | None,
+        typer.Option("--importe", help="Importe a amortizar anticipadamente en EUR."),
+    ] = None,
+    tipo: Annotated[
+        str,
+        typer.Option("--tipo", help="Tipo de hipoteca: 'variable' o 'fija'."),
+    ] = "variable",
+    anios_transcurridos: Annotated[
+        int,
+        typer.Option("--anios-transcurridos", help="Años transcurridos desde la firma (LCCI)."),
+    ] = 3,
+    comision_pct: Annotated[
+        Decimal | None,
+        typer.Option("--comision-pct", help="Comisión contractual aplicada (%)."),
+    ] = None,
+    rendimiento_alternativo: Annotated[
+        Decimal | None,
+        typer.Option("--rendimiento-alternativo", help="Rentabilidad bruta alternativa anual (%)."),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Compara amortización parcial (reducir cuota vs plazo) con Ley 5/2019 e IRPF ahorro."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if tipo not in {"variable", "fija"}:
+        _fail(
+            "El parámetro --tipo debe ser 'variable' o 'fija'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa '--tipo variable' o '--tipo fija'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_prepayment
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_prepayment(
+            demo=demo,
+            capital_pendiente_eur=capital,
+            tin_pct=tin,
+            plazo_meses=plazo_meses,
+            importe_amortizar_eur=importe,
+            tipo_hipoteca="variable" if tipo == "variable" else "fija",
+            anios_transcurridos=anios_transcurridos,
+            comision_pct=comision_pct,
+            rendimiento_alternativo_pct=rendimiento_alternativo,
+        )
+    except MortgageError as exc:
+        code = 2 if exc.code in {"MISSING_MORTGAGE_PARAMS", "INVALID_MORTGAGE_PARAMS"} else 1
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Amortización parcial (Ley 5/2019 LCCI)[/bold cyan]")
+    console.print(
+        f"Capital: {res.capital_pendiente_eur:.2f} EUR · "
+        f"Amortiza: {res.importe_amortizar_eur:.2f} EUR · "
+        f"TIN: {res.tin_pct:.2f}% · Comisión aplicada: {res.applied_fee_pct:.2f}% "
+        f"(tope legal: {res.legal_fee_cap_pct:.2f}%, {res.fee_eur:.2f} EUR)"
+    )
+    table = Table(title="Comparativa reducir cuota vs reducir plazo")
+    table.add_column("Estrategia")
+    table.add_column("Nueva cuota", justify="right")
+    table.add_column("Alivio/mes", justify="right")
+    table.add_column("Meses ahorrados", justify="right")
+    table.add_column("Interés ahorrado", justify="right")
+    table.add_column("Ahorro neto", justify="right")
+    for s in (res.reduce_payment, res.reduce_term):
+        table.add_row(
+            "Reducir cuota" if s.strategy == "cuota" else "Reducir plazo",
+            f"{s.new_monthly_payment_eur:.2f} EUR",
+            f"{s.monthly_relief_eur:.2f} EUR",
+            str(s.months_saved),
+            f"{s.gross_interest_saved_eur:.2f} EUR",
+            f"{s.net_savings_eur:.2f} EUR",
+        )
+    console.print(table)
+    if res.alternative_investment is not None:
+        alt = res.alternative_investment
+        console.print(
+            f"Alternativa {alt.gross_yield_pct:.2f}% bruto -> "
+            f"{alt.net_yield_pct:.2f}% neto (IRPF ahorro {alt.effective_irpf_pct:.2f}%): "
+            f"{alt.horizon_net_return_eur:.2f} EUR netos en horizonte."
+        )
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@hipoteca_app.command("cambiar", cls=_PesetaHelpCommand)
+def hipoteca_cambiar_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente en EUR."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+    ] = None,
+    modalidad_actual: Annotated[
+        str,
+        typer.Option("--modalidad-actual", help="Actual: 'variable' o 'fija'."),
+    ] = "variable",
+    tin_actual: Annotated[
+        Decimal | None,
+        typer.Option("--tin-actual", help="TIN actual (%) si es fija o quieres fijarlo."),
+    ] = None,
+    diferencial_actual: Annotated[
+        Decimal | None,
+        typer.Option("--diferencial-actual", help="Diferencial actual sobre Euríbor 12M (%)."),
+    ] = None,
+    nueva_modalidad: Annotated[
+        str,
+        typer.Option("--nueva-modalidad", help="Nueva: 'fija', 'mixta' o 'variable'."),
+    ] = "fija",
+    nuevo_tin: Annotated[
+        Decimal | None,
+        typer.Option("--nuevo-tin", help="TIN inicial de la nueva hipoteca (%)."),
+    ] = None,
+    anios_fijos: Annotated[
+        int,
+        typer.Option("--anios-fijos", help="Años fijos iniciales si --nueva-modalidad=mixta."),
+    ] = 0,
+    nuevo_diferencial: Annotated[
+        Decimal | None,
+        typer.Option("--nuevo-diferencial", help="Diferencial post-fijo / variable (%)."),
+    ] = None,
+    euribor: Annotated[
+        Decimal | None,
+        typer.Option("--euribor", help="Override manual de Euríbor 12M (%) sin red."),
+    ] = None,
+    anios_transcurridos: Annotated[
+        int,
+        typer.Option("--anios-transcurridos", help="Años transcurridos desde la firma (LCCI)."),
+    ] = 3,
+    tasacion: Annotated[
+        Decimal,
+        typer.Option("--tasacion", help="Coste estimado de tasación en EUR."),
+    ] = Decimal("350.00"),
+    comision_cambio_pct: Annotated[
+        Decimal | None,
+        typer.Option("--comision-cambio-pct", help="Comisión contractual de cambio (%)."),
+    ] = None,
+    otros_gastos: Annotated[
+        Decimal,
+        typer.Option("--otros-gastos", help="Otros gastos (registro/gestoría/notaría) en EUR."),
+    ] = Decimal("0.00"),
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Evita consultar Banco de España; usa caché o referencia."),
+    ] = False,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Evalúa subrogación o novación con Euríbor 12M oficial del Banco de España."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if modalidad_actual not in {"variable", "fija"}:
+        _fail(
+            "--modalidad-actual debe ser 'variable' o 'fija'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa 'variable' o 'fija'.",
+            json_output=json_output,
+        )
+    if nueva_modalidad not in {"fija", "mixta", "variable"}:
+        _fail(
+            "--nueva-modalidad debe ser 'fija', 'mixta' o 'variable'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa 'fija', 'mixta' o 'variable'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_switch
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_switch(
+            demo=demo,
+            capital_pendiente_eur=capital,
+            plazo_meses=plazo_meses,
+            current_modality="variable" if modalidad_actual == "variable" else "fija",
+            current_tin_pct=tin_actual,
+            current_spread_pct=diferencial_actual,
+            new_modality=(
+                "mixta"
+                if nueva_modalidad == "mixta"
+                else ("variable" if nueva_modalidad == "variable" else "fija")
+            ),
+            new_tin_pct=nuevo_tin,
+            new_fixed_years=anios_fijos,
+            new_post_fixed_spread_pct=nuevo_diferencial,
+            euribor_override_pct=euribor,
+            anios_transcurridos=anios_transcurridos,
+            appraisal_cost_eur=tasacion,
+            switch_fee_pct=comision_cambio_pct,
+            other_costs_eur=otros_gastos,
+            offline=offline,
+        )
+    except MortgageError as exc:
+        code = 2 if exc.code in {"MISSING_MORTGAGE_PARAMS", "INVALID_MORTGAGE_PARAMS"} else 1
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Subrogación / Novación[/bold cyan]")
+    eu_txt = (
+        f"Euríbor 12M: {res.euribor.rate_pct:.3f}% "
+        f"({res.euribor.reference_period}, {res.euribor.source}) · "
+        if res.euribor is not None
+        else ""
+    )
+    console.print(
+        f"{eu_txt}Actual ({res.current_modality}): {res.current_tin_pct:.2f}% "
+        f"({res.current_monthly_payment_eur:.2f} EUR/mes) -> "
+        f"Nueva ({res.new_modality}): {res.new_initial_tin_pct:.2f}% "
+        f"({res.new_initial_monthly_payment_eur:.2f} EUR/mes)"
+    )
+    console.print(
+        f"Gastos cambio: {res.total_switch_costs_eur:.2f} EUR "
+        f"(tasación {res.appraisal_cost_eur:.2f} + comisión {res.switch_fee_eur:.2f} "
+        f"+ otros {res.other_costs_eur:.2f}) · "
+        f"Ahorro neto vida: {res.net_lifetime_savings_eur:+.2f} EUR · "
+        f"Break-even: {res.break_even_months if res.break_even_months is not None else 'n/d'} meses"
+    )
+    if res.sensitivity:
+        table = Table(title="Sensibilidad Euríbor 12M (±1 pp)")
+        table.add_column("Euríbor", justify="right")
+        table.add_column("Cuota actual", justify="right")
+        table.add_column("Cuota nueva", justify="right")
+        table.add_column("Ahorro neto vida", justify="right")
+        for row in res.sensitivity:
+            table.add_row(
+                f"{row.euribor_pct:.2f}%",
+                f"{row.current_monthly_payment_eur:.2f} EUR",
+                f"{row.new_monthly_payment_eur:.2f} EUR",
+                f"{row.net_lifetime_savings_eur:+.2f} EUR",
+            )
+        console.print(table)
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
 @app.command("ayuda", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)

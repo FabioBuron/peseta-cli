@@ -719,6 +719,143 @@ def generate_executive_report(demo: bool = False) -> dict[str, Any]:
     return response.to_safe_dict()
 
 
+def analyze_mortgage_bonuses(
+    demo: bool = False,
+    capital_eur: float | None = None,
+    plazo_meses: int | None = None,
+    tin_sin_bonificar_pct: float | None = None,
+    productos: list[str] | None = None,
+    estado_actual: Literal["bonificada", "sin_bonificar"] = "bonificada",
+) -> dict[str, Any]:
+    """Evalúa bonificaciones hipotecarias (óptimo exacto 2^k) en McpToolResponse."""
+    from peseta_cli.services.mortgage import run_mortgage_bonuses
+    from peseta_core.mortgage import MortgageBonusAnalysisResult
+
+    res = run_mortgage_bonuses(
+        demo=demo,
+        capital_eur=Decimal(str(capital_eur)) if capital_eur is not None else None,
+        plazo_meses=plazo_meses,
+        tin_sin_bonificar_pct=(
+            Decimal(str(tin_sin_bonificar_pct)) if tin_sin_bonificar_pct is not None else None
+        ),
+        product_specs=productos or [],
+        current_status=estado_actual,
+    )
+    return McpToolResponse[MortgageBonusAnalysisResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    ).to_safe_dict()
+
+
+def simulate_mortgage_prepayment(
+    demo: bool = False,
+    capital_pendiente_eur: float | None = None,
+    tin_pct: float | None = None,
+    plazo_meses: int | None = None,
+    importe_amortizar_eur: float | None = None,
+    tipo_hipoteca: Literal["variable", "fija"] = "variable",
+    anios_transcurridos: int = 3,
+    comision_pct: float | None = None,
+    rendimiento_alternativo_pct: float | None = None,
+) -> dict[str, Any]:
+    """Simula amortización parcial (cuota vs plazo, LCCI Ley 5/2019 e IRPF ahorro)."""
+    from peseta_cli.services.mortgage import run_mortgage_prepayment
+    from peseta_core.mortgage import MortgagePrepaymentResult
+
+    res = run_mortgage_prepayment(
+        demo=demo,
+        capital_pendiente_eur=(
+            Decimal(str(capital_pendiente_eur)) if capital_pendiente_eur is not None else None
+        ),
+        tin_pct=Decimal(str(tin_pct)) if tin_pct is not None else None,
+        plazo_meses=plazo_meses,
+        importe_amortizar_eur=(
+            Decimal(str(importe_amortizar_eur)) if importe_amortizar_eur is not None else None
+        ),
+        tipo_hipoteca=tipo_hipoteca,
+        anios_transcurridos=anios_transcurridos,
+        comision_pct=Decimal(str(comision_pct)) if comision_pct is not None else None,
+        rendimiento_alternativo_pct=(
+            Decimal(str(rendimiento_alternativo_pct))
+            if rendimiento_alternativo_pct is not None
+            else None
+        ),
+    )
+    return McpToolResponse[MortgagePrepaymentResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    ).to_safe_dict()
+
+
+def compare_mortgage_switch(
+    demo: bool = False,
+    capital_pendiente_eur: float | None = None,
+    plazo_meses: int | None = None,
+    modalidad_actual: Literal["variable", "fija"] = "variable",
+    tin_actual_pct: float | None = None,
+    diferencial_actual_pct: float | None = None,
+    nueva_modalidad: Literal["fija", "mixta", "variable"] = "fija",
+    nuevo_tin_pct: float | None = None,
+    anios_fijos: int = 0,
+    nuevo_diferencial_pct: float | None = None,
+    euribor_pct: float | None = None,
+    anios_transcurridos: int = 3,
+    tasacion_eur: float = 350.0,
+    comision_cambio_pct: float | None = None,
+    otros_gastos_eur: float = 0.0,
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Compara subrogación/novación hipotecaria con Euríbor 12M oficial de Banco de España."""
+    from peseta_cli.services.mortgage import run_mortgage_switch
+    from peseta_core.mortgage import MortgageSwitchResult
+
+    res = run_mortgage_switch(
+        demo=demo,
+        capital_pendiente_eur=(
+            Decimal(str(capital_pendiente_eur)) if capital_pendiente_eur is not None else None
+        ),
+        plazo_meses=plazo_meses,
+        current_modality=modalidad_actual,
+        current_tin_pct=Decimal(str(tin_actual_pct)) if tin_actual_pct is not None else None,
+        current_spread_pct=(
+            Decimal(str(diferencial_actual_pct)) if diferencial_actual_pct is not None else None
+        ),
+        new_modality=nueva_modalidad,
+        new_tin_pct=Decimal(str(nuevo_tin_pct)) if nuevo_tin_pct is not None else None,
+        new_fixed_years=anios_fijos,
+        new_post_fixed_spread_pct=(
+            Decimal(str(nuevo_diferencial_pct)) if nuevo_diferencial_pct is not None else None
+        ),
+        euribor_override_pct=Decimal(str(euribor_pct)) if euribor_pct is not None else None,
+        anios_transcurridos=anios_transcurridos,
+        appraisal_cost_eur=Decimal(str(tasacion_eur)),
+        switch_fee_pct=Decimal(str(comision_cambio_pct))
+        if comision_cambio_pct is not None
+        else None,
+        other_costs_eur=Decimal(str(otros_gastos_eur)),
+        offline=offline,
+    )
+    return McpToolResponse[MortgageSwitchResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    ).to_safe_dict()
+
+
 def create_mcp_server() -> FastMCP:
     """Construye la instancia de FastMCP con todas las tools registradas."""
     from peseta_cli import __version__
@@ -732,6 +869,9 @@ def create_mcp_server() -> FastMCP:
     server.tool()(optimize_telco_bundle)
     server.tool()(compare_insurance_renewals)
     server.tool()(generate_cancellation_letter)
+    server.tool()(analyze_mortgage_bonuses)
+    server.tool()(simulate_mortgage_prepayment)
+    server.tool()(compare_mortgage_switch)
     server.tool()(generate_executive_report)
     server.tool()(get_user_profile)
     server.tool()(save_user_profile)
