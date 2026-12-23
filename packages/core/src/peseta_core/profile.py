@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from peseta_core.fiscal.rules import Territory
 from peseta_core.fuel.brands import (
     FuelBrandFilter,
+    parse_brand_discounts,
     parse_brand_inputs,
     validate_brand_filter,
 )
@@ -41,6 +42,7 @@ PROFILE_FIELDS: tuple[str, ...] = (
     "solo_primeras_marcas",
     "marcas_preferidas",
     "marcas_excluidas",
+    "descuentos_marca",
 )
 
 _TERRITORY_ALIASES: dict[str, ProfileTerritory] = {
@@ -196,6 +198,7 @@ class UserProfile(BaseModel):
     solo_primeras_marcas: bool = False
     marcas_preferidas: list[str] = Field(default_factory=list)
     marcas_excluidas: list[str] = Field(default_factory=list)
+    descuentos_marca: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_brands(self) -> UserProfile:
@@ -211,6 +214,7 @@ class UserProfile(BaseModel):
         )
         self.marcas_preferidas = validated.include_brands
         self.marcas_excluidas = validated.exclude_brands
+        self.descuentos_marca = parse_brand_discounts(self.descuentos_marca)
         return self
 
 

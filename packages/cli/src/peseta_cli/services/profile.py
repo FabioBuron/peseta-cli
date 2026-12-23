@@ -69,11 +69,13 @@ def configure_profile(
     marcas_preferidas: list[str] | None = None,
     marcas_excluidas: list[str] | None = None,
     limpiar_marcas: bool = False,
+    descuentos_marca: dict[str, str] | None = None,
+    limpiar_descuentos: bool = False,
     mcp_profile_policy: str | None = None,
     db: LocalDatabase | None = None,
 ) -> ProfileSnapshot:
     """Valida y persiste parcialmente los campos indicados en el perfil singleton SQLite."""
-    from peseta_core.fuel.brands import parse_brand_inputs
+    from peseta_core.fuel.brands import parse_brand_discounts, parse_brand_inputs
 
     updates: dict[str, Any] = {}
     clear_fields: set[str] = set()
@@ -81,6 +83,8 @@ def configure_profile(
         clear_fields.update(
             {"excluir_low_cost", "solo_primeras_marcas", "marcas_preferidas", "marcas_excluidas"}
         )
+    if limpiar_descuentos:
+        clear_fields.add("descuentos_marca")
     if territorio is not None:
         updates["territorio"] = normalize_profile_territory(territorio)
     if bono_social is not None:
@@ -115,6 +119,8 @@ def configure_profile(
         updates["marcas_preferidas"] = parse_brand_inputs(marcas_preferidas)
     if marcas_excluidas is not None:
         updates["marcas_excluidas"] = parse_brand_inputs(marcas_excluidas)
+    if descuentos_marca is not None:
+        updates["descuentos_marca"] = parse_brand_discounts(descuentos_marca)
 
     normalized_policy = (
         normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
@@ -126,6 +132,7 @@ def configure_profile(
             "(--territorio, --bono-social, --carburante, --consumo, --litros, "
             "--deposito-litros, --margen-reserva-pct, --sin-low-cost, "
             "--solo-primeras-marcas, --marca, --excluir-marca, --limpiar-marcas, "
+            "--descuento, --limpiar-descuentos, "
             "--potencia-p1, --potencia-p2, --bateria-kwh, --consumo-ev, --potencia-dc, "
             "--margen-llegada o --politica-mcp)."
         )

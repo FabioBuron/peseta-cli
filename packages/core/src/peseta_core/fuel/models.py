@@ -83,6 +83,8 @@ class FuelRouteRequest(BaseModel):
     major_brands_only: bool = False
     include_brands: list[str] = Field(default_factory=list)
     exclude_brands: list[str] = Field(default_factory=list)
+    brand_discounts: dict[str, str] = Field(default_factory=dict)
+    round_trip: bool = False
     corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
     time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
     max_stops: int | None = Field(default=None, ge=1, le=20)
@@ -111,6 +113,9 @@ class StationCandidate(BaseModel):
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
     price_eur_l: Decimal = Field(gt=Decimal("0"))
+    pump_price_eur_l: Decimal | None = None
+    discount_applied_eur_l: Decimal = Decimal("0.000")
+    leg_direction: Literal["outbound", "return"] | None = None
     route_progress: Decimal = Field(ge=Decimal("0"), le=Decimal("1"))
     distance_from_origin_km: Decimal = Field(ge=Decimal("0"))
     extra_km: Decimal = Field(ge=Decimal("0"))
@@ -130,6 +135,11 @@ class RankedFuelStop(BaseModel):
     lat: float
     lon: float
     price_eur_l: Decimal
+    pump_price_eur_l: Decimal | None = None
+    discount_applied_eur_l: Decimal = Decimal("0.000")
+    effective_price_eur_l: Decimal | None = None
+    leg_direction: Literal["outbound", "return"] | None = None
+    distance_straight_km: Decimal | None = None
     route_progress: Decimal
     distance_from_origin_km: Decimal
     extra_km: Decimal
@@ -174,6 +184,8 @@ class FuelRouteOptimizationResult(BaseModel):
     apple_maps_itinerary_url: str | None = None
     brand_filter_applied: str | None = None
     stations_excluded_by_brand: int = 0
+    brand_discounts_applied: dict[str, str] = Field(default_factory=dict)
+    round_trip: bool = False
     corridor_avg_price_eur_l: Decimal
     candidate_count: int
     best_stop: RankedFuelStop | None = None
@@ -200,6 +212,30 @@ class DemoFuelScenario(BaseModel):
     candidates: list[StationCandidate]
 
 
+class NearbyFuelResult(BaseModel):
+    """Resultado de búsqueda y optimización local (`peseta ruta cerca`)."""
+
+    location: GeoPoint
+    fuel_type: FuelType
+    liters_to_refuel: Decimal
+    consumption_l_per_100km: Decimal
+    radius_km: Decimal
+    one_way_detour: bool = False
+    time_value_eur_h: Decimal = Decimal("0.00")
+    brand_filter_applied: str | None = None
+    stations_excluded_by_brand: int = 0
+    brand_discounts_applied: dict[str, str] = Field(default_factory=dict)
+    area_avg_price_eur_l: Decimal
+    candidate_count: int
+    best_stop: RankedFuelStop | None = None
+    stops: list[RankedFuelStop] = Field(default_factory=list)
+    data_freshness: datetime | None = None
+    source: str
+    degraded_mode: bool = False
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 __all__ = [
     "DemoFuelScenario",
     "FuelError",
@@ -208,6 +244,7 @@ __all__ = [
     "FuelType",
     "GeoPoint",
     "MapUrlParseError",
+    "NearbyFuelResult",
     "RankedFuelStop",
     "StationCandidate",
     "normalize_fuel_type",

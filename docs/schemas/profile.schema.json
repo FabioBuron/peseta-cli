@@ -66,6 +66,13 @@
           "default": null,
           "title": "Deposito Litros"
         },
+        "descuentos_marca": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Descuentos Marca",
+          "type": "object"
+        },
         "excluir_low_cost": {
           "default": false,
           "title": "Excluir Low Cost",

@@ -219,6 +219,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         assert tool_names == {
             "simulate_electricity_20td",
             "optimize_fuel_route",
+            "find_nearby_fuel",
             "optimize_ev_route",
             "audit_insurance_policies",
             "simulate_gas_tur",
