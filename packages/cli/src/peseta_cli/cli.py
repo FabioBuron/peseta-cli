@@ -1203,12 +1203,12 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
             f"(>= {res.arrival_fuel_pct}% requerido)."
         )
         if res.stops:
-            table = Table(title="Paradas opcionales si deseas repostar", pad_edge=False)
+            table = Table(title="Paradas opcionales si deseas repostar")
             table.add_column("#", justify="right", no_wrap=True)
             table.add_column("Estación", overflow="fold")
             table.add_column("Loc.", overflow="fold")
             table.add_column("€/L", justify="right", no_wrap=True)
-            table.add_column("Desv.", justify="right", no_wrap=True)
+            table.add_column("+km", justify="right", no_wrap=True)
             table.add_column("Neto", justify="right", no_wrap=True)
             for stop in res.stops:
                 table.add_row(
@@ -1216,14 +1216,13 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
                     stop.rotulo,
                     stop.municipality,
                     f"{stop.price_eur_l:.3f}",
-                    f"+{stop.extra_km:.1f}k",
+                    f"+{stop.extra_km:.1f}",
                     f"{stop.net_cost_eur:.2f}€",
                 )
             console.print(table)
     elif res.is_multistop:
         table = Table(
             title=f"Itinerario óptimo ({res.stops_required} paradas)",
-            pad_edge=False,
         )
         table.add_column("#", justify="right", no_wrap=True)
         table.add_column("Km", justify="right", no_wrap=True)
@@ -1231,7 +1230,7 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         table.add_column("€/L", justify="right", no_wrap=True)
         table.add_column("L", justify="right", no_wrap=True)
         table.add_column("Dep.", justify="right", no_wrap=True)
-        table.add_column("Desv.", justify="right", no_wrap=True)
+        table.add_column("+km", justify="right", no_wrap=True)
         table.add_column("Coste", justify="right", no_wrap=True)
         for stop in res.stops:
             arr_s = f"{stop.arrival_fuel_pct:.0f}" if stop.arrival_fuel_pct is not None else "?"
@@ -1245,7 +1244,7 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
                 f"{stop.price_eur_l:.3f}",
                 lit_s,
                 f"{arr_s}->{dep_s}%",
-                f"+{stop.extra_km:.1f}k",
+                f"+{stop.extra_km:.1f}",
                 f"{stop.net_cost_eur:.2f}€",
             )
         console.print(table)
@@ -1262,12 +1261,12 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         if res.apple_maps_itinerary_url:
             console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
     else:
-        table = Table(title="Paradas recomendadas por coste neto real", pad_edge=False)
+        table = Table(title="Paradas recomendadas por coste neto real")
         table.add_column("#", justify="right", no_wrap=True)
         table.add_column("Estación", overflow="fold")
         table.add_column("Loc.", overflow="fold")
         table.add_column("€/L", justify="right", no_wrap=True)
-        table.add_column("Desv.", justify="right", no_wrap=True)
+        table.add_column("+km/m", justify="right", no_wrap=True)
         table.add_column("Neto", justify="right", no_wrap=True)
         table.add_column("Ahorro", justify="right", no_wrap=True)
 
@@ -1277,7 +1276,7 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
                 stop.rotulo,
                 stop.municipality,
                 f"{stop.price_eur_l:.3f}",
-                f"+{stop.extra_km:.1f}k/{stop.extra_min:.0f}m",
+                f"+{stop.extra_km:.1f}/{stop.extra_min:.0f}m",
                 f"{stop.net_cost_eur:.2f}€",
                 f"{stop.estimated_savings_eur:+.2f}€",
             )

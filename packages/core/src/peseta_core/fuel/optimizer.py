@@ -302,8 +302,7 @@ def _reconstruct_decimal_plan(
     final_pct = ((final_l / tank_capacity_l) * _HUNDRED).quantize(
         _PCT_QUANT, rounding=ROUND_HALF_UP
     )
-    baseline_total_eur = round_eur(total_filled_l * avg_price)
-    total_savings_eur = round_eur(baseline_total_eur - total_net_eur)
+    total_savings_eur = round_eur(sum((s.estimated_savings_eur for s in stops), Decimal("0.00")))
     return (
         stops,
         total_filled_l.quantize(_LITERS_QUANT, rounding=ROUND_HALF_UP),

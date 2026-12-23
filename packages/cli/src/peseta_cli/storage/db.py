@@ -71,6 +71,17 @@ def _downsample_polyline(
     return [polyline[idx] for idx in indices]
 
 
+def compact_route_polyline(
+    polyline: Sequence[tuple[float, float]],
+    max_points: int = _MAX_STORED_POLYLINE_POINTS,
+) -> list[tuple[float, float]]:
+    """Normaliza la polilínea (<=250 pts, 5 dec) para paridad exacta frío/caché."""
+    return [
+        (round(lat, 5), round(lon, 5))
+        for lat, lon in _downsample_polyline(polyline, max_points=max_points)
+    ]
+
+
 _ZLIB_PREFIX = b"Z1"
 
 
@@ -1085,9 +1096,9 @@ class LocalDatabase:
         now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         ts_fetched = now_dt.isoformat()
         cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
-        sampled = _downsample_polyline(polyline)
+        compacted = compact_route_polyline(polyline)
         poly_json = json.dumps(
-            [[round(lat, 5), round(lon, 5)] for lat, lon in sampled],
+            [[lat, lon] for lat, lon in compacted],
             separators=(",", ":"),
         )
         with self._connection() as conn:

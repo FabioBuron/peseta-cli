@@ -1268,11 +1268,14 @@ def _run_valhalla_direct_fallback(
         owns_val = valhalla_http_client is None
         val_client = valhalla_http_client or httpx.Client(timeout=20.0)
         try:
-            dist_km, dur_min, polyline = _valhalla_public_route(
+            from peseta_cli.storage.db import compact_route_polyline
+
+            dist_km, dur_min, raw_polyline = _valhalla_public_route(
                 all_pts,
                 safe_valhalla_url,
                 val_client,
             )
+            polyline = compact_route_polyline(raw_polyline)
             db.save_route_cache(route_key, dist_km, dur_min, polyline)
         finally:
             if owns_val:
