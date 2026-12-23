@@ -1374,6 +1374,8 @@ def _execute_fuel(
     include_brands: list[str] | None = None,
     exclude_brands: list[str] | None = None,
     time_value: Decimal = Decimal("0.00"),
+    max_stops: int | None = None,
+    stop_penalty_eur: Decimal = Decimal("2.00"),
     demo: bool = False,
     json_output: bool = False,
     no_qr: bool = False,
@@ -1477,6 +1479,22 @@ def _execute_fuel(
             hint="Ejemplo: '--nivel-llegada-pct 15'.",
             json_output=json_output,
         )
+    if max_stops is not None and not (1 <= max_stops <= 20):
+        _fail(
+            "El máximo de paradas (--max-paradas) debe estar entre 1 y 20.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--max-paradas 3' o omítelo para cálculo automático.",
+            json_output=json_output,
+        )
+    if stop_penalty_eur < Decimal("0"):
+        _fail(
+            "La penalización por parada (--penalizacion-parada) no puede ser negativa.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa un valor en EUR/parada >= 0 (defecto 2.00; 0 = óptimo puro).",
+            json_output=json_output,
+        )
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.fuel import run_fuel_optimization
@@ -1507,6 +1525,8 @@ def _execute_fuel(
                     include_brands=include_brands,
                     exclude_brands=exclude_brands,
                     time_value_eur_h=time_value,
+                    max_stops=max_stops,
+                    stop_penalty_eur=stop_penalty_eur,
                     include_qr=not no_qr and not json_output,
                     offline=offline,
                     verify_detour=verify_detour,
@@ -1531,6 +1551,8 @@ def _execute_fuel(
                 include_brands=include_brands,
                 exclude_brands=exclude_brands,
                 time_value_eur_h=time_value,
+                max_stops=max_stops,
+                stop_penalty_eur=stop_penalty_eur,
                 include_qr=not no_qr and not json_output,
                 offline=offline,
                 verify_detour=verify_detour,
@@ -1971,6 +1993,20 @@ def ruta_command(
         Decimal,
         typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
     ] = Decimal("0.00"),
+    max_paradas: Annotated[
+        int | None,
+        typer.Option(
+            "--max-paradas",
+            help="Máximo de paradas permitidas en modo depósito (1-20; sin tope por defecto).",
+        ),
+    ] = None,
+    penalizacion_parada: Annotated[
+        Decimal,
+        typer.Option(
+            "--penalizacion-parada",
+            help="Fricción anti-microparadas en EUR/parada para el DP (defecto 2.00; 0 = puro).",
+        ),
+    ] = Decimal("2.00"),
     ev: Annotated[
         bool,
         typer.Option(
@@ -2108,6 +2144,8 @@ def ruta_command(
         include_brands=marca,
         exclude_brands=excluir_marca,
         time_value=valor_tiempo,
+        max_stops=max_paradas,
+        stop_penalty_eur=penalizacion_parada,
         demo=demo,
         json_output=json_output,
         no_qr=sin_qr,
