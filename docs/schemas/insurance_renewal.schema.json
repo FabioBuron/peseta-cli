@@ -369,7 +369,8 @@
       "enum": [
         "AUTO",
         "HOME",
-        "HEALTH"
+        "HEALTH",
+        "LIFE"
       ],
       "title": "Line Of Business",
       "type": "string"

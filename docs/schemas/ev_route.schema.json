@@ -1,0 +1,443 @@
+{
+  "$defs": {
+    "EvVsCombustionComparison": {
+      "description": "Comparativa económica del mismo trayecto entre coche eléctrico y combustión.",
+      "properties": {
+        "combustion_consumption_l_100km": {
+          "title": "Combustion Consumption L 100Km",
+          "type": "string"
+        },
+        "combustion_cost_per_100km_eur": {
+          "title": "Combustion Cost Per 100Km Eur",
+          "type": "string"
+        },
+        "combustion_fuel_type": {
+          "title": "Combustion Fuel Type",
+          "type": "string"
+        },
+        "combustion_price_eur_l": {
+          "title": "Combustion Price Eur L",
+          "type": "string"
+        },
+        "combustion_total_liters": {
+          "title": "Combustion Total Liters",
+          "type": "string"
+        },
+        "combustion_total_trip_cost_eur": {
+          "title": "Combustion Total Trip Cost Eur",
+          "type": "string"
+        },
+        "ev_cost_per_100km_eur": {
+          "title": "Ev Cost Per 100Km Eur",
+          "type": "string"
+        },
+        "ev_fast_charge_cost_eur": {
+          "title": "Ev Fast Charge Cost Eur",
+          "type": "string"
+        },
+        "ev_fast_charge_kwh": {
+          "title": "Ev Fast Charge Kwh",
+          "type": "string"
+        },
+        "ev_home_cost_eur": {
+          "title": "Ev Home Cost Eur",
+          "type": "string"
+        },
+        "ev_home_energy_kwh": {
+          "title": "Ev Home Energy Kwh",
+          "type": "string"
+        },
+        "ev_home_price_eur_kwh": {
+          "title": "Ev Home Price Eur Kwh",
+          "type": "string"
+        },
+        "ev_savings_eur": {
+          "title": "Ev Savings Eur",
+          "type": "string"
+        },
+        "ev_savings_pct": {
+          "title": "Ev Savings Pct",
+          "type": "string"
+        },
+        "ev_total_trip_cost_eur": {
+          "title": "Ev Total Trip Cost Eur",
+          "type": "string"
+        },
+        "ev_trip_energy_kwh": {
+          "title": "Ev Trip Energy Kwh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ev_trip_energy_kwh",
+        "ev_home_energy_kwh",
+        "ev_home_price_eur_kwh",
+        "ev_home_cost_eur",
+        "ev_fast_charge_kwh",
+        "ev_fast_charge_cost_eur",
+        "ev_total_trip_cost_eur",
+        "ev_cost_per_100km_eur",
+        "combustion_fuel_type",
+        "combustion_consumption_l_100km",
+        "combustion_price_eur_l",
+        "combustion_total_liters",
+        "combustion_total_trip_cost_eur",
+        "combustion_cost_per_100km_eur",
+        "ev_savings_eur",
+        "ev_savings_pct"
+      ],
+      "title": "EvVsCombustionComparison",
+      "type": "object"
+    },
+    "GeoPoint": {
+      "description": "Coordenada geográfica WGS84 opcionalmente etiquetada.",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "lat": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Lon",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "title": "GeoPoint",
+      "type": "object"
+    },
+    "RankedEvStop": {
+      "description": "Parada de recarga DC recomendada ordenada por coste neto real y tiempo total.",
+      "properties": {
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "apple_maps_url": {
+          "title": "Apple Maps Url",
+          "type": "string"
+        },
+        "arrival_soc_pct": {
+          "title": "Arrival Soc Pct",
+          "type": "string"
+        },
+        "charge_cost_eur": {
+          "title": "Charge Cost Eur",
+          "type": "string"
+        },
+        "charger_id": {
+          "title": "Charger Id",
+          "type": "string"
+        },
+        "charging_min": {
+          "title": "Charging Min",
+          "type": "string"
+        },
+        "connector_type": {
+          "title": "Connector Type",
+          "type": "string"
+        },
+        "curve_factor": {
+          "title": "Curve Factor",
+          "type": "string"
+        },
+        "destination_soc_pct": {
+          "title": "Destination Soc Pct",
+          "type": "string"
+        },
+        "detour_energy_cost_eur": {
+          "title": "Detour Energy Cost Eur",
+          "type": "string"
+        },
+        "detour_energy_kwh": {
+          "title": "Detour Energy Kwh",
+          "type": "string"
+        },
+        "distance_from_origin_km": {
+          "title": "Distance From Origin Km",
+          "type": "string"
+        },
+        "effective_power_kw": {
+          "title": "Effective Power Kw",
+          "type": "string"
+        },
+        "energy_added_kwh": {
+          "title": "Energy Added Kwh",
+          "type": "string"
+        },
+        "estimated_savings_eur": {
+          "title": "Estimated Savings Eur",
+          "type": "string"
+        },
+        "extra_km": {
+          "title": "Extra Km",
+          "type": "string"
+        },
+        "extra_min": {
+          "title": "Extra Min",
+          "type": "string"
+        },
+        "google_maps_url": {
+          "title": "Google Maps Url",
+          "type": "string"
+        },
+        "lat": {
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "title": "Lon",
+          "type": "number"
+        },
+        "max_power_kw": {
+          "title": "Max Power Kw",
+          "type": "string"
+        },
+        "municipality": {
+          "title": "Municipality",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "net_cost_eur": {
+          "title": "Net Cost Eur",
+          "type": "string"
+        },
+        "operator": {
+          "title": "Operator",
+          "type": "string"
+        },
+        "price_eur_kwh": {
+          "title": "Price Eur Kwh",
+          "type": "string"
+        },
+        "price_source": {
+          "enum": [
+            "reve_live",
+            "cpo_curated"
+          ],
+          "title": "Price Source",
+          "type": "string"
+        },
+        "province": {
+          "title": "Province",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "route_progress": {
+          "title": "Route Progress",
+          "type": "string"
+        },
+        "target_soc_pct": {
+          "title": "Target Soc Pct",
+          "type": "string"
+        },
+        "time_penalty_eur": {
+          "title": "Time Penalty Eur",
+          "type": "string"
+        },
+        "total_stop_min": {
+          "title": "Total Stop Min",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "charger_id",
+        "name",
+        "operator",
+        "municipality",
+        "province",
+        "address",
+        "lat",
+        "lon",
+        "max_power_kw",
+        "effective_power_kw",
+        "curve_factor",
+        "connector_type",
+        "price_eur_kwh",
+        "price_source",
+        "route_progress",
+        "distance_from_origin_km",
+        "arrival_soc_pct",
+        "target_soc_pct",
+        "destination_soc_pct",
+        "energy_added_kwh",
+        "charging_min",
+        "extra_km",
+        "extra_min",
+        "total_stop_min",
+        "charge_cost_eur",
+        "detour_energy_kwh",
+        "detour_energy_cost_eur",
+        "time_penalty_eur",
+        "net_cost_eur",
+        "estimated_savings_eur",
+        "google_maps_url",
+        "apple_maps_url"
+      ],
+      "title": "RankedEvStop",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Resultado completo y tipado de optimización de ruta EV (0 o 1 parada).",
+  "properties": {
+    "arrival_soc_without_stop_pct": {
+      "title": "Arrival Soc Without Stop Pct",
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "base_distance_km": {
+      "title": "Base Distance Km",
+      "type": "string"
+    },
+    "base_duration_min": {
+      "title": "Base Duration Min",
+      "type": "string"
+    },
+    "bateria_kwh": {
+      "title": "Bateria Kwh",
+      "type": "string"
+    },
+    "best_stop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RankedEvStop"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "candidate_count": {
+      "title": "Candidate Count",
+      "type": "integer"
+    },
+    "combustion_comparison": {
+      "$ref": "#/$defs/EvVsCombustionComparison"
+    },
+    "consumo_ev_kwh_100km": {
+      "title": "Consumo Ev Kwh 100Km",
+      "type": "string"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "destination": {
+      "$ref": "#/$defs/GeoPoint"
+    },
+    "margen_llegada_pct": {
+      "title": "Margen Llegada Pct",
+      "type": "string"
+    },
+    "origin": {
+      "$ref": "#/$defs/GeoPoint"
+    },
+    "potencia_max_dc_kw": {
+      "title": "Potencia Max Dc Kw",
+      "type": "string"
+    },
+    "soc_inicial_pct": {
+      "title": "Soc Inicial Pct",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "stops": {
+      "items": {
+        "$ref": "#/$defs/RankedEvStop"
+      },
+      "title": "Stops",
+      "type": "array"
+    },
+    "stops_required": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Stops Required",
+      "type": "integer"
+    },
+    "total_trip_duration_min": {
+      "title": "Total Trip Duration Min",
+      "type": "string"
+    },
+    "valor_tiempo_eur_h": {
+      "title": "Valor Tiempo Eur H",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "origin",
+    "destination",
+    "base_distance_km",
+    "base_duration_min",
+    "bateria_kwh",
+    "consumo_ev_kwh_100km",
+    "potencia_max_dc_kw",
+    "soc_inicial_pct",
+    "margen_llegada_pct",
+    "valor_tiempo_eur_h",
+    "stops_required",
+    "arrival_soc_without_stop_pct",
+    "total_trip_duration_min",
+    "candidate_count",
+    "combustion_comparison",
+    "source"
+  ],
+  "title": "EvRouteOptimizationResult",
+  "type": "object"
+}

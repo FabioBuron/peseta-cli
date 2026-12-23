@@ -421,9 +421,10 @@ def simulate_bill(
             if raw_credit > max_credit:
                 surplus_capped = True
             sub_surplus_comp = min(raw_credit, max_credit)
+            sub_energy = max(_CENT_ZERO, sub_energy_before_surplus - sub_surplus_comp)
         else:
             sub_surplus_comp = _CENT_ZERO
-        sub_energy = max(_CENT_ZERO, sub_energy_before_surplus - sub_surplus_comp)
+            sub_energy = sub_energy_before_surplus
 
         # 3. Financiación y descuento de bono social (RD 897/2017: solo PVPC)
         sub_bs_fin = (

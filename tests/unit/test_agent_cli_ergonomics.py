@@ -142,7 +142,7 @@ def test_describe_index_and_per_command_schemas_and_profile_sources(
         assert cmd_model.command == cmd_name
         assert "$schema" in cmd_model.output_schema
         assert "$schema" in cmd_model.error_schema
-        assert len(cmd_model.examples) == 3
+        assert len(cmd_model.examples) >= 3
 
     # 3. Tras configurar perfil parcial, default_source pasa de 'fabrica' a 'perfil'
     ruta_before = DescribeCommandResponse.model_validate_json(

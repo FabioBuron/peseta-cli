@@ -60,7 +60,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Carta formal Markdown + metadatos legales de preaviso + checklist de envío.",
+  "description": "Escrito formal Markdown + metadatos legales + directorio SAC + checklist.",
   "properties": {
     "checklist": {
       "items": {
@@ -78,14 +78,89 @@
       "title": "Delivery Channel",
       "type": "string"
     },
+    "document_type": {
+      "default": "baja",
+      "enum": [
+        "baja",
+        "oposicion-subida",
+        "reclamacion-dgsfp"
+      ],
+      "title": "Document Type",
+      "type": "string"
+    },
     "insurer": {
       "title": "Insurer",
       "type": "string"
+    },
+    "insurer_cancellation_email": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Cancellation Email"
+    },
+    "insurer_directory_matched": {
+      "default": false,
+      "title": "Insurer Directory Matched",
+      "type": "boolean"
+    },
+    "insurer_legal_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Legal Name"
     },
     "insurer_notice_breach": {
       "default": false,
       "title": "Insurer Notice Breach",
       "type": "boolean"
+    },
+    "insurer_postal_address": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Postal Address"
+    },
+    "insurer_sac_email": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Sac Email"
+    },
+    "insurer_web_form_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insurer Web Form Url"
     },
     "legal_deadlines": {
       "$ref": "#/$defs/LegalNoticeDeadlines"
@@ -93,6 +168,18 @@
     "letter_markdown": {
       "title": "Letter Markdown",
       "type": "string"
+    },
+    "notice_breach_days": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notice Breach Days"
     },
     "notice_date": {
       "anyOf": [
@@ -111,7 +198,8 @@
       "enum": [
         "AUTO",
         "HOME",
-        "HEALTH"
+        "HEALTH",
+        "LIFE"
       ],
       "title": "Ramo",
       "type": "string"

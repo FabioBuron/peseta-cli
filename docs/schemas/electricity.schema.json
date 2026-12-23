@@ -66,6 +66,16 @@
           "title": "Subperiods",
           "type": "array"
         },
+        "surplus_compensation_eur": {
+          "default": "0.00",
+          "title": "Surplus Compensation Eur",
+          "type": "string"
+        },
+        "surplus_kwh": {
+          "default": "0.00",
+          "title": "Surplus Kwh",
+          "type": "string"
+        },
         "tariff_id": {
           "title": "Tariff Id",
           "type": "string"
@@ -294,6 +304,16 @@
           "title": "Subtotal Eur",
           "type": "string"
         },
+        "surplus_compensation_eur": {
+          "default": "0.00",
+          "title": "Surplus Compensation Eur",
+          "type": "string"
+        },
+        "surplus_kwh": {
+          "default": "0.00",
+          "title": "Surplus Kwh",
+          "type": "string"
+        },
         "vat_eur": {
           "title": "Vat Eur",
           "type": "string"
@@ -512,6 +532,18 @@
       ],
       "default": null,
       "title": "Projection Note"
+    },
+    "ree_geo_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ree Geo Id"
     },
     "report": {
       "$ref": "#/$defs/SimulationReport"
