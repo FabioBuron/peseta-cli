@@ -2,8 +2,12 @@
 
 from peseta_core.telco.models import (
     STRATEGY_LABELS,
+    VALID_STREAMING_SERVICES,
     VALID_TELCO_NETWORKS,
     MobileLineRequirement,
+    StreamingCatalogData,
+    StreamingServiceId,
+    StreamingServiceOffer,
     TelcoCatalogData,
     TelcoCatalogSource,
     TelcoCombination,
@@ -15,6 +19,7 @@ from peseta_core.telco.models import (
     TelcoOptimizationRequest,
     TelcoStrategyKind,
     TelcoTariffOffer,
+    normalize_streaming_services,
     normalize_telco_networks,
     round_telco_eur,
 )
@@ -22,8 +27,12 @@ from peseta_core.telco.optimizer import optimize_telco_bundle
 
 __all__ = [
     "STRATEGY_LABELS",
+    "VALID_STREAMING_SERVICES",
     "VALID_TELCO_NETWORKS",
     "MobileLineRequirement",
+    "StreamingCatalogData",
+    "StreamingServiceId",
+    "StreamingServiceOffer",
     "TelcoCatalogData",
     "TelcoCatalogSource",
     "TelcoCombination",
@@ -35,6 +44,7 @@ __all__ = [
     "TelcoOptimizationRequest",
     "TelcoStrategyKind",
     "TelcoTariffOffer",
+    "normalize_streaming_services",
     "normalize_telco_networks",
     "optimize_telco_bundle",
     "round_telco_eur",

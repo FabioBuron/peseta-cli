@@ -2164,6 +2164,8 @@ def _print_telco_summary(out: Any) -> None:
         req_parts.append("con promos (1er año)")
     if req.single_operator_only:
         req_parts.append("solo un operador")
+    if req.streaming_services:
+        req_parts.append(f"streaming: {', '.join(req.streaming_services)}")
     summary_lines = [
         f"Requisitos: {' | '.join(req_parts)}",
         f"Mejor combinación (#1): {best.strategy_label} ({', '.join(best.operators)})",
@@ -2194,6 +2196,13 @@ def _print_telco_summary(out: Any) -> None:
         summary_lines.append(
             f"Ahorro frente a tu cuota actual ({req.current_monthly_eur:.2f} €/mes): "
             f"{out.annual_savings_eur:.2f} €/año"
+        )
+    if req.streaming_services:
+        inc_txt = ", ".join(best.included_streaming) or "ninguno"
+        std_txt = ", ".join(best.standalone_streaming_services) or "ninguno"
+        summary_lines.append(
+            f"Streaming en #1 — incluido: {inc_txt} | aparte: {std_txt} "
+            f"(+{best.standalone_streaming_eur_month:.2f} €/mes)"
         )
     summary_lines.append(
         f"Fuente: {out.catalog_source} | degradado: {'sí' if out.degraded_mode else 'no'} | "
@@ -2304,6 +2313,16 @@ def telco_command(
             help="Desactiva combinaciones multioperador (solo un único operador).",
         ),
     ] = False,
+    streaming: Annotated[
+        str | None,
+        typer.Option(
+            "--streaming",
+            help=(
+                "Servicios de streaming/TV separados por comas: "
+                "netflix, dazn, prime, max, disney, movistar_plus."
+            ),
+        ),
+    ] = None,
     red_5g: Annotated[
         bool,
         typer.Option("--5g", help="Exigir cobertura 5G en todas las líneas."),
@@ -2355,7 +2374,7 @@ def telco_command(
         typer.Option("--no-input", help="Modo no interactivo explícito."),
     ] = False,
 ) -> None:
-    """Optimiza combinaciones de fibra, fijo y líneas móviles entre 11 operadores."""
+    """Optimiza combinaciones de fibra, fijo, móvil y streaming entre 17 operadores/OMVs."""
     from decimal import Decimal, InvalidOperation
 
     from pydantic import ValidationError
@@ -2363,7 +2382,11 @@ def telco_command(
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
-    from peseta_core.telco import TelcoError, normalize_telco_networks
+    from peseta_core.telco import (
+        TelcoError,
+        normalize_streaming_services,
+        normalize_telco_networks,
+    )
 
     if json_output and tui:
         _fail(
@@ -2419,6 +2442,7 @@ def telco_command(
     try:
         parsed_networks = normalize_telco_networks(red) if red else None
         parsed_excluded_networks = normalize_telco_networks(excluir_red) if excluir_red else None
+        parsed_streaming = normalize_streaming_services(streaming) if streaming else None
         line_reqs = parse_mobile_lines_spec(effective_moviles) if not demo else None
         result = run_telco_optimization(
             demo=demo,
@@ -2431,6 +2455,7 @@ def telco_command(
             networks=parsed_networks,
             excluded_networks=parsed_excluded_networks,
             single_operator_only=solo_un_operador,
+            streaming_services=parsed_streaming,
             current_monthly_eur=parsed_actual,
             top_n=top,
             offline=offline,
@@ -2508,7 +2533,7 @@ def seguros_command(
     ] = None,
     ramo: Annotated[
         str,
-        typer.Option("--ramo", "--line", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", "--line", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
     proveedor: Annotated[
         str | None,
@@ -2607,8 +2632,15 @@ def seguros_comparar_command(
     ] = None,
     ramo: Annotated[
         str,
-        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
+    tipo: Annotated[
+        str,
+        typer.Option(
+            "--tipo",
+            help="Tipo de documento: baja, oposicion-subida o reclamacion-dgsfp.",
+        ),
+    ] = "baja",
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de referencia ISO YYYY-MM-DD."),
@@ -2807,8 +2839,15 @@ def seguros_baja_command(
     ] = "[NOMBRE_ASEGURADORA]",
     ramo: Annotated[
         str,
-        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
+    tipo: Annotated[
+        str,
+        typer.Option(
+            "--tipo",
+            help="Tipo de documento: baja, oposicion-subida o reclamacion-dgsfp.",
+        ),
+    ] = "baja",
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de envío/referencia ISO YYYY-MM-DD."),
@@ -2855,7 +2894,11 @@ def seguros_baja_command(
     from datetime import date as _date
 
     from peseta_cli.services.insurance import run_insurance_cancellation_letter
-    from peseta_core.insurance import DeliveryChannel, InsuranceError
+    from peseta_core.insurance import (
+        VALID_CANCELLATION_DOCUMENT_TYPES,
+        DeliveryChannel,
+        InsuranceError,
+    )
     from peseta_core.privacy import PiiLeakError
 
     if json_output and tui:
@@ -2902,10 +2945,21 @@ def seguros_baja_command(
             json_output=json_output,
         )
 
+    normalized_tipo = tipo.strip().lower()
+    if normalized_tipo not in VALID_CANCELLATION_DOCUMENT_TYPES:
+        _fail(
+            f"Tipo de escrito no válido: '{tipo}'.",
+            code=2,
+            error_code="INVALID_DOCUMENT_TYPE",
+            hint="Usa: baja, oposicion-subida o reclamacion-dgsfp.",
+            json_output=json_output,
+        )
+
     try:
         res, saved_path = run_insurance_cancellation_letter(
             insurer=aseguradora,
             ramo=ramo,
+            document_type=normalized_tipo,
             expiry_date=exp_date,
             reference_date=ref_date,
             notice_date=notice_dt,
