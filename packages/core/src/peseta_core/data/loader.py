@@ -18,7 +18,12 @@ from peseta_core.ev.models import EvCpoCatalog, EvCpoTariffEntry
 from peseta_core.fuel.models import DemoFuelScenario
 from peseta_core.gas.models import DemoGasScenario, GasTariff
 from peseta_core.insurance.models import DemoInsuranceScenario
-from peseta_core.telco.models import TelcoCatalogData, TelcoTariffOffer
+from peseta_core.telco.models import (
+    StreamingCatalogData,
+    StreamingServiceOffer,
+    TelcoCatalogData,
+    TelcoTariffOffer,
+)
 
 
 class CuratedCatalog(BaseModel):
@@ -118,3 +123,20 @@ def load_ev_cpo_catalog() -> EvCpoCatalog:
 def load_ev_cpo_operators() -> list[EvCpoTariffEntry]:
     """Devuelve una copia superficial de los operadores CPO del catálogo curado EV."""
     return list(load_ev_cpo_catalog().operators)
+
+
+@lru_cache(maxsize=1)
+def load_curated_streaming_catalog() -> StreamingCatalogData:
+    """Carga (cacheado) el catálogo curado de suscripciones de streaming/TV en España."""
+    raw = (
+        files("peseta_core.data")
+        .joinpath("streaming_catalog_curated.json")
+        .read_text(encoding="utf-8")
+    )
+    parsed = json.loads(raw)
+    return StreamingCatalogData.model_validate(parsed)
+
+
+def load_curated_streaming_services() -> list[StreamingServiceOffer]:
+    """Devuelve una copia superficial de los servicios de streaming del catálogo curado."""
+    return list(load_curated_streaming_catalog().services)

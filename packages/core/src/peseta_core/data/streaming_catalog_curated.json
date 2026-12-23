@@ -1,0 +1,62 @@
+{
+  "version": "2026-12-23",
+  "updated_at": "2026-12-23",
+  "source": "curated_fallback:spain_streaming_reference",
+  "notes": "Precios mensuales públicos de referencia en España (IVA incluido, sin permanencia anual cuando aplica) para comparación directa de paquetes telco convergentes con TV/streaming frente a fibra+móvil+suscripciones sueltas.",
+  "services": [
+    {
+      "service_id": "netflix",
+      "display_name": "Netflix",
+      "tier_name": "Estándar con anuncios",
+      "monthly_eur": "8.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.netflix.com/es/",
+      "notes": "Estándar sin anuncios: 14,99 €/mes; Premium 4K: 21,99 €/mes."
+    },
+    {
+      "service_id": "dazn",
+      "display_name": "DAZN",
+      "tier_name": "Fútbol o Motor (mensual sin permanencia)",
+      "monthly_eur": "29.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.dazn.com/es-ES/welcome",
+      "notes": "Plan Baloncesto desde 9,99 €/mes; Total/Premium sin permanencia: 44,99 €/mes."
+    },
+    {
+      "service_id": "prime",
+      "display_name": "Amazon Prime Video",
+      "tier_name": "Amazon Prime mensual",
+      "monthly_eur": "4.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.amazon.es/prime",
+      "notes": "Plan anual: 49,90 €/año (~4,15 €/mes). Suplemento sin anuncios: +1,99 €/mes."
+    },
+    {
+      "service_id": "max",
+      "display_name": "Max",
+      "tier_name": "Básico con anuncios",
+      "monthly_eur": "6.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.hbomax.com/es/es",
+      "notes": "Estándar: 10,99 €/mes; Premium 4K: 15,99 €/mes. Complemento Deportes: +5,00 €/mes."
+    },
+    {
+      "service_id": "disney",
+      "display_name": "Disney+",
+      "tier_name": "Estándar con anuncios",
+      "monthly_eur": "6.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.disneyplus.com/es-es",
+      "notes": "Estándar sin anuncios: 10,99 €/mes; Premium 4K: 15,99 €/mes."
+    },
+    {
+      "service_id": "movistar_plus",
+      "display_name": "Movistar Plus+",
+      "tier_name": "OTT independiente (cualquier operador)",
+      "monthly_eur": "9.99",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.movistarplus.es/",
+      "notes": "Plan anual: 99,90 €/año (~8,33 €/mes). Incluye cine, series y partidos destacados."
+    }
+  ]
+}
