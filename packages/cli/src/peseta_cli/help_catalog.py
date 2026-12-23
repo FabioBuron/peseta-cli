@@ -861,17 +861,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "telco": CommandHelpSpec(
         name="telco",
         panel="Comandos principales",
-        summary="Optimiza combinaciones de fibra, fijo y líneas móviles (11 operadores).",
+        summary="Optimiza combinaciones de fibra, fijo, móvil y streaming (17 operadores/OMVs).",
         description=(
             "Evalúa de forma exacta y determinista (0 a 10 líneas móviles) paquetes "
             "convergentes de un solo operador frente a combinaciones divididas multioperador, "
+            "comparando suscripciones de streaming/TV incluidas vs contratadas aparte, "
             "separando precio del primer año (promos) y cuota definitiva."
         ),
         legacy_aliases=(),
         autodetected_formats=(
             "Parámetros directos (--fibra, --moviles '50,100' o --movil repetible, --fijo).",
-            "Filtro de red física de fibra y móvil (--red y --excluir-red: "
-            "movistar|orange|vodafone|masorange|digi) y --solo-un-operador.",
+            "Filtro de red física (--red y --excluir-red: "
+            "movistar|orange|vodafone|masorange|digi|adamo|avatel) y --solo-un-operador.",
+            "Comparación con streaming/TV "
+            "(--streaming netflix,dazn,prime,max,disney,movistar_plus).",
             "Modo offline reproducible mediante --demo.",
         ),
         profile_integration=(
@@ -946,7 +949,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--red",),
                 type="list[string] | null",
                 required=False,
-                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                allowed_values=(
+                    "movistar",
+                    "orange",
+                    "vodafone",
+                    "masorange",
+                    "digi",
+                    "adamo",
+                    "avatel",
+                ),
                 factory_default=None,
                 profile_field=None,
                 description="Filtrar por red física preferida (repetible o por comas).",
@@ -957,7 +968,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--excluir-red",),
                 type="list[string] | null",
                 required=False,
-                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                allowed_values=(
+                    "movistar",
+                    "orange",
+                    "vodafone",
+                    "masorange",
+                    "digi",
+                    "adamo",
+                    "avatel",
+                ),
                 factory_default=None,
                 profile_field=None,
                 description="Excluir redes físicas de fibra o móvil (repetible o por comas).",
@@ -972,6 +991,19 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Desactiva combinaciones multioperador.",
+            ),
+            ParamHelpSpec(
+                name="streaming",
+                kind="option",
+                flags=("--streaming",),
+                type="string | null",
+                required=False,
+                allowed_values=("netflix", "dazn", "prime", "max", "disney", "movistar_plus"),
+                factory_default=None,
+                profile_field=None,
+                description=(
+                    "Servicios de streaming/TV separados por comas a incluir en el cálculo."
+                ),
             ),
             ParamHelpSpec(
                 name="actual",
@@ -1066,12 +1098,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "seguros": CommandHelpSpec(
         name="seguros",
         panel="Comandos principales",
-        summary="Audita pólizas PDF, compara renovaciones y genera bajas art. 22 LCS.",
+        summary="Audita pólizas PDF, compara renovaciones y genera bajas/reclamaciones LCS/DGSFP.",
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
             "(renovación interanual PDF/JSON con --fecha-aviso) y 'peseta seguros baja' "
-            "(carta formal art. 22.2/22.3 LCS con --fecha-aviso)."
+            "con directorio verificado de 14 aseguradoras, --ramo vida y --tipo "
+            "baja|oposicion-subida|reclamacion-dgsfp (art. 22.2/22.3 LCS, Orden ECO/734/2004)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
@@ -1133,7 +1166,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--ramo", "--line"),
                 type="string",
                 required=False,
-                allowed_values=("auto", "hogar", "salud"),
+                allowed_values=("auto", "hogar", "salud", "vida"),
                 factory_default="auto",
                 profile_field=None,
                 description="Ramo de seguro a auditar.",

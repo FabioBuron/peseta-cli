@@ -29,6 +29,7 @@ from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult, normalize_fuel_type
 from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError, GasSimulationOutput
 from peseta_core.insurance import (
+    VALID_CANCELLATION_DOCUMENT_TYPES,
     CancellationLetterResult,
     DeliveryChannel,
     InsuranceAuditResult,
@@ -37,7 +38,11 @@ from peseta_core.insurance import (
 )
 from peseta_core.models.mcp import McpToolResponse
 from peseta_core.profile import ProfileSnapshot
-from peseta_core.telco import TelcoOptimizationOutput, normalize_telco_networks
+from peseta_core.telco import (
+    TelcoOptimizationOutput,
+    normalize_streaming_services,
+    normalize_telco_networks,
+)
 
 _ProfileMode = Literal["ask", "use_saved", "always", "new"]
 
@@ -384,11 +389,20 @@ def optimize_telco_bundle(
     networks: list[str] | None = None,
     excluded_networks: list[str] | None = None,
     single_operator_only: bool = False,
+    streaming: Annotated[
+        str | list[str] | None,
+        Field(
+            description=(
+                "Servicios de streaming/TV a incluir en la comparativa: "
+                "netflix, dazn, prime, max, disney, movistar_plus."
+            )
+        ),
+    ] = None,
     current_monthly_eur: float | None = None,
     top_n: int = 5,
     offline: bool = False,
 ) -> dict[str, Any]:
-    """Optimiza combinaciones de fibra, fijo y líneas móviles devolviendo McpToolResponse."""
+    """Optimiza combinaciones de fibra, fijo, móvil y streaming en McpToolResponse."""
     out = run_telco_optimization(
         demo=demo,
         min_fiber_mbps=min_fiber_mbps,
@@ -402,6 +416,7 @@ def optimize_telco_bundle(
             normalize_telco_networks(excluded_networks) if excluded_networks else None
         ),
         single_operator_only=single_operator_only,
+        streaming_services=normalize_streaming_services(streaming) if streaming else None,
         current_monthly_eur=(
             Decimal(str(current_monthly_eur)) if current_monthly_eur is not None else None
         ),
@@ -462,17 +477,24 @@ def generate_cancellation_letter(
     expiry_date: str | None = None,
     insurer: str = "[NOMBRE_ASEGURADORA]",
     line_of_business: str = "auto",
+    document_type: str = "baja",
     reference_date: str | None = None,
     notice_date: str | None = None,
     reason: str | None = None,
     delivery_channel: str = "burofax",
 ) -> dict[str, Any]:
-    """Genera carta formal de baja de seguro (art. 22.2/22.3 LCS) en McpToolResponse sin PII."""
+    """Genera borrador de baja, oposición art. 22.3 LCS o reclamación DGSFP sin PII."""
     valid_channels = {"burofax", "correo_electronico_certificado", "ambos"}
     if delivery_channel not in valid_channels:
         raise InsuranceError(
             f"Canal no válido: '{delivery_channel}'. Usa: "
             "burofax, correo_electronico_certificado o ambos."
+        )
+    normalized_doc = document_type.strip().lower()
+    if normalized_doc not in VALID_CANCELLATION_DOCUMENT_TYPES:
+        raise InsuranceError(
+            f"Tipo de escrito no válido: '{document_type}'. Usa: "
+            "baja, oposicion-subida o reclamacion-dgsfp."
         )
     ref_dt: date | None
     if demo:
@@ -489,6 +511,7 @@ def generate_cancellation_letter(
     result, _ = run_insurance_cancellation_letter(
         insurer=eff_insurer,
         ramo=line_of_business,
+        document_type=normalized_doc,
         expiry_date=exp_dt,
         reference_date=ref_dt,
         notice_date=notice_dt,
