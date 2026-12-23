@@ -49,7 +49,17 @@ Consulta `peseta <comando> --help` para ver todas las opciones o `peseta describ
 
 ## Uso con agentes de IA (MCP)
 
-Arranca el servidor MCP sobre `stdio` con `uvx peseta mcp serve` (o previsualiza la integración con `uvx peseta mcp config --target <claude|cursor|vscode|opencode> --dry-run`).
+Copia y pega este prompt en tu agente (Claude Code, Codex, Cursor, OpenCode, Gemini CLI) para que descargue y ejecute `peseta` por su cuenta sin clonar el repositorio ni pedir API keys:
+
+```text
+Usa `peseta` con `uvx peseta` (si falta `uv`, instálalo primero o usa `pipx run peseta`) para analizar mis gastos en España en local y sin API keys.
+1. Consulta `uvx peseta describe --json` para ver los comandos y flags exactos, y ejecuta los análisis con `--json --no-input` (o conecta el servidor MCP `uvx peseta mcp serve`).
+2. No inventes tarifas, peajes, impuestos, Euríbor ni precios: usa solo los datos devueltos por `peseta` e indica `source`, `degraded_mode` y `warnings` si existen.
+3. Mantén los datos personales en local (sin copiar DNI, IBAN, CUPS completos, teléfonos ni direcciones).
+4. Pregúntame por dónde empezar: luz, gas, ruta (combustión/EV), telco, seguros, hipoteca o informe.
+```
+
+Para conectarlo por MCP (`stdio`), arranca `uvx peseta mcp serve` o genera la configuración con `uvx peseta mcp config --target <claude|cursor|vscode|opencode> --dry-run`:
 
 ```json
 {
