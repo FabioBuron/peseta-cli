@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field, model_validator
 TelcoOfferKind = Literal["fiber_only", "mobile_only", "convergent"]
 TelcoStrategyKind = Literal["convergent_single", "unbundled_single", "multi_operator_split"]
 TelcoCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
-TelcoNetwork = Literal["movistar", "orange", "vodafone", "masorange", "digi"]
+TelcoNetwork = Literal["movistar", "orange", "vodafone", "masorange", "digi", "adamo", "avatel"]
+StreamingServiceId = Literal["netflix", "dazn", "prime", "max", "disney", "movistar_plus"]
 
 VALID_TELCO_NETWORKS: tuple[TelcoNetwork, ...] = (
     "movistar",
@@ -20,6 +21,17 @@ VALID_TELCO_NETWORKS: tuple[TelcoNetwork, ...] = (
     "vodafone",
     "masorange",
     "digi",
+    "adamo",
+    "avatel",
+)
+
+VALID_STREAMING_SERVICES: tuple[StreamingServiceId, ...] = (
+    "netflix",
+    "dazn",
+    "prime",
+    "max",
+    "disney",
+    "movistar_plus",
 )
 
 _TELCO_NETWORK_MAP: dict[str, TelcoNetwork] = {
@@ -34,7 +46,53 @@ _TELCO_NETWORK_MAP: dict[str, TelcoNetwork] = {
     "másmóvil": "masorange",
     "digi": "digi",
     "smart": "digi",
+    "adamo": "adamo",
+    "avatel": "avatel",
 }
+
+_STREAMING_SERVICE_MAP: dict[str, StreamingServiceId] = {
+    "netflix": "netflix",
+    "dazn": "dazn",
+    "prime": "prime",
+    "primevideo": "prime",
+    "prime_video": "prime",
+    "amazon": "prime",
+    "amazon_prime": "prime",
+    "max": "max",
+    "hbo": "max",
+    "hbomax": "max",
+    "hbo_max": "max",
+    "disney": "disney",
+    "disney+": "disney",
+    "disneyplus": "disney",
+    "disney_plus": "disney",
+    "movistar_plus": "movistar_plus",
+    "movistar+": "movistar_plus",
+    "movistarplus": "movistar_plus",
+    "m+": "movistar_plus",
+}
+
+
+def normalize_streaming_services(raw: Sequence[str] | str | None) -> list[StreamingServiceId]:
+    """Normaliza servicios de streaming aceptando texto separado por comas o lista."""
+    if not raw:
+        return []
+    entries = [raw] if isinstance(raw, str) else list(raw)
+    result: list[StreamingServiceId] = []
+    for entry in entries:
+        for token in entry.split(","):
+            cleaned = token.strip().lower().replace("-", "_").replace(" ", "_")
+            if not cleaned:
+                continue
+            mapped = _STREAMING_SERVICE_MAP.get(cleaned)
+            if mapped is None:
+                valid = ", ".join(VALID_STREAMING_SERVICES)
+                raise TelcoError(
+                    f"Servicio de streaming inválido '{token.strip()}'. Valores válidos: {valid}."
+                )
+            if mapped not in result:
+                result.append(mapped)
+    return result
 
 
 def normalize_telco_networks(raw: Sequence[str] | None) -> list[TelcoNetwork]:
@@ -112,6 +170,10 @@ class TelcoTariffOffer(BaseModel):
     mobile_network: TelcoNetwork | None = None
     notes: str = ""
     valid_from: date | None = None
+    verified_at: date | None = None
+    is_historical: bool = False
+    included_streaming: list[str] = Field(default_factory=list)
+    streaming_discount_eur_month: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
 
     @model_validator(mode="after")
     def _validate_consistency(self) -> TelcoTariffOffer:
@@ -160,6 +222,28 @@ class TelcoTariffOffer(BaseModel):
         return round_telco_eur(self.monthly_eur * _TWELVE)
 
 
+class StreamingServiceOffer(BaseModel):
+    """Suscripción mensual independiente de streaming/TV en España (IVA incluido)."""
+
+    service_id: StreamingServiceId
+    display_name: str = Field(min_length=1)
+    tier_name: str = Field(min_length=1)
+    monthly_eur: Decimal = Field(ge=Decimal("0"))
+    verified_at: date
+    source_url: str = Field(min_length=1)
+    notes: str = ""
+
+
+class StreamingCatalogData(BaseModel):
+    """Catálogo público curado de suscripciones independientes de streaming/TV."""
+
+    version: str = Field(min_length=1)
+    updated_at: date
+    source: str = Field(min_length=1)
+    notes: str = ""
+    services: list[StreamingServiceOffer] = Field(min_length=1)
+
+
 class TelcoCatalogData(BaseModel):
     """Catálogo completo de tarifas de telecomunicaciones en España."""
 
@@ -181,9 +265,11 @@ class TelcoOptimizationRequest(BaseModel):
     requires_5g: bool = False
     no_permanence_only: bool = False
     include_promos: bool = False
+    include_historical: bool = False
     networks: list[TelcoNetwork] = Field(default_factory=list)
     excluded_networks: list[TelcoNetwork] = Field(default_factory=list)
     single_operator_only: bool = False
+    streaming_services: list[StreamingServiceId] = Field(default_factory=list)
     current_monthly_eur: Decimal | None = Field(default=None, gt=Decimal("0"))
     max_combinations: int = Field(default=5, ge=1, le=20)
 
@@ -229,6 +315,10 @@ class TelcoCombination(BaseModel):
     fiber_offer: TelcoTariffOffer | None = None
     landline_addon_eur_month: Decimal = Decimal("0.00")
     line_assignments: list[TelcoLineAssignment] = Field(default_factory=list)
+    included_streaming: list[str] = Field(default_factory=list)
+    standalone_streaming_services: list[str] = Field(default_factory=list)
+    standalone_streaming_eur_month: Decimal = Decimal("0.00")
+    streaming_discount_applied_eur_month: Decimal = Decimal("0.00")
     first_year_monthly_avg_eur: Decimal
     first_year_total_eur: Decimal
     definitive_monthly_eur: Decimal

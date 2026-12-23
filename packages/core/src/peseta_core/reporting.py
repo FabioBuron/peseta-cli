@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.fuel.models import FuelRouteOptimizationResult
 from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance.models import InsuranceAuditResult
 from peseta_core.insurance.renewal import InsuranceRenewalComparisonResult
+from peseta_core.mortgage.models import MortgageOutputPayload
 from peseta_core.privacy import assert_no_pii
 from peseta_core.telco import TelcoOptimizationOutput
 
@@ -284,6 +285,23 @@ def _telco_savings(telco: TelcoOptimizationOutput | None) -> Decimal:
     return max(Decimal("0.00"), telco.annual_savings_eur)
 
 
+def _mortgage_savings(mortgage: MortgageOutputPayload | None) -> Decimal:
+    if mortgage is None:
+        return Decimal("0.00")
+    return max(Decimal("0.00"), mortgage.estimated_annual_savings_eur)
+
+
+def _render_mortgage_section(mortgage: MortgageOutputPayload) -> list[str]:
+    return [
+        "## Hipoteca (bonificaciones / amortización / cambio)",
+        "",
+        f"- **Análisis:** `{mortgage.analysis_type}`",
+        f"- **Ahorro anual estimado:** `{mortgage.estimated_annual_savings_eur:.2f} EUR/año`",
+        f"- **Recomendación:** {mortgage.recommendation}",
+        "",
+    ]
+
+
 def _render_telco_section(telco: TelcoOptimizationOutput) -> list[str]:
     best = telco.best_overall
     lines: list[str] = [
@@ -334,6 +352,7 @@ def render_markdown_report(
     fuel: FuelRouteOptimizationResult | None = None,
     insurance: InsuranceAuditResult | None = None,
     telco: TelcoOptimizationOutput | None = None,
+    mortgage: MortgageOutputPayload | None = None,
     insurance_renewal: InsuranceRenewalComparisonResult | None = None,
     title: str = "Informe Ejecutivo — peseta",
     generated_at: datetime | None = None,
@@ -345,6 +364,7 @@ def render_markdown_report(
         and fuel is None
         and insurance is None
         and telco is None
+        and mortgage is None
         and insurance_renewal is None
     ):
         raise ValueError("Debes aportar al menos una vertical para generar el informe Markdown.")
@@ -354,8 +374,9 @@ def render_markdown_report(
     gas_sav = _gas_savings(gas)
     ins_sav = _insurance_savings(insurance)
     telco_sav = _telco_savings(telco)
+    mortgage_sav = _mortgage_savings(mortgage)
     fuel_sav = _fuel_savings(fuel)
-    total_annual = elec_sav + gas_sav + ins_sav + telco_sav
+    total_annual = elec_sav + gas_sav + ins_sav + telco_sav + mortgage_sav
 
     lines: list[str] = [
         f"# {title}",
@@ -408,6 +429,13 @@ def render_markdown_report(
             f"| Telecomunicaciones | **{telco_sav:.2f}** | EUR/año | {telco_detail} | "
             f"{'Degradado' if telco.degraded_mode else 'OK'} |"
         )
+    if mortgage is not None:
+        annual_parts.append(f"{mortgage_sav:.2f}")
+        lines.append(
+            f"| Hipoteca | **{mortgage_sav:.2f}** | EUR/año | "
+            f"Análisis `{mortgage.analysis_type}` | "
+            f"{'Degradado' if mortgage.degraded_mode else 'OK'} |"
+        )
     if fuel is not None:
         lines.append(
             f"| Carburantes en ruta | **{fuel_sav:.2f}** | EUR/ruta | "
@@ -433,6 +461,8 @@ def render_markdown_report(
         lines.extend(_render_insurance_renewal_section(insurance_renewal))
     if telco is not None:
         lines.extend(_render_telco_section(telco))
+    if mortgage is not None:
+        lines.extend(_render_mortgage_section(mortgage))
 
     lines.extend(
         [
@@ -473,6 +503,12 @@ def render_markdown_report(
             f"{_fmt_dt(telco.catalog_updated_at)} | {telco.degraded_mode} |"
         )
         assumptions.extend(telco.assumptions)
+    if mortgage is not None:
+        lines.append(
+            f"| Hipoteca | `{mortgage.source}` | "
+            f"{_fmt_dt(mortgage.data_freshness)} | {mortgage.degraded_mode} |"
+        )
+        assumptions.extend(mortgage.assumptions)
 
     if assumptions:
         lines.extend(["", "**Supuestos aplicados:**"])
@@ -490,11 +526,160 @@ class ReportJsonOutput(BaseModel):
     schema_version: str = "1.0"
     format: Literal["markdown"] = "markdown"
     demo: bool = True
+    is_partial: bool = False
+    included_verticals: list[str] = Field(default_factory=list)
+    missing_verticals: list[str] = Field(default_factory=list)
     saved_to: str | None = None
     total_annual_savings_eur: Decimal
     electricity_savings_eur: Decimal
     gas_savings_eur: Decimal
     insurance_savings_eur: Decimal
     telco_savings_eur: Decimal = Decimal("0.00")
+    mortgage_savings_eur: Decimal = Decimal("0.00")
     fuel_route_savings_eur: Decimal
     markdown: str
+
+
+ALL_REPORT_VERTICALS: tuple[str, ...] = ("luz", "gas", "ruta", "telco", "seguros", "hipoteca")
+
+_VERTICAL_LABELS: dict[str, str] = {
+    "luz": "Electricidad 2.0TD",
+    "gas": "Gas Natural",
+    "ruta": "Carburantes en ruta",
+    "telco": "Telecomunicaciones",
+    "seguros": "Seguros",
+    "hipoteca": "Hipoteca",
+}
+
+_VERTICAL_NEXT_CMD: dict[str, str] = {
+    "luz": "peseta luz <factura-o-csv>  # o: peseta luz --kwh-p1 100 --kwh-p2 110 --kwh-p3 180",
+    "gas": "peseta gas <factura-o-qr>   # o: peseta gas --kwh 450 --dias 60",
+    "ruta": 'peseta ruta "Origen" "Destino"',
+    "telco": "peseta telco --fibra 600 --moviles 50,100",
+    "seguros": (
+        "peseta seguros poliza.pdf --presupuesto oferta.pdf  "
+        "# o: peseta seguros baja --vencimiento 2027-06-30"
+    ),
+    "hipoteca": "peseta hipoteca bonificaciones --demo  # o: amortizar / cambiar",
+}
+
+
+def render_recent_analyses_report(
+    analyses: dict[str, dict[str, Any]],
+    *,
+    title: str = "Informe Ejecutivo — peseta",
+    generated_at: datetime | None = None,
+) -> tuple[str, ReportJsonOutput]:
+    """Consolida últimas ejecuciones persistidas en SQLite `recent_analyses` sin PII."""
+    if not analyses:
+        raise ValueError("No hay análisis recientes guardados para generar el informe.")
+
+    ts = (generated_at or datetime.now(UTC)).astimezone(UTC)
+    included = [v for v in ALL_REPORT_VERTICALS if v in analyses]
+    missing = [v for v in ALL_REPORT_VERTICALS if v not in analyses]
+    is_partial = len(missing) > 0
+
+    def _sav(key: str) -> Decimal:
+        entry = analyses.get(key)
+        if entry is None:
+            return Decimal("0.00")
+        raw = entry.get("estimated_annual_savings_eur", Decimal("0.00"))
+        val = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+        return max(Decimal("0.00"), val)
+
+    elec_sav = _sav("luz")
+    gas_sav = _sav("gas")
+    ins_sav = _sav("seguros")
+    telco_sav = _sav("telco")
+    mortgage_sav = _sav("hipoteca")
+    fuel_sav = _sav("ruta")
+    total_annual = elec_sav + gas_sav + ins_sav + telco_sav + mortgage_sav
+
+    status_badge = "PARCIAL" if is_partial else "COMPLETO"
+    lines: list[str] = [
+        f"# {title}",
+        "",
+        f"> Generado el `{ts.strftime('%Y-%m-%d %H:%M UTC')}` · Estado: **{status_badge}** "
+        f"({len(included)}/{len(ALL_REPORT_VERTICALS)} verticales) · "
+        "Impuestos incluidos: **Sí** · Garantía cero-PII aplicada.",
+        "",
+        "## Resumen global de ahorro estimado",
+        "",
+        "| Vertical | Ahorro estimado | Unidad | Detalle | Estado |",
+        "| :--- | ---: | :--- | :--- | :--- |",
+    ]
+
+    for v in ("luz", "gas", "seguros", "telco", "hipoteca"):
+        entry = analyses.get(v)
+        if entry is None:
+            continue
+        amount = _sav(v)
+        summary = str(entry.get("summary_label") or _VERTICAL_LABELS[v])
+        state = "Degradado" if bool(entry.get("degraded_mode")) else "OK"
+        lines.append(
+            f"| {_VERTICAL_LABELS[v]} | **{amount:.2f}** | EUR/año | {summary} | {state} |"
+        )
+
+    if "ruta" in analyses:
+        entry = analyses["ruta"]
+        summary = str(entry.get("summary_label") or "Ahorro puntual por ruta (no anualizado)")
+        state = "Degradado" if bool(entry.get("degraded_mode")) else "OK"
+        lines.append(
+            f"| {_VERTICAL_LABELS['ruta']} | **{fuel_sav:.2f}** | EUR/ruta | "
+            f"{summary} (no anualizado) | {state} |"
+        )
+
+    lines.append(
+        f"| **Total ahorro anual recurrente** | **{total_annual:.2f}** | **EUR/año** | "
+        "Suma de verticales recurrentes (luz + gas + seguros + telco + hipoteca; sin ruta) | — |"
+    )
+    lines.append("")
+
+    if missing:
+        lines.extend(
+            [
+                "## Verticales pendientes",
+                "",
+                "Ejecuta los siguientes comandos para completar tu informe consolidado:",
+                "",
+            ]
+        )
+        for v in missing:
+            lines.append(f"- **{_VERTICAL_LABELS[v]}** (`{v}`): `{_VERTICAL_NEXT_CMD[v]}`")
+        lines.append("")
+
+    lines.extend(
+        [
+            "## Metadatos de frescura y fuentes",
+            "",
+            "| Vertical | Fuente | Ejecutado | Modo degradado |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for v in included:
+        entry = analyses[v]
+        executed_at = entry.get("executed_at")
+        exec_dt = executed_at if isinstance(executed_at, datetime) else None
+        source = str(entry.get("source") or "N/D")
+        degraded = bool(entry.get("degraded_mode"))
+        lines.append(f"| {_VERTICAL_LABELS[v]} | `{source}` | {_fmt_dt(exec_dt)} | {degraded} |")
+
+    markdown = "\n".join(lines).rstrip() + "\n"
+    assert_no_pii(markdown, context="Markdown real executive report")
+
+    payload = ReportJsonOutput(
+        demo=False,
+        is_partial=is_partial,
+        included_verticals=included,
+        missing_verticals=missing,
+        total_annual_savings_eur=total_annual,
+        electricity_savings_eur=elec_sav,
+        gas_savings_eur=gas_sav,
+        insurance_savings_eur=ins_sav,
+        telco_savings_eur=telco_sav,
+        mortgage_savings_eur=mortgage_sav,
+        fuel_route_savings_eur=fuel_sav,
+        markdown=markdown,
+    )
+    assert_no_pii(payload.model_dump_json(), context="JSON real executive report")
+    return markdown, payload

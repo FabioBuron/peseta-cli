@@ -1,0 +1,156 @@
+{
+  "version": "2026.12",
+  "updated_at": "2026-12-23",
+  "source": "MITECO REVE OCPI public feed (mapareve.es/api/public/v1/locations) + tarifas públicas CPO España (pago por uso sin suscripción, IVA incluido)",
+  "default_home_electricity_eur_kwh": "0.15",
+  "default_combustion_fuel_type": "G95E5",
+  "default_combustion_price_eur_l": "1.55",
+  "operators": [
+    {
+      "cpo_id": "tesla",
+      "display_name": "Tesla Supercharger",
+      "aliases": [
+        "tesla",
+        "tesla spain",
+        "tesla supercharger",
+        "supercharger"
+      ],
+      "price_50kw_eur_kwh": "0.53",
+      "price_150kw_plus_eur_kwh": "0.53",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Tarifa pública abierta a vehículos no-Tesla sin suscripción (precio dinámico en REVE OCPI: 0,28 valle / 0,53 media / 0,61 punta). Propietarios Tesla o con membresía (~12,99 EUR/mes) acceden a ~0,35-0,45 EUR/kWh.",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.mapareve.es/api/public/v1/locations"
+    },
+    {
+      "cpo_id": "zunder",
+      "display_name": "Zunder",
+      "aliases": [
+        "zunder",
+        "easycharger"
+      ],
+      "price_50kw_eur_kwh": "0.45",
+      "price_150kw_plus_eur_kwh": "0.70",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Pago por uso sin suscripción (precios dinámicos por estación/franja en REVE OCPI). Planes Zunder Easy/Pro reducen la tarifa.",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.zunder.com/tarifas/"
+    },
+    {
+      "cpo_id": "ionity",
+      "display_name": "IONITY",
+      "aliases": [
+        "ionity",
+        "ionity gmbh"
+      ],
+      "price_50kw_eur_kwh": "0.66",
+      "price_150kw_plus_eur_kwh": "0.66",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Tarifa directa sin suscripción (IONITY Direct/Go, red ultrarrápida 350 kW). Con suscripción Motion/Power baja a ~0,37-0,46 EUR/kWh.",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.ionity.eu/es/network/access-and-payment"
+    },
+    {
+      "cpo_id": "iberdrola",
+      "display_name": "Iberdrola",
+      "aliases": [
+        "iberdrola",
+        "iberdrola clientes",
+        "iberdrola | bp pulse",
+        "bp pulse"
+      ],
+      "price_50kw_eur_kwh": "0.54",
+      "price_150kw_plus_eur_kwh": "0.60",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Pago por uso en red pública Iberdrola / Iberdrola | bp pulse (sin suscripción; potencias >=180 kW pueden alcanzar 0,68 EUR/kWh).",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.iberdrola.es/movilidad-electrica/recarga-publica"
+    },
+    {
+      "cpo_id": "endesa_x_way",
+      "display_name": "Endesa X Way",
+      "aliases": [
+        "endesa",
+        "endesa x",
+        "endesa x way",
+        "enel x",
+        "enel x way"
+      ],
+      "price_50kw_eur_kwh": "0.45",
+      "price_150kw_plus_eur_kwh": "0.57",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Tarifa diurna pago por uso (07:00-22:59 en REVE OCPI; en horario nocturno 23:00-06:59 baja a 0,38 EUR/kWh en <=100 kW y 0,48 EUR/kWh en >100 kW).",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.endesaxway.com/es/es/particular/tarifas"
+    },
+    {
+      "cpo_id": "wenea",
+      "display_name": "Wenea",
+      "aliases": [
+        "wenea",
+        "wenea services"
+      ],
+      "price_50kw_eur_kwh": "0.49",
+      "price_150kw_plus_eur_kwh": "0.59",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Pago por uso sin suscripción (50-149 kW: 0,49 EUR/kWh; >=150 kW: 0,59 EUR/kWh). Con Wenea Everyday baja a ~0,37-0,44 EUR/kWh.",
+      "verified_at": "2026-12-23",
+      "source_url": "https://wenea.com/es/tarifas/"
+    },
+    {
+      "cpo_id": "repsol",
+      "display_name": "Repsol Waylet",
+      "aliases": [
+        "repsol",
+        "repsol waylet",
+        "repsol soluciones energeticas",
+        "waylet"
+      ],
+      "price_50kw_eur_kwh": "0.48",
+      "price_150kw_plus_eur_kwh": "0.56",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Pago por uso sin tarifa plana vía Waylet / REVE OCPI (50 kW: 0,48 EUR/kWh; >=150 kW: 0,56 EUR/kWh).",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.repsol.es/particulares/vehiculos/movilidad-electrica/puntos-de-recarga/"
+    },
+    {
+      "cpo_id": "edp",
+      "display_name": "EDP",
+      "aliases": [
+        "edp",
+        "edp clientes",
+        "edp move on"
+      ],
+      "price_50kw_eur_kwh": "0.51",
+      "price_150kw_plus_eur_kwh": "0.53",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Pago por uso público en red EDP Move On / REVE OCPI (50-65 kW: ~0,51 EUR/kWh; >=150 kW: ~0,52-0,53 EUR/kWh).",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.edpenergia.es/es/movilidad-electrica/"
+    },
+    {
+      "cpo_id": "generic_es",
+      "display_name": "Operador público España (referencia)",
+      "aliases": [
+        "generic",
+        "otros",
+        "desconocido"
+      ],
+      "price_50kw_eur_kwh": "0.50",
+      "price_150kw_plus_eur_kwh": "0.60",
+      "price_source": "cpo_curated",
+      "requires_subscription": false,
+      "subscription_note": "Tarifa de referencia genérica para operadores sin tarifa OCPI en vivo ni entrada específica en el catálogo curado.",
+      "verified_at": "2026-12-23",
+      "source_url": "https://www.mapareve.es/api/public/v1/locations"
+    }
+  ]
+}

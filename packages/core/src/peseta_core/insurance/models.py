@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from peseta_core.fiscal.gas_rules import GasToll
 
-PolicyLineOfBusiness = Literal["AUTO", "HOME", "HEALTH"]
+PolicyLineOfBusiness = Literal["AUTO", "HOME", "HEALTH", "LIFE"]
 NoticeWindowStatus = Literal["SAFE", "URGENT", "WINDOW_CLOSED"]
 ExclusionSeverity = Literal["high", "medium", "low"]
 
@@ -31,16 +31,20 @@ _LINE_ALIASES: dict[str, PolicyLineOfBusiness] = {
     "salud": "HEALTH",
     "medico": "HEALTH",
     "médico": "HEALTH",
+    "life": "LIFE",
+    "vida": "LIFE",
+    "fallecimiento": "LIFE",
 }
 
 
 def normalize_line_of_business(raw: str) -> PolicyLineOfBusiness:
-    """Normaliza el ramo de seguro a AUTO, HOME o HEALTH."""
+    """Normaliza el ramo de seguro a AUTO, HOME, HEALTH o LIFE."""
     key = raw.strip().lower()
     if key in _LINE_ALIASES:
         return _LINE_ALIASES[key]
     raise InsuranceError(
-        f"Ramo de seguro no soportado: {raw!r}. Usa 'auto', 'home'/'hogar' o 'health'/'salud'."
+        f"Ramo de seguro no soportado: {raw!r}. "
+        "Usa 'auto', 'home'/'hogar', 'health'/'salud' o 'life'/'vida'."
     )
 
 

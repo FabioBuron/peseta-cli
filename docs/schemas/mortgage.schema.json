@@ -1,0 +1,871 @@
+{
+  "$defs": {
+    "AlternativeInvestmentComparison": {
+      "description": "Comparativa frente a invertir el importe en alternativa tras IRPF del ahorro.",
+      "properties": {
+        "effective_irpf_pct": {
+          "title": "Effective Irpf Pct",
+          "type": "string"
+        },
+        "gross_yield_pct": {
+          "title": "Gross Yield Pct",
+          "type": "string"
+        },
+        "horizon_net_return_eur": {
+          "title": "Horizon Net Return Eur",
+          "type": "string"
+        },
+        "net_yield_pct": {
+          "title": "Net Yield Pct",
+          "type": "string"
+        },
+        "prefer_investment": {
+          "title": "Prefer Investment",
+          "type": "boolean"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "year1_net_return_eur": {
+          "title": "Year1 Net Return Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gross_yield_pct",
+        "effective_irpf_pct",
+        "net_yield_pct",
+        "year1_net_return_eur",
+        "horizon_net_return_eur",
+        "prefer_investment",
+        "summary"
+      ],
+      "title": "AlternativeInvestmentComparison",
+      "type": "object"
+    },
+    "BonusProductEvaluation": {
+      "description": "Evaluación marginal y de ciclo de vida de un producto vinculado.",
+      "properties": {
+        "annual_overcost_eur": {
+          "title": "Annual Overcost Eur",
+          "type": "string"
+        },
+        "bank_annual_cost_eur": {
+          "title": "Bank Annual Cost Eur",
+          "type": "string"
+        },
+        "external_annual_cost_eur": {
+          "title": "External Annual Cost Eur",
+          "type": "string"
+        },
+        "lifetime_interest_saved_eur": {
+          "title": "Lifetime Interest Saved Eur",
+          "type": "string"
+        },
+        "lifetime_net_benefit_eur": {
+          "title": "Lifetime Net Benefit Eur",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "recommended_keep": {
+          "title": "Recommended Keep",
+          "type": "boolean"
+        },
+        "switch_off_after_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Switch Off After Year"
+        },
+        "tin_discount_pct": {
+          "title": "Tin Discount Pct",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "COMPENSA",
+            "NO_COMPENSA",
+            "NEUTRO"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "year1_interest_saved_eur": {
+          "title": "Year1 Interest Saved Eur",
+          "type": "string"
+        },
+        "year1_net_benefit_eur": {
+          "title": "Year1 Net Benefit Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "bank_annual_cost_eur",
+        "external_annual_cost_eur",
+        "annual_overcost_eur",
+        "tin_discount_pct",
+        "year1_interest_saved_eur",
+        "year1_net_benefit_eur",
+        "lifetime_interest_saved_eur",
+        "lifetime_net_benefit_eur",
+        "verdict",
+        "recommended_keep"
+      ],
+      "title": "BonusProductEvaluation",
+      "type": "object"
+    },
+    "EuriborSensitivityRow": {
+      "description": "Escenario de sensibilidad ante movimientos de +/-1 punto porcentual del Euríbor.",
+      "properties": {
+        "current_monthly_payment_eur": {
+          "title": "Current Monthly Payment Eur",
+          "type": "string"
+        },
+        "euribor_pct": {
+          "title": "Euribor Pct",
+          "type": "string"
+        },
+        "net_lifetime_savings_eur": {
+          "title": "Net Lifetime Savings Eur",
+          "type": "string"
+        },
+        "new_monthly_payment_eur": {
+          "title": "New Monthly Payment Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "euribor_pct",
+        "current_monthly_payment_eur",
+        "new_monthly_payment_eur",
+        "net_lifetime_savings_eur"
+      ],
+      "title": "EuriborSensitivityRow",
+      "type": "object"
+    },
+    "EuriborSnapshot": {
+      "description": "Referencia de Euríbor a 12 meses (media mensual oficial BdE + último dato diario).",
+      "properties": {
+        "latest_daily_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latest Daily Date"
+        },
+        "latest_daily_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latest Daily Pct"
+        },
+        "rate_pct": {
+          "title": "Rate Pct",
+          "type": "string"
+        },
+        "reference_period": {
+          "title": "Reference Period",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "bde_live",
+            "bde_live:cache",
+            "bde_live:stale_cache",
+            "bde_curated",
+            "user_override"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "source_url": {
+          "title": "Source Url",
+          "type": "string"
+        },
+        "verified_at": {
+          "format": "date",
+          "title": "Verified At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rate_pct",
+        "reference_period",
+        "source",
+        "verified_at",
+        "source_url"
+      ],
+      "title": "EuriborSnapshot",
+      "type": "object"
+    },
+    "MortgageBonusAnalysisResult": {
+      "description": "Resultado de `peseta hipoteca bonificaciones` (combinación óptima exacta).",
+      "properties": {
+        "analysis_type": {
+          "const": "bonificaciones",
+          "default": "bonificaciones",
+          "title": "Analysis Type",
+          "type": "string"
+        },
+        "annual_total_cost_all_bonuses_eur": {
+          "title": "Annual Total Cost All Bonuses Eur",
+          "type": "string"
+        },
+        "annual_total_cost_no_bonuses_eur": {
+          "title": "Annual Total Cost No Bonuses Eur",
+          "type": "string"
+        },
+        "annual_total_cost_optimal_eur": {
+          "title": "Annual Total Cost Optimal Eur",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "base_tin_unbonused_pct": {
+          "title": "Base Tin Unbonused Pct",
+          "type": "string"
+        },
+        "capital_eur": {
+          "title": "Capital Eur",
+          "type": "string"
+        },
+        "current_status": {
+          "enum": [
+            "bonificada",
+            "sin_bonificar"
+          ],
+          "title": "Current Status",
+          "type": "string"
+        },
+        "data_freshness": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Freshness"
+        },
+        "degraded_mode": {
+          "default": false,
+          "title": "Degraded Mode",
+          "type": "boolean"
+        },
+        "drop_products": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Drop Products",
+          "type": "array"
+        },
+        "estimated_annual_savings_eur": {
+          "title": "Estimated Annual Savings Eur",
+          "type": "string"
+        },
+        "lifetime_total_cost_all_bonuses_eur": {
+          "title": "Lifetime Total Cost All Bonuses Eur",
+          "type": "string"
+        },
+        "lifetime_total_cost_no_bonuses_eur": {
+          "title": "Lifetime Total Cost No Bonuses Eur",
+          "type": "string"
+        },
+        "lifetime_total_cost_optimal_eur": {
+          "title": "Lifetime Total Cost Optimal Eur",
+          "type": "string"
+        },
+        "monthly_payment_current_eur": {
+          "title": "Monthly Payment Current Eur",
+          "type": "string"
+        },
+        "monthly_payment_optimal_eur": {
+          "title": "Monthly Payment Optimal Eur",
+          "type": "string"
+        },
+        "plazo_meses": {
+          "title": "Plazo Meses",
+          "type": "integer"
+        },
+        "products": {
+          "items": {
+            "$ref": "#/$defs/BonusProductEvaluation"
+          },
+          "title": "Products",
+          "type": "array"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "recommended_products": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Recommended Products",
+          "type": "array"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "tae_current_pct": {
+          "title": "Tae Current Pct",
+          "type": "string"
+        },
+        "tae_optimal_pct": {
+          "title": "Tae Optimal Pct",
+          "type": "string"
+        },
+        "tin_current_pct": {
+          "title": "Tin Current Pct",
+          "type": "string"
+        },
+        "tin_optimal_pct": {
+          "title": "Tin Optimal Pct",
+          "type": "string"
+        },
+        "total_lifetime_savings_eur": {
+          "title": "Total Lifetime Savings Eur",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "capital_eur",
+        "plazo_meses",
+        "base_tin_unbonused_pct",
+        "current_status",
+        "tin_current_pct",
+        "tin_optimal_pct",
+        "tae_current_pct",
+        "tae_optimal_pct",
+        "monthly_payment_current_eur",
+        "monthly_payment_optimal_eur",
+        "annual_total_cost_all_bonuses_eur",
+        "annual_total_cost_no_bonuses_eur",
+        "annual_total_cost_optimal_eur",
+        "lifetime_total_cost_all_bonuses_eur",
+        "lifetime_total_cost_no_bonuses_eur",
+        "lifetime_total_cost_optimal_eur",
+        "estimated_annual_savings_eur",
+        "total_lifetime_savings_eur",
+        "recommendation",
+        "source"
+      ],
+      "title": "MortgageBonusAnalysisResult",
+      "type": "object"
+    },
+    "MortgagePrepaymentResult": {
+      "description": "Resultado de `peseta hipoteca amortizar` (LCCI Ley 5/2019 + IRPF del ahorro).",
+      "properties": {
+        "alternative_investment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AlternativeInvestmentComparison"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "analysis_type": {
+          "const": "amortizar",
+          "default": "amortizar",
+          "title": "Analysis Type",
+          "type": "string"
+        },
+        "anios_transcurridos": {
+          "title": "Anios Transcurridos",
+          "type": "integer"
+        },
+        "applied_fee_pct": {
+          "title": "Applied Fee Pct",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "capital_pendiente_eur": {
+          "title": "Capital Pendiente Eur",
+          "type": "string"
+        },
+        "current_monthly_payment_eur": {
+          "title": "Current Monthly Payment Eur",
+          "type": "string"
+        },
+        "data_freshness": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Freshness"
+        },
+        "degraded_mode": {
+          "default": false,
+          "title": "Degraded Mode",
+          "type": "boolean"
+        },
+        "estimated_annual_savings_eur": {
+          "title": "Estimated Annual Savings Eur",
+          "type": "string"
+        },
+        "fee_eur": {
+          "title": "Fee Eur",
+          "type": "string"
+        },
+        "importe_amortizar_eur": {
+          "title": "Importe Amortizar Eur",
+          "type": "string"
+        },
+        "legal_fee_cap_pct": {
+          "title": "Legal Fee Cap Pct",
+          "type": "string"
+        },
+        "plazo_meses": {
+          "title": "Plazo Meses",
+          "type": "integer"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "recommended_action": {
+          "enum": [
+            "AMORTIZAR_PLAZO",
+            "AMORTIZAR_CUOTA",
+            "INVERTIR_ALTERNATIVA"
+          ],
+          "title": "Recommended Action",
+          "type": "string"
+        },
+        "reduce_payment": {
+          "$ref": "#/$defs/PrepaymentStrategySummary"
+        },
+        "reduce_term": {
+          "$ref": "#/$defs/PrepaymentStrategySummary"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "term_vs_payment_extra_savings_eur": {
+          "title": "Term Vs Payment Extra Savings Eur",
+          "type": "string"
+        },
+        "tin_pct": {
+          "title": "Tin Pct",
+          "type": "string"
+        },
+        "tipo_hipoteca": {
+          "enum": [
+            "variable",
+            "fija"
+          ],
+          "title": "Tipo Hipoteca",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "capital_pendiente_eur",
+        "tin_pct",
+        "plazo_meses",
+        "importe_amortizar_eur",
+        "tipo_hipoteca",
+        "anios_transcurridos",
+        "applied_fee_pct",
+        "legal_fee_cap_pct",
+        "fee_eur",
+        "current_monthly_payment_eur",
+        "reduce_payment",
+        "reduce_term",
+        "term_vs_payment_extra_savings_eur",
+        "recommended_action",
+        "estimated_annual_savings_eur",
+        "recommendation",
+        "source"
+      ],
+      "title": "MortgagePrepaymentResult",
+      "type": "object"
+    },
+    "MortgageSwitchResult": {
+      "description": "Resultado de `peseta hipoteca cambiar` (subrogación / novación).",
+      "properties": {
+        "analysis_type": {
+          "const": "cambiar",
+          "default": "cambiar",
+          "title": "Analysis Type",
+          "type": "string"
+        },
+        "appraisal_cost_eur": {
+          "title": "Appraisal Cost Eur",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "break_even_months": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Break Even Months"
+        },
+        "capital_pendiente_eur": {
+          "title": "Capital Pendiente Eur",
+          "type": "string"
+        },
+        "current_modality": {
+          "enum": [
+            "variable",
+            "fija"
+          ],
+          "title": "Current Modality",
+          "type": "string"
+        },
+        "current_monthly_payment_eur": {
+          "title": "Current Monthly Payment Eur",
+          "type": "string"
+        },
+        "current_spread_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Spread Pct"
+        },
+        "current_tin_pct": {
+          "title": "Current Tin Pct",
+          "type": "string"
+        },
+        "current_total_interest_eur": {
+          "title": "Current Total Interest Eur",
+          "type": "string"
+        },
+        "data_freshness": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Freshness"
+        },
+        "degraded_mode": {
+          "default": false,
+          "title": "Degraded Mode",
+          "type": "boolean"
+        },
+        "estimated_annual_savings_eur": {
+          "title": "Estimated Annual Savings Eur",
+          "type": "string"
+        },
+        "euribor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EuriborSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gross_interest_savings_eur": {
+          "title": "Gross Interest Savings Eur",
+          "type": "string"
+        },
+        "legal_switch_fee_cap_pct": {
+          "title": "Legal Switch Fee Cap Pct",
+          "type": "string"
+        },
+        "monthly_savings_year1_eur": {
+          "title": "Monthly Savings Year1 Eur",
+          "type": "string"
+        },
+        "net_lifetime_savings_eur": {
+          "title": "Net Lifetime Savings Eur",
+          "type": "string"
+        },
+        "new_fixed_years": {
+          "default": 0,
+          "title": "New Fixed Years",
+          "type": "integer"
+        },
+        "new_initial_monthly_payment_eur": {
+          "title": "New Initial Monthly Payment Eur",
+          "type": "string"
+        },
+        "new_initial_tin_pct": {
+          "title": "New Initial Tin Pct",
+          "type": "string"
+        },
+        "new_modality": {
+          "enum": [
+            "fija",
+            "mixta",
+            "variable"
+          ],
+          "title": "New Modality",
+          "type": "string"
+        },
+        "new_post_fixed_monthly_payment_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "New Post Fixed Monthly Payment Eur"
+        },
+        "new_post_fixed_spread_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "New Post Fixed Spread Pct"
+        },
+        "new_total_interest_eur": {
+          "title": "New Total Interest Eur",
+          "type": "string"
+        },
+        "other_costs_eur": {
+          "title": "Other Costs Eur",
+          "type": "string"
+        },
+        "plazo_meses": {
+          "title": "Plazo Meses",
+          "type": "integer"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "sensitivity": {
+          "items": {
+            "$ref": "#/$defs/EuriborSensitivityRow"
+          },
+          "title": "Sensitivity",
+          "type": "array"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "switch_fee_eur": {
+          "title": "Switch Fee Eur",
+          "type": "string"
+        },
+        "total_switch_costs_eur": {
+          "title": "Total Switch Costs Eur",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "COMPENSA_CAMBIAR",
+            "NO_COMPENSA",
+            "NEUTRO"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "capital_pendiente_eur",
+        "plazo_meses",
+        "current_modality",
+        "current_tin_pct",
+        "new_modality",
+        "new_initial_tin_pct",
+        "current_monthly_payment_eur",
+        "new_initial_monthly_payment_eur",
+        "monthly_savings_year1_eur",
+        "estimated_annual_savings_eur",
+        "current_total_interest_eur",
+        "new_total_interest_eur",
+        "gross_interest_savings_eur",
+        "appraisal_cost_eur",
+        "switch_fee_eur",
+        "other_costs_eur",
+        "total_switch_costs_eur",
+        "legal_switch_fee_cap_pct",
+        "net_lifetime_savings_eur",
+        "verdict",
+        "recommendation",
+        "source"
+      ],
+      "title": "MortgageSwitchResult",
+      "type": "object"
+    },
+    "PrepaymentStrategySummary": {
+      "description": "Resumen de amortización parcial anticipada (reducir cuota o reducir plazo).",
+      "properties": {
+        "annualized_savings_eur": {
+          "title": "Annualized Savings Eur",
+          "type": "string"
+        },
+        "fee_eur": {
+          "title": "Fee Eur",
+          "type": "string"
+        },
+        "gross_interest_saved_eur": {
+          "title": "Gross Interest Saved Eur",
+          "type": "string"
+        },
+        "monthly_relief_eur": {
+          "title": "Monthly Relief Eur",
+          "type": "string"
+        },
+        "months_saved": {
+          "title": "Months Saved",
+          "type": "integer"
+        },
+        "net_savings_eur": {
+          "title": "Net Savings Eur",
+          "type": "string"
+        },
+        "new_monthly_payment_eur": {
+          "title": "New Monthly Payment Eur",
+          "type": "string"
+        },
+        "new_remaining_months": {
+          "title": "New Remaining Months",
+          "type": "integer"
+        },
+        "strategy": {
+          "enum": [
+            "cuota",
+            "plazo"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "total_interest_after_eur": {
+          "title": "Total Interest After Eur",
+          "type": "string"
+        },
+        "total_interest_before_eur": {
+          "title": "Total Interest Before Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy",
+        "new_monthly_payment_eur",
+        "monthly_relief_eur",
+        "new_remaining_months",
+        "months_saved",
+        "total_interest_before_eur",
+        "total_interest_after_eur",
+        "gross_interest_saved_eur",
+        "fee_eur",
+        "net_savings_eur",
+        "annualized_savings_eur"
+      ],
+      "title": "PrepaymentStrategySummary",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/MortgageBonusAnalysisResult"
+    },
+    {
+      "$ref": "#/$defs/MortgagePrepaymentResult"
+    },
+    {
+      "$ref": "#/$defs/MortgageSwitchResult"
+    }
+  ],
+  "description": "Envoltorio polimórfico para JSON Schema y `peseta describe hipoteca --json`.",
+  "title": "MortgageOutputDocument"
+}

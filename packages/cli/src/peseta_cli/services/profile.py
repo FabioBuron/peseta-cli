@@ -58,6 +58,10 @@ def configure_profile(
     litros_repostaje: Decimal | None = None,
     potencia_p1_kw: Decimal | None = None,
     potencia_p2_kw: Decimal | None = None,
+    bateria_kwh: Decimal | None = None,
+    consumo_ev_kwh_100km: Decimal | None = None,
+    potencia_max_dc_kw: Decimal | None = None,
+    margen_llegada_pct: int | None = None,
     mcp_profile_policy: str | None = None,
     db: LocalDatabase | None = None,
 ) -> ProfileSnapshot:
@@ -77,6 +81,14 @@ def configure_profile(
         updates["potencia_p1_kw"] = potencia_p1_kw
     if potencia_p2_kw is not None:
         updates["potencia_p2_kw"] = potencia_p2_kw
+    if bateria_kwh is not None:
+        updates["bateria_kwh"] = bateria_kwh
+    if consumo_ev_kwh_100km is not None:
+        updates["consumo_ev_kwh_100km"] = consumo_ev_kwh_100km
+    if potencia_max_dc_kw is not None:
+        updates["potencia_max_dc_kw"] = potencia_max_dc_kw
+    if margen_llegada_pct is not None:
+        updates["margen_llegada_pct"] = margen_llegada_pct
 
     normalized_policy = (
         normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
@@ -86,7 +98,8 @@ def configure_profile(
         raise ProfileValidationError(
             "Debes indicar al menos un campo a configurar "
             "(--territorio, --bono-social, --carburante, --consumo, --litros, "
-            "--potencia-p1, --potencia-p2 o --politica-mcp)."
+            "--potencia-p1, --potencia-p2, --bateria-kwh, --consumo-ev, --potencia-dc, "
+            "--margen-llegada o --politica-mcp)."
         )
 
     from peseta_cli.storage.db import LocalDatabase

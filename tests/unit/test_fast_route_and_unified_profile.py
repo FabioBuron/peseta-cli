@@ -169,7 +169,7 @@ def test_mcp_profile_confirmation_workflow(
 
     async def _exercise() -> None:
         server = create_mcp_server()
-        assert len(await server.list_tools()) == 10
+        assert len(await server.list_tools()) == 15
 
         # Sin perfil guardado: get devuelve fábrica
         g0 = json.loads((await server.call_tool("get_user_profile", {})).content[0].text)  # type: ignore[union-attr]
@@ -318,6 +318,10 @@ def test_tui_profile_tab_save_reset_and_cli_guards(
 
             tui.query_one("#profile-territorio", Select).value = "canarias"
             tui.query_one("#profile-mcp-policy", Select).value = "always"
+            tui.query_one("#profile-ev-bateria", Input).value = "60"
+            tui.query_one("#profile-ev-consumo", Input).value = "17.2"
+            tui.query_one("#profile-ev-dc", Input).value = "150"
+            tui.query_one("#profile-ev-margen", Input).value = "20"
             await pilot.pause()
             await pilot.click("#btn-profile-save")
             await pilot.pause()
@@ -328,6 +332,10 @@ def test_tui_profile_tab_save_reset_and_cli_guards(
             snap = LocalDatabase(db_path).get_user_profile()
             assert snap.profile.potencia_p1_kw == Decimal("3.45")
             assert snap.profile.territorio == "canarias"
+            assert snap.profile.bateria_kwh == Decimal("60")
+            assert snap.profile.consumo_ev_kwh_100km == Decimal("17.2")
+            assert snap.profile.potencia_max_dc_kw == Decimal("150")
+            assert snap.profile.margen_llegada_pct == 20
             assert snap.mcp_profile_policy == "always"
 
             tui.query_one("#btn-profile-reset", Button).scroll_visible()
@@ -335,6 +343,8 @@ def test_tui_profile_tab_save_reset_and_cli_guards(
             await pilot.pause()
             snap_after = LocalDatabase(db_path).get_user_profile()
             assert snap_after.persisted is False
+            assert snap_after.profile.bateria_kwh is None
+            assert snap_after.profile.margen_llegada_pct == 15
             assert snap_after.mcp_profile_policy == "ask"
 
     asyncio.run(_exercise())

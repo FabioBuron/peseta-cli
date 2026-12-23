@@ -197,7 +197,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.4.0"},
+                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.5.0"},
                 },
             }
         )
@@ -205,6 +205,9 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         init_result = init_msg["result"]
         assert isinstance(init_result, dict)
         assert init_result["serverInfo"]["name"] == "peseta"
+        from peseta_cli import __version__
+
+        assert init_result["serverInfo"]["version"] == __version__
 
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
@@ -216,11 +219,16 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         assert tool_names == {
             "simulate_electricity_20td",
             "optimize_fuel_route",
+            "optimize_ev_route",
             "audit_insurance_policies",
             "simulate_gas_tur",
             "optimize_telco_bundle",
             "compare_insurance_renewals",
             "generate_cancellation_letter",
+            "analyze_mortgage_bonuses",
+            "simulate_mortgage_prepayment",
+            "compare_mortgage_switch",
+            "generate_executive_report",
             "get_user_profile",
             "save_user_profile",
             "reset_user_profile",
