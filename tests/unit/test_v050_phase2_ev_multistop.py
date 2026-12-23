@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +19,7 @@ from peseta_cli.clients.ev_chargers import (
     RawEvCharger,
     _build_corridor_tiles,
     _filter_corridor_chargers,
+    _ReveRateLimitedError,
     parse_reve_locations_payload,
 )
 from peseta_cli.services.ev_route import _project_ev_chargers_on_corridor, run_ev_route_optimization
@@ -679,3 +682,102 @@ def test_benchmark_regressions_photon_province_and_taper_warning_threshold() -> 
     assert res_80.best_stop is not None
     assert Decimal("80.0") < res_80.best_stop.target_soc_pct < Decimal("80.5")
     assert not any("por encima del 80%" in w for w in res_80.warnings)
+
+
+def test_corridor_tiling_scales_by_distance_not_vertex_density() -> None:
+    """~260 km con 3.000 vértices concentrados en destino produce 4 cajas equilibradas, no 14."""
+    # 500 puntos interurbanos cubriendo ~250 km (42.66 -> 40.41 lat, ~2.25° > 1.2°)
+    interurban = [(42.66 - i * (2.25 / 499), -4.5) for i in range(500)]
+    # 2.500 puntos urbanos densos en los últimos ~10 km (40.41 -> 40.32 lat)
+    urban_tail = [(40.41 - (i + 1) * (0.09 / 2500), -4.5) for i in range(2500)]
+    poly = interurban + urban_tail
+    assert len(poly) == 3000
+
+    tiles = _build_corridor_tiles(poly, corridor_radius_m=5000)
+    assert len(tiles) == 4
+    # Las 3 primeras cajas deben ser interurbanas (~65 km cada una), no apilarse en el extremo sur
+    for sw_lat, _sw_lon, ne_lat, _ne_lon in tiles[:3]:
+        assert sw_lat > 40.8
+        assert (ne_lat - sw_lat) >= 0.45
+    # La cuarta caja cubre el tramo final incluyendo los últimos 10 km urbanos
+    assert tiles[3][0] < 40.32
+
+
+def test_reve_parallel_fetch_deterministic_and_aborts_on_429() -> None:
+    """_fetch_from_reve(max_workers=4) fusiona en orden determinista y corta ante HTTP 429."""
+    tiles = [
+        (42.0, -4.6, 42.6, -4.4),
+        (41.4, -4.6, 42.0, -4.4),
+        (40.8, -4.6, 41.4, -4.4),
+        (40.2, -4.6, 40.8, -4.4),
+    ]
+
+    def _loc(loc_id: str, name: str, lat: float) -> dict[str, object]:
+        return {
+            "id": loc_id,
+            "status": "AVAILABLE",
+            "name": name,
+            "owner": {"name": "Zunder"},
+            "coordinates": {"latitude": str(lat), "longitude": "-4.5"},
+            "evses": [
+                {
+                    "status": "AVAILABLE",
+                    "connectors": [
+                        {
+                            "standard": "IEC_62196_T2_COMBO",
+                            "max_electric_power": 180_000,
+                            "tariffs": [{"human": ["0.55 EUR/kWh"]}],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    # 1) Merge determinista aunque la caja 0 responda más tarde que la caja 3
+    def ordered_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sw_lat = float(body["latitude_sw"])
+        if sw_lat >= 41.9:
+            time.sleep(0.05)
+            return httpx.Response(200, json={"data": [_loc("SHARED", "Tile0", 42.2)]})
+        if sw_lat >= 41.3:
+            return httpx.Response(200, json={"data": [_loc("T1", "Tile1", 41.6)]})
+        if sw_lat >= 40.7:
+            return httpx.Response(200, json={"data": [_loc("T2", "Tile2", 41.0)]})
+        return httpx.Response(200, json={"data": [_loc("SHARED", "Tile3", 40.4)]})
+
+    with httpx.Client(transport=httpx.MockTransport(ordered_handler)) as hc:
+        chargers = EvChargersClient()._fetch_from_reve(
+            tiles,
+            min_power_kw=50,
+            client=hc,
+            max_workers=4,
+        )
+    by_id = {c.charger_id: c for c in chargers}
+    assert set(by_id.keys()) == {"REVE-SHARED", "REVE-T1", "REVE-T2"}
+    # La caja 3 siempre gana al fusionar en orden 0..3 aunque haya terminado antes
+    assert by_id["REVE-SHARED"].name == "Tile3"
+
+    # 2) HTTP 429 en la primera caja activa stop_event y aborta las cajas pendientes
+    lock = threading.Lock()
+    hits = 0
+
+    def rl_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal hits
+        del request
+        with lock:
+            hits += 1
+        return httpx.Response(429, text="Too Many Requests")
+
+    many_tiles = [(36.0 + i * 0.5, -4.6, 36.5 + i * 0.5, -4.4) for i in range(12)]
+    with (
+        httpx.Client(transport=httpx.MockTransport(rl_handler)) as hc,
+        pytest.raises(_ReveRateLimitedError),
+    ):
+        EvChargersClient()._fetch_from_reve(
+            many_tiles,
+            min_power_kw=50,
+            client=hc,
+            max_workers=2,
+        )
+    assert hits < len(many_tiles)

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "peseta-server"
-version = "0.5.0"
+version = "0.5.1"
 description = "Backend FastAPI, workers de ingesta y routing PostGIS/Valhalla para peseta"
 requires-python = ">=3.11"
 dependencies = [
