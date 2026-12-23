@@ -1,6 +1,9 @@
 name: Evals
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       provider:
@@ -18,19 +21,34 @@ on:
         required: false
         default: ""
         type: string
+      mode:
+        description: "Modo de ejecución: auto (live si hay secret), offline (solo NER/harness), live (exige secret)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - offline
+          - live
   schedule:
     - cron: "0 4 * * 1"
 
+permissions:
+  contents: read
+
+env:
+  SPACY_ES_MODEL_WHEEL: https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl
+
 jobs:
   evals:
-    name: Golden Dataset Evals (4 Hard Gates + Langfuse)
+    name: Golden Dataset Evals (NER 2-Layer Offline + Live LLM Gate)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -40,14 +58,148 @@ jobs:
       - name: Sync workspace with ai & evals extras
         run: uv sync --all-packages --extra ai --group evals --locked
 
-      - name: Run Golden Dataset evals
+      - name: Run offline eval harness & AI pipeline unit tests
+        run: >
+          uv run --all-packages --extra ai --group evals
+          --with "$SPACY_ES_MODEL_WHEEL"
+          pytest tests/unit/test_eval_harness.py tests/unit/test_ai_pipeline_and_insurance_cli.py -v
+
+      - name: Verify Golden Dataset evals collection (6 cases)
+        run: |
+          out=$(uv run --all-packages --extra ai --group evals --with "$SPACY_ES_MODEL_WHEEL" pytest --collect-only -q -m evals)
+          echo "$out"
+          echo "$out" | grep -q "6 tests collected" || echo "$out" | grep -q "6 selected"
+
+      - name: Verify real 2-layer PII redaction (Presidio + spaCy es_core_news_md) on 6 PDFs
+        run: |
+          uv run --all-packages --extra ai --group evals --with "$SPACY_ES_MODEL_WHEEL" python - <<'PY'
+          from evals.runner import (
+              DEFAULT_DATASET_DIR,
+              _build_prompts,
+              _find_pii_leaks,
+              discover_golden_cases,
+          )
+          from peseta_cli.ai.pdf import extract_pdf_pages
+          from peseta_cli.ai.privacy import PresidioSpacyNerRedactor, redact_pages_two_layer
+
+          cases = discover_golden_cases()
+          assert len(cases) == 6, f"Expected 6 golden cases, got {len(cases)}"
+          redactor = PresidioSpacyNerRedactor()
+          assert redactor.is_available(), f"Spanish NER unavailable: {redactor.unavailable_reason()}"
+
+          all_leaks: list[str] = []
+          for case in cases:
+              pages = extract_pdf_pages(DEFAULT_DATASET_DIR / case.pdf_filename)
+              redacted_pages, _ = redact_pages_two_layer(
+                  pages,
+                  allow_external_llm=True,
+                  ner_redactor=redactor,
+              )
+              _, user_prompt = _build_prompts(case, redacted_pages)
+              leaks = _find_pii_leaks(user_prompt, case.injected_pii, f"{case.case_id}:outbound")
+              if leaks:
+                  all_leaks.extend(leaks)
+              print(f"OK {case.case_id}: pages={len(pages)}, leaks={len(leaks)}")
+
+          assert not all_leaks, f"PII leaks detected in outbound prompts: {all_leaks}"
+          print("GOLDEN_NER_TWO_LAYER_ZERO_LEAK=True")
+          PY
+
+      - name: Detect LLM credentials for live evals
+        id: llm_auth
         env:
-          PESETA_EVAL_PROVIDER: ${{ github.event.inputs.provider || 'openai' }}
-          PESETA_EVAL_MODEL: ${{ github.event.inputs.model || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          INPUT_PROVIDER: ${{ github.event.inputs.provider || '' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OLLAMA_HOST: ${{ secrets.OLLAMA_HOST }}
+        run: |
+          run_live="false"
+          provider="$INPUT_PROVIDER"
+
+          if [[ "$EVENT_NAME" == "push" || "$EVENT_NAME" == "pull_request" || "$INPUT_MODE" == "offline" ]]; then
+            {
+              echo "### Golden Dataset Evals (offline)"
+              echo "- Ejecutado: harness offline + \`Presidio + spaCy es_core_news_md\` en los 6 PDFs (\`pii_zero_leak = 1.0\`)."
+              echo "- Llamadas LLM en vivo omitidas en evento \`$EVENT_NAME\` (modo \`$INPUT_MODE\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "run_live=false" >> "$GITHUB_OUTPUT"
+            echo "provider=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "schedule" && -z "$provider" ]]; then
+            if [[ -n "$OPENAI_API_KEY" ]]; then
+              provider="openai"
+            elif [[ -n "$GEMINI_API_KEY" ]]; then
+              provider="gemini"
+            elif [[ -n "$ANTHROPIC_API_KEY" ]]; then
+              provider="anthropic"
+            elif [[ -n "$OLLAMA_HOST" ]]; then
+              provider="ollama"
+            else
+              provider=""
+            fi
+          fi
+
+          has_cred="false"
+          required_secret=""
+          case "$provider" in
+            openai)
+              required_secret="OPENAI_API_KEY"
+              [[ -n "$OPENAI_API_KEY" ]] && has_cred="true"
+              ;;
+            anthropic)
+              required_secret="ANTHROPIC_API_KEY"
+              [[ -n "$ANTHROPIC_API_KEY" ]] && has_cred="true"
+              ;;
+            gemini)
+              required_secret="GEMINI_API_KEY"
+              [[ -n "$GEMINI_API_KEY" ]] && has_cred="true"
+              ;;
+            ollama)
+              required_secret="OLLAMA_HOST"
+              [[ -n "$OLLAMA_HOST" ]] && has_cred="true"
+              ;;
+            *)
+              required_secret="OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY / OLLAMA_HOST"
+              ;;
+          esac
+
+          if [[ "$has_cred" == "true" ]]; then
+            run_live="true"
+            echo "Live LLM eval enabled for provider=$provider"
+          elif [[ "$INPUT_MODE" == "live" ]]; then
+            echo "::error::Modo 'live' solicitado para '$provider', pero falta el secret '$required_secret'."
+            exit 1
+          else
+            {
+              echo "### Golden Dataset Evals (offline — sin secrets LLM)"
+              echo "- Ejecutado: harness offline + \`Presidio + spaCy es_core_news_md\` en los 6 PDFs (\`pii_zero_leak = 1.0\`)."
+              echo "- Eval LLM en vivo omitida porque no está configurado el secret \`$required_secret\`."
+              echo "- Para ejecutar las 4 puertas duras con LLM real, añade el secret y lanza \`workflow_dispatch\` con \`mode=live\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "run_live=$run_live" >> "$GITHUB_OUTPUT"
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
+
+      - name: Run Golden Dataset live LLM evals (4 Hard Gates)
+        if: steps.llm_auth.outputs.run_live == 'true'
+        env:
+          PESETA_EVAL_PROVIDER: ${{ steps.llm_auth.outputs.provider }}
+          PESETA_EVAL_MODEL: ${{ github.event.inputs.model || '' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OLLAMA_HOST: ${{ secrets.OLLAMA_HOST }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           LANGFUSE_HOST: ${{ secrets.LANGFUSE_HOST }}
-        run: uv run pytest -m evals -v
+        run: >
+          uv run --all-packages --extra ai --group evals
+          --with "$SPACY_ES_MODEL_WHEEL"
+          pytest -m evals -v
