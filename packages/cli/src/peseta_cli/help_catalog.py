@@ -1156,6 +1156,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Ordenar por coste del 1er año incluyendo promociones.",
             ),
             ParamHelpSpec(
+                name="incluir_historicas",
+                kind="option",
+                flags=("--incluir-historicas",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description=(
+                    "Incluye ofertas históricas o descatalogadas (ej. Silbö) excluidas "
+                    "del ranking vigente por defecto."
+                ),
+            ),
+            ParamHelpSpec(
                 name="top",
                 kind="option",
                 flags=("--top",),

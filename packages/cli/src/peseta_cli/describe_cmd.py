@@ -23,27 +23,7 @@ from peseta_core.describe import (
     DescribeIndexResponse,
     ExitCodeSpec,
 )
-from peseta_core.electricity.simulator import ElectricitySimulationOutput
-from peseta_core.fuel.models import FuelRouteOptimizationResult
-from peseta_core.gas.models import GasSimulationOutput
-from peseta_core.insurance.models import InsuranceAuditResult
-from peseta_core.models.mcp import McpToolResponse
 from peseta_core.privacy import assert_no_pii
-from peseta_core.profile import ProfileSnapshot
-from peseta_core.reporting import ReportJsonOutput
-from peseta_core.telco import TelcoOptimizationOutput
-
-_OUTPUT_MODEL_BY_COMMAND: dict[str, type[BaseModel]] = {
-    "luz": ElectricitySimulationOutput,
-    "gas": GasSimulationOutput,
-    "ruta": FuelRouteOptimizationResult,
-    "telco": TelcoOptimizationOutput,
-    "seguros": InsuranceAuditResult,
-    "perfil": ProfileSnapshot,
-    "informe": ReportJsonOutput,
-    "mcp": McpToolResponse[dict[str, Any]],
-    "describe": DescribeDocument,
-}
 
 
 def _json_schema_for(model: type[BaseModel]) -> dict[str, Any]:
@@ -53,7 +33,42 @@ def _json_schema_for(model: type[BaseModel]) -> dict[str, Any]:
 
 
 def _output_schema_for_command(canonical: str) -> dict[str, Any]:
-    model = _OUTPUT_MODEL_BY_COMMAND.get(canonical)
+    model: type[BaseModel] | None = None
+    if canonical == "luz":
+        from peseta_core.electricity.simulator import ElectricitySimulationOutput
+
+        model = ElectricitySimulationOutput
+    elif canonical == "gas":
+        from peseta_core.gas.models import GasSimulationOutput
+
+        model = GasSimulationOutput
+    elif canonical == "ruta":
+        from peseta_core.fuel.models import FuelRouteOptimizationResult
+
+        model = FuelRouteOptimizationResult
+    elif canonical == "telco":
+        from peseta_core.telco import TelcoOptimizationOutput
+
+        model = TelcoOptimizationOutput
+    elif canonical == "seguros":
+        from peseta_core.insurance.models import InsuranceAuditResult
+
+        model = InsuranceAuditResult
+    elif canonical == "perfil":
+        from peseta_core.profile import ProfileSnapshot
+
+        model = ProfileSnapshot
+    elif canonical == "informe":
+        from peseta_core.reporting import ReportJsonOutput
+
+        model = ReportJsonOutput
+    elif canonical == "mcp":
+        from peseta_core.models.mcp import McpToolResponse
+
+        model = McpToolResponse[dict[str, Any]]
+    elif canonical == "describe":
+        model = DescribeDocument
+
     if model is not None:
         return _json_schema_for(model)
     return {

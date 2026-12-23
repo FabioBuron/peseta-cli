@@ -147,6 +147,7 @@ def _finalize_combination(
     forced_strategy: TelcoStrategyKind | None,
     include_promos: bool,
     current_monthly_eur: Decimal | None,
+    max_permanence_months: int | None = None,
     requested_streaming: Sequence[str] = (),
     streaming_prices: dict[str, Decimal] | None = None,
     notes: list[str] | None = None,
@@ -196,8 +197,11 @@ def _finalize_combination(
     promo_savings = max(_ZERO, round_telco_eur(definitive_annual - first_year_total))
     effective_rank = first_year_total if include_promos else definitive_annual
 
-    max_perm = base_offer.permanence_months if base_offer is not None else 0
-    # Nota: el cálculo se hace sobre los oferta_id implicados pasados a través de notas/base
+    max_perm = (
+        max_permanence_months
+        if max_permanence_months is not None
+        else (base_offer.permanence_months if base_offer is not None else 0)
+    )
     combo_id = _build_combo_id(
         strategy,
         base_offer,
@@ -247,22 +251,28 @@ def _solve_lines_for_base(
     restrict_operator: str | None,
     global_needs_5g: bool,
     include_promos: bool,
+    standalone_cache: dict[str | None, list[TelcoTariffOffer | None]] | None = None,
 ) -> tuple[list[TelcoLineAssignment], int] | None:
     """Asigna de forma exacta cada línea móvil a slots incluidos, extra o standalone."""
     n = len(lines)
     if n == 0:
         return [], base_offer.permanence_months
 
-    standalone_best: list[TelcoTariffOffer | None] = [
-        _best_standalone_for_line(
-            req,
-            mobile_offers,
-            global_needs_5g=global_needs_5g,
-            include_promos=include_promos,
-            restrict_operator=restrict_operator,
-        )
-        for req in lines
-    ]
+    if standalone_cache is not None and restrict_operator in standalone_cache:
+        standalone_best = standalone_cache[restrict_operator]
+    else:
+        standalone_best = [
+            _best_standalone_for_line(
+                req,
+                mobile_offers,
+                global_needs_5g=global_needs_5g,
+                include_promos=include_promos,
+                restrict_operator=restrict_operator,
+            )
+            for req in lines
+        ]
+        if standalone_cache is not None:
+            standalone_cache[restrict_operator] = standalone_best
     standalone_cost: list[Decimal | None] = [
         _offer_rank_annual(o, include_promos=include_promos) if o is not None else None
         for o in standalone_best
@@ -472,9 +482,16 @@ def optimize_telco_bundle(
     excluded_networks = set(request.excluded_networks)
     if "masorange" in excluded_networks:
         excluded_networks.add("orange")
+    excluded_historical_count = 0
+    if not request.include_historical:
+        active_offers = [o for o in offers if not o.is_historical]
+        excluded_historical_count = len(offers) - len(active_offers)
+    else:
+        active_offers = list(offers)
+
     eligible = [
         o
-        for o in offers
+        for o in active_offers
         if (not request.no_permanence_only or o.permanence_months == 0)
         and _offer_matches_network_filters(
             o,
@@ -488,6 +505,7 @@ def optimize_telco_bundle(
         for o in eligible
         if o.kind in {"fiber_only", "convergent"} and o.fiber_mbps >= request.min_fiber_mbps
     ]
+    standalone_cache: dict[str | None, list[TelcoTariffOffer | None]] = {}
 
     candidates_by_id: dict[str, TelcoCombination] = {}
     evaluated = 0
@@ -510,11 +528,11 @@ def optimize_telco_bundle(
             forced_strategy=forced_strategy,
             include_promos=request.include_promos,
             current_monthly_eur=request.current_monthly_eur,
+            max_permanence_months=max_perm,
             requested_streaming=request.streaming_services,
             streaming_prices=streaming_prices,
             notes=notes,
         )
-        combo = combo.model_copy(update={"max_permanence_months": max_perm})
         prev = candidates_by_id.get(combo.combo_id)
         if prev is None or _combo_sort_key(combo) < _combo_sort_key(prev):
             candidates_by_id[combo.combo_id] = combo
@@ -617,6 +635,7 @@ def optimize_telco_bundle(
                 restrict_operator=base.operator,
                 global_needs_5g=request.requires_5g,
                 include_promos=request.include_promos,
+                standalone_cache=standalone_cache,
             )
             if same_op_solution is not None:
                 assignments, max_perm = same_op_solution
@@ -643,6 +662,7 @@ def optimize_telco_bundle(
                     restrict_operator=None,
                     global_needs_5g=request.requires_5g,
                     include_promos=request.include_promos,
+                    standalone_cache=standalone_cache,
                 )
                 if split_solution is not None:
                     assignments, max_perm = split_solution
@@ -708,6 +728,11 @@ def optimize_telco_bundle(
             f"Streaming/TV incluido en comparación (--streaming): {st_detail}. "
             "Los servicios ya incluidos en un paquete convergente suman 0,00 € adicionales."
         )
+    if excluded_historical_count > 0:
+        assumptions.append(
+            f"Excluidas {excluded_historical_count} oferta(s) histórica(s)/descatalogada(s) "
+            "del ranking vigente (usa --incluir-historicas para consultarlas)."
+        )
     if request.current_monthly_eur is None:
         assumptions.append(
             "Sin cuota mensual actual (--actual); el ahorro frente a tu factura "
@@ -715,6 +740,14 @@ def optimize_telco_bundle(
         )
 
     warnings: list[str] = []
+    if request.include_historical and any(
+        (c.fiber_offer is not None and c.fiber_offer.is_historical)
+        for c in ranked[: request.max_combinations]
+    ):
+        warnings.append(
+            "Se incluyen ofertas históricas o descatalogadas (--incluir-historicas) "
+            "que pueden no estar disponibles para nuevas altas."
+        )
     if catalog_source == "curated_fallback":
         warnings.append(
             "Catálogo telco de referencia local (curated_fallback); verifica cobertura exacta "
