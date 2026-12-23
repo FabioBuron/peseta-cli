@@ -679,10 +679,13 @@ def optimize_telco_bundle(
         ),
     ] = None,
     current_monthly_eur: float | None = None,
+    cancellation_penalty_eur: float | None = None,
+    remaining_commitment_months: int | None = None,
+    fixed_penalty: bool = False,
     top_n: int = 5,
     offline: bool = False,
 ) -> dict[str, Any]:
-    """Optimiza combinaciones de fibra, fijo, móvil y streaming en McpToolResponse."""
+    """Optimiza combinaciones de fibra, fijo, móvil, streaming y permanencia en McpToolResponse."""
     out = run_telco_optimization(
         demo=demo,
         min_fiber_mbps=min_fiber_mbps,
@@ -701,6 +704,11 @@ def optimize_telco_bundle(
         current_monthly_eur=(
             Decimal(str(current_monthly_eur)) if current_monthly_eur is not None else None
         ),
+        cancellation_penalty_eur=(
+            Decimal(str(cancellation_penalty_eur)) if cancellation_penalty_eur is not None else None
+        ),
+        remaining_commitment_months=remaining_commitment_months,
+        fixed_penalty=fixed_penalty,
         top_n=top_n,
         offline=offline,
     )

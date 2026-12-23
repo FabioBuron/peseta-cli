@@ -174,6 +174,142 @@
       "title": "TelcoCombination",
       "type": "object"
     },
+    "TelcoCommitmentAnalysis": {
+      "description": "Análisis económico de penalización por permanencia: cambiar hoy vs esperar.",
+      "properties": {
+        "best_offer_monthly_eur": {
+          "title": "Best Offer Monthly Eur",
+          "type": "string"
+        },
+        "break_even_months": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Break Even Months"
+        },
+        "cancellation_penalty_eur": {
+          "title": "Cancellation Penalty Eur",
+          "type": "string"
+        },
+        "current_monthly_eur": {
+          "title": "Current Monthly Eur",
+          "type": "string"
+        },
+        "estimated_monthly_penalty_decay_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimated Monthly Penalty Decay Eur"
+        },
+        "fixed_penalty": {
+          "default": false,
+          "title": "Fixed Penalty",
+          "type": "boolean"
+        },
+        "monthly_savings_eur": {
+          "title": "Monthly Savings Eur",
+          "type": "string"
+        },
+        "net_advantage_switch_now_vs_wait_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Net Advantage Switch Now Vs Wait Eur"
+        },
+        "proration_note": {
+          "title": "Proration Note",
+          "type": "string"
+        },
+        "recommendation": {
+          "enum": [
+            "switch_now",
+            "wait_end_of_commitment",
+            "stay_current"
+          ],
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "remaining_commitment_months": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remaining Commitment Months"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "switch_now_net_12m_eur": {
+          "title": "Switch Now Net 12M Eur",
+          "type": "string"
+        },
+        "switch_now_net_24m_eur": {
+          "title": "Switch Now Net 24M Eur",
+          "type": "string"
+        },
+        "wait_net_12m_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait Net 12M Eur"
+        },
+        "wait_net_24m_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait Net 24M Eur"
+        }
+      },
+      "required": [
+        "current_monthly_eur",
+        "best_offer_monthly_eur",
+        "monthly_savings_eur",
+        "cancellation_penalty_eur",
+        "switch_now_net_12m_eur",
+        "switch_now_net_24m_eur",
+        "recommendation",
+        "proration_note",
+        "summary"
+      ],
+      "title": "TelcoCommitmentAnalysis",
+      "type": "object"
+    },
     "TelcoLineAssignment": {
       "description": "Asignación óptima de una línea móvil del usuario a una oferta o línea adicional.",
       "properties": {
@@ -255,6 +391,18 @@
     "TelcoOptimizationRequest": {
       "description": "Parámetros de entrada para el optimizador combinatorio de telecomunicaciones.",
       "properties": {
+        "cancellation_penalty_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cancellation Penalty Eur"
+        },
         "current_monthly_eur": {
           "anyOf": [
             {
@@ -282,6 +430,11 @@
           },
           "title": "Excluded Networks",
           "type": "array"
+        },
+        "fixed_penalty": {
+          "default": false,
+          "title": "Fixed Penalty",
+          "type": "boolean"
         },
         "include_historical": {
           "default": false,
@@ -339,6 +492,20 @@
           "default": false,
           "title": "No Permanence Only",
           "type": "boolean"
+        },
+        "remaining_commitment_months": {
+          "anyOf": [
+            {
+              "maximum": 60,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remaining Commitment Months"
         },
         "requires_5g": {
           "default": false,
@@ -709,6 +876,17 @@
       ],
       "default": null,
       "title": "Catalog Updated At"
+    },
+    "commitment_analysis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TelcoCommitmentAnalysis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "degraded_mode": {
       "default": false,
