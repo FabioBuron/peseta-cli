@@ -203,6 +203,22 @@
           "title": "Lat",
           "type": "number"
         },
+        "leg_direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "outbound",
+                "return"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leg Direction"
+        },
         "lon": {
           "title": "Lon",
           "type": "number"
@@ -418,6 +434,11 @@
     "potencia_max_dc_kw": {
       "title": "Potencia Max Dc Kw",
       "type": "string"
+    },
+    "round_trip": {
+      "default": false,
+      "title": "Round Trip",
+      "type": "boolean"
     },
     "soc_inicial_pct": {
       "title": "Soc Inicial Pct",

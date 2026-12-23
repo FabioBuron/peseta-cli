@@ -78,9 +78,38 @@
           "title": "Detour Fuel L",
           "type": "string"
         },
+        "discount_applied_eur_l": {
+          "default": "0.000",
+          "title": "Discount Applied Eur L",
+          "type": "string"
+        },
         "distance_from_origin_km": {
           "title": "Distance From Origin Km",
           "type": "string"
+        },
+        "distance_straight_km": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance Straight Km"
+        },
+        "effective_price_eur_l": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Price Eur L"
         },
         "estimated_savings_eur": {
           "title": "Estimated Savings Eur",
@@ -101,6 +130,22 @@
         "lat": {
           "title": "Lat",
           "type": "number"
+        },
+        "leg_direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "outbound",
+                "return"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leg Direction"
         },
         "liters_filled": {
           "anyOf": [
@@ -133,6 +178,18 @@
         "province": {
           "title": "Province",
           "type": "string"
+        },
+        "pump_price_eur_l": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pump Price Eur L"
         },
         "rank": {
           "title": "Rank",
@@ -255,6 +312,13 @@
         }
       ],
       "default": null
+    },
+    "brand_discounts_applied": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Brand Discounts Applied",
+      "type": "object"
     },
     "brand_filter_applied": {
       "anyOf": [
@@ -383,6 +447,11 @@
       ],
       "default": null,
       "title": "Reserve Margin Pct"
+    },
+    "round_trip": {
+      "default": false,
+      "title": "Round Trip",
+      "type": "boolean"
     },
     "source": {
       "title": "Source",

@@ -402,6 +402,7 @@ def _evaluate_single_stop_decimal(
             connector_type=cand.connector_type,
             price_eur_kwh=cand.price_eur_kwh,
             price_source=cand.price_source,
+            leg_direction=cand.leg_direction,
             route_progress=cand.route_progress,
             distance_from_origin_km=cand.distance_from_origin_km,
             arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
@@ -568,6 +569,7 @@ def _build_exact_itinerary(
                 connector_type=cand.connector_type,
                 price_eur_kwh=cand.price_eur_kwh,
                 price_source=cand.price_source,
+                leg_direction=cand.leg_direction,
                 route_progress=cand.route_progress,
                 distance_from_origin_km=cand.distance_from_origin_km,
                 arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
@@ -862,6 +864,8 @@ def optimize_ev_route(
     combustion_consumption_l_100km: Decimal = Decimal("6.5"),
     combustion_price_eur_l: Decimal = Decimal("1.55"),
     max_stops: int = 5,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
     data_freshness: datetime | None = None,
     source: str = "peseta-core",
     degraded_mode: bool = False,
@@ -953,6 +957,7 @@ def optimize_ev_route(
             soc_inicial_pct=soc_inicial_pct,
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
             stops_required=0,
             arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
             total_trip_duration_min=base_duration_min,
@@ -1206,11 +1211,28 @@ def optimize_ev_route(
             "suscripción, price_source='cpo_curated'); confirma la tarifa vigente en la app."
         )
 
-    stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
-    google_itinerary = build_google_maps_multistop_url(origin, destination, stop_points)
-    apple_itinerary, apple_warning = build_apple_maps_multistop_url(
-        origin, destination, stop_points
-    )
+    if round_trip and round_trip_turnaround is not None:
+        out_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+            for s in planned_stops
+            if s.leg_direction != "return"
+        ]
+        ret_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+            for s in planned_stops
+            if s.leg_direction == "return"
+        ]
+        rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
+        google_itinerary = build_google_maps_multistop_url(origin, origin, rt_waypoints)
+        apple_itinerary, apple_warning = build_apple_maps_multistop_url(
+            origin, origin, rt_waypoints
+        )
+    else:
+        stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
+        google_itinerary = build_google_maps_multistop_url(origin, destination, stop_points)
+        apple_itinerary, apple_warning = build_apple_maps_multistop_url(
+            origin, destination, stop_points
+        )
     if apple_warning not in warnings:
         warnings.append(apple_warning)
 
@@ -1242,6 +1264,7 @@ def optimize_ev_route(
         soc_inicial_pct=soc_inicial_pct,
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=valor_tiempo_eur_h,
+        round_trip=round_trip,
         stops_required=len(planned_stops),
         arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
         total_trip_duration_min=total_trip_duration,

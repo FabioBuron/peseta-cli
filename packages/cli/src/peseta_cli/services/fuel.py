@@ -8,7 +8,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -27,10 +27,14 @@ from peseta_core.fuel import (
     FuelRouteOptimizationResult,
     FuelRouteRequest,
     GeoPoint,
+    NearbyFuelResult,
     StationCandidate,
     apply_brand_filter,
+    apply_discounts_to_candidates,
     normalize_fuel_type,
     optimize_fuel_stops,
+    optimize_nearby_fuel,
+    parse_brand_discounts,
     parse_brand_inputs,
     parse_maps_url,
     validate_brand_filter,
@@ -891,6 +895,58 @@ def _project_miteco_stations_on_corridor(
     return candidates
 
 
+def _build_round_trip_fuel_candidates(
+    *,
+    request: FuelRouteRequest,
+    stations: list[object],
+    polyline: list[tuple[float, float]],
+    dist_km: Decimal,
+    apply_side_heuristic: bool = False,
+) -> list[StationCandidate]:
+    """Proyecta estaciones sobre ida [0, D] y vuelta [D, 2D] invirtiendo sentido lateral."""
+    out_cands = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=stations,
+        polyline=polyline,
+        dist_km=dist_km,
+        apply_side_heuristic=apply_side_heuristic,
+    )
+    ret_cands = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=stations,
+        polyline=list(reversed(polyline)),
+        dist_km=dist_km,
+        apply_side_heuristic=apply_side_heuristic,
+    )
+    combined: list[StationCandidate] = []
+    for c in out_cands:
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@ida",
+                    "route_progress": (c.route_progress / Decimal("2")).quantize(Decimal("0.0001")),
+                    "leg_direction": "outbound",
+                }
+            )
+        )
+    for c in ret_cands:
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@vuelta",
+                    "distance_from_origin_km": (dist_km + c.distance_from_origin_km).quantize(
+                        Decimal("0.1")
+                    ),
+                    "route_progress": ((Decimal("1") + c.route_progress) / Decimal("2")).quantize(
+                        Decimal("0.0001")
+                    ),
+                    "leg_direction": "return",
+                }
+            )
+        )
+    return combined
+
+
 def _resolve_route_endpoints(
     *,
     request: FuelRouteRequest,
@@ -1142,15 +1198,31 @@ def _run_ors_miteco_fallback(
         miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
 
-    candidates = _project_miteco_stations_on_corridor(
-        request=request,
-        stations=list(miteco_res.stations),
-        polyline=polyline,
-        dist_km=dist_km,
-    )
+    if request.round_trip:
+        candidates = _build_round_trip_fuel_candidates(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=False,
+        )
+        eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01"))
+        eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1"))
+    else:
+        candidates = _project_miteco_stations_on_corridor(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+        )
+        eff_dist_km = dist_km
+        eff_dur_min = dur_min
     active_brand_filter = brand_filter or FuelBrandFilter()
     candidates, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
         candidates, active_brand_filter
+    )
+    candidates, discount_assumptions = apply_discounts_to_candidates(
+        candidates, request.brand_discounts
     )
 
     warnings = [
@@ -1162,8 +1234,8 @@ def _run_ors_miteco_fallback(
         origin=origin_pt,
         destination=dest_pt,
         fuel_type=request.fuel_type,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         liters_to_refuel=request.liters_to_refuel,
         consumption_l_per_100km=request.consumption_l_per_100km,
         candidates=candidates,
@@ -1180,9 +1252,13 @@ def _run_ors_miteco_fallback(
         degraded_mode=True,
         brand_filter_applied=brand_label,
         stations_excluded_by_brand=brand_excluded,
+        brand_discounts_applied=request.brand_discounts,
+        round_trip=request.round_trip,
+        round_trip_turnaround=dest_pt if request.round_trip else None,
         extra_assumptions=[
             "Desvío estimado linealmente (2x distancia al corredor ORS) sin grafo Valhalla.",
             *brand_assumptions,
+            *discount_assumptions,
         ],
         extra_warnings=warnings,
     )
@@ -1299,16 +1375,32 @@ def _run_valhalla_direct_fallback(
             "local de gasolineras. Reintenta más tarde."
         )
 
-    candidates = _project_miteco_stations_on_corridor(
-        request=request,
-        stations=list(miteco_res.stations),
-        polyline=polyline,
-        dist_km=dist_km,
-        apply_side_heuristic=True,
-    )
+    if request.round_trip:
+        candidates = _build_round_trip_fuel_candidates(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=True,
+        )
+        eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01"))
+        eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1"))
+    else:
+        candidates = _project_miteco_stations_on_corridor(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=True,
+        )
+        eff_dist_km = dist_km
+        eff_dur_min = dur_min
     active_brand_filter = brand_filter or FuelBrandFilter()
     candidates, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
         candidates, active_brand_filter
+    )
+    candidates, discount_assumptions = apply_discounts_to_candidates(
+        candidates, request.brand_discounts
     )
 
     is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
@@ -1329,7 +1421,7 @@ def _run_valhalla_direct_fallback(
     verified_count = 0
     proved_optimal = False
     verify_warnings: list[str] = []
-    if verify_detour and candidates:
+    if verify_detour and candidates and not request.round_trip:
         corridor_avg_price = (
             sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
         ).quantize(Decimal("0.0001"))
@@ -1350,6 +1442,11 @@ def _run_valhalla_direct_fallback(
             is_public_fossgis=is_public_fossgis,
             db=db,
             valhalla_http_client=valhalla_http_client,
+        )
+    elif verify_detour and request.round_trip:
+        verify_warnings.append(
+            "En modo --ida-y-vuelta se estima el desvío por calzada invertida en la vuelta "
+            "(sin verificación Valhalla por tramo)."
         )
 
     if verified_count > 0 and not verify_warnings and proved_optimal:
@@ -1410,12 +1507,17 @@ def _run_valhalla_direct_fallback(
         effective_degraded = miteco_res.degraded_mode
 
     source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+    rt_assumptions = (
+        ["Ruta ida y vuelta (A -> B -> A): sentido lateral invertido en el tramo de regreso."]
+        if request.round_trip
+        else []
+    )
     result = optimize_fuel_stops(
         origin=origin_pt,
         destination=dest_pt,
         fuel_type=request.fuel_type,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         liters_to_refuel=request.liters_to_refuel,
         consumption_l_per_100km=request.consumption_l_per_100km,
         candidates=eval_candidates,
@@ -1433,10 +1535,15 @@ def _run_valhalla_direct_fallback(
         degraded_mode=effective_degraded,
         brand_filter_applied=brand_label,
         stations_excluded_by_brand=brand_excluded,
+        brand_discounts_applied=request.brand_discounts,
+        round_trip=request.round_trip,
+        round_trip_turnaround=dest_pt if request.round_trip else None,
         extra_assumptions=[
             osm_attribution,
             detour_assumption,
+            *rt_assumptions,
             *brand_assumptions,
+            *discount_assumptions,
         ],
         extra_warnings=warnings,
     )
@@ -1462,6 +1569,9 @@ def run_fuel_optimization(
     major_brands_only: bool | None = None,
     include_brands: Sequence[str] | None = None,
     exclude_brands: Sequence[str] | None = None,
+    brand_discounts: Sequence[str] | Mapping[str, str] | None = None,
+    ignore_discounts: bool = False,
+    round_trip: bool = False,
     time_value_eur_h: Decimal = Decimal("0.00"),
     max_stops: int | None = None,
     stop_penalty_eur: Decimal = Decimal("2.00"),
@@ -1497,12 +1607,22 @@ def run_fuel_optimization(
         demo_cands, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
             list(scen.candidates), demo_brand_filter
         )
+        demo_discounts = {} if ignore_discounts else parse_brand_discounts(brand_discounts)
+        demo_cands, demo_disc_notes = apply_discounts_to_candidates(demo_cands, demo_discounts)
         result = optimize_fuel_stops(
             origin=scen.origin,
             destination=scen.destination,
             fuel_type=scen.fuel_type,
-            base_distance_km=scen.base_distance_km,
-            base_duration_min=scen.base_duration_min,
+            base_distance_km=(
+                (scen.base_distance_km * Decimal("2")).quantize(Decimal("0.01"))
+                if round_trip
+                else scen.base_distance_km
+            ),
+            base_duration_min=(
+                (scen.base_duration_min * Decimal("2")).quantize(Decimal("0.1"))
+                if round_trip
+                else scen.base_duration_min
+            ),
             liters_to_refuel=scen.liters_to_refuel,
             consumption_l_per_100km=scen.consumption_l_per_100km,
             remaining_range_km=scen.remaining_range_km,
@@ -1519,10 +1639,14 @@ def run_fuel_optimization(
             degraded_mode=False,
             brand_filter_applied=brand_label,
             stations_excluded_by_brand=brand_excluded,
+            brand_discounts_applied=demo_discounts,
+            round_trip=round_trip,
+            round_trip_turnaround=scen.destination if round_trip else None,
             extra_assumptions=[
                 "Escenario --demo 100% offline con estación en sentido contrario "
                 "y otra fuera de autonomía.",
                 *brand_assumptions,
+                *demo_disc_notes,
             ],
         )
         assert_no_pii(result.model_dump_json(), context="fuel --demo output")
@@ -1604,6 +1728,12 @@ def run_fuel_optimization(
             ),
         )
     )
+    if ignore_discounts:
+        resolved_discounts: dict[str, str] = {}
+    else:
+        resolved_discounts = dict(prof.descuentos_marca)
+        if brand_discounts:
+            resolved_discounts.update(parse_brand_discounts(brand_discounts))
 
     effective_url = maps_url
     if effective_url is not None:
@@ -1628,6 +1758,8 @@ def run_fuel_optimization(
         major_brands_only=brand_filter.major_brands_only,
         include_brands=brand_filter.include_brands,
         exclude_brands=brand_filter.exclude_brands,
+        brand_discounts=resolved_discounts,
+        round_trip=round_trip,
         time_value_eur_h=time_value_eur_h,
         max_stops=max_stops,
         stop_penalty_eur=stop_penalty_eur,
@@ -1739,7 +1871,399 @@ def run_fuel_optimization(
     dest_fb = fb_result.destination.label or "Destino"
     return FuelOptimizationBundle(
         result=fb_result,
-        scenario_label=f"{orig_fb} → {dest_fb}",
+        scenario_label=(
+            f"{orig_fb} ↔ {dest_fb} (ida y vuelta)"
+            if fb_result.round_trip
+            else f"{orig_fb} → {dest_fb}"
+        ),
         all_candidates=fb_candidates,
         qr_unicode=qr_text,
     )
+
+
+class NearbyFuelBundle(BaseModel):
+    """Paquete de resultado local (`peseta ruta cerca`) con QR opcional."""
+
+    result: NearbyFuelResult
+    qr_unicode: str | None = None
+
+
+def _build_demo_nearby_stations(location: GeoPoint, fuel_type: str) -> list[StationCandidate]:
+    """Cinco gasolineras realistas para `peseta ruta cerca --demo`."""
+    del fuel_type
+    specs = (
+        ("NB-1", "PETROPRIX", "Madrid", "Madrid", "C/ Alcalá 400", 0.012, 0.015, "1.399"),
+        ("NB-2", "REPSOL", "Madrid", "Madrid", "Paseo Castellana 120", 0.008, -0.005, "1.469"),
+        ("NB-3", "MOEVE", "Madrid", "Madrid", "Av. América 45", 0.015, 0.010, "1.489"),
+        ("NB-4", "CARREFOUR", "Madrid", "Madrid", "C.C. Los Ángeles", 0.032, -0.020, "1.439"),
+        ("NB-5", "SHELL", "Madrid", "Madrid", "C/ Arturo Soria 90", 0.022, 0.022, "1.499"),
+    )
+    out: list[StationCandidate] = []
+    for sid, rot, mun, prov, addr, dlat, dlon, price in specs:
+        lat = location.lat + dlat
+        lon = location.lon + dlon
+        straight_km = Decimal(f"{_haversine_m(location.lat, location.lon, lat, lon) / 1000.0:.2f}")
+        road_km = (straight_km * Decimal("1.25")).quantize(Decimal("0.01"))
+        extra_km = (road_km * Decimal("2")).quantize(Decimal("0.01"))
+        extra_min = (extra_km / Decimal("50") * Decimal("60")).quantize(Decimal("0.1"))
+        out.append(
+            StationCandidate(
+                station_id=sid,
+                rotulo=rot,
+                municipality=mun,
+                province=prov,
+                address=addr,
+                schedule="L-D: 24H",
+                lat=lat,
+                lon=lon,
+                price_eur_l=Decimal(price),
+                route_progress=Decimal("0"),
+                distance_from_origin_km=straight_km,
+                extra_km=extra_km,
+                extra_min=extra_min,
+            )
+        )
+    return out
+
+
+def _verify_nearby_with_valhalla(
+    *,
+    location: GeoPoint,
+    candidates: list[StationCandidate],
+    one_way_detour: bool,
+    liters: Decimal,
+    consumption: Decimal,
+    time_value_eur_h: Decimal,
+    safe_valhalla_url: str,
+    is_public_fossgis: bool,
+    db: LocalDatabase,
+    valhalla_http_client: httpx.Client | None,
+    max_calls: int = 5,
+) -> tuple[list[StationCandidate], int, list[str]]:
+    """Verifica distancias reales por carretera para el Top <=5 en `ruta cerca`."""
+    import httpx
+
+    def _score(c: StationCandidate) -> Decimal:
+        det_l = (c.extra_km / Decimal("100")) * consumption
+        return (
+            liters * c.price_eur_l
+            + det_l * c.price_eur_l
+            + (c.extra_min / Decimal("60")) * time_value_eur_h
+        )
+
+    ordered = sorted(candidates, key=lambda c: (_score(c), c.extra_km, c.station_id))
+    verified_by_id: dict[str, StationCandidate] = {}
+    warnings: list[str] = []
+    live_calls = 0
+    owns_val = valhalla_http_client is None
+    client = valhalla_http_client or httpx.Client(timeout=20.0)
+    try:
+        for cand in ordered[:max_calls]:
+            mode_tag = "1w" if one_way_detour else "2w"
+            ckey = (
+                f"nearby_detour:{mode_tag}:{safe_valhalla_url}:"
+                f"{location.lat:.5f},{location.lon:.5f}|{cand.station_id}"
+            )
+            cached = db.get_cached_route(ckey)
+            if cached is not None:
+                tot_km, tot_min, _ = cached
+            else:
+                if is_public_fossgis and valhalla_http_client is None and live_calls > 0:
+                    time.sleep(_PUBLIC_VALHALLA_DETOUR_SPACING_S)
+                pts = (
+                    [location, GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)]
+                    if one_way_detour
+                    else [
+                        location,
+                        GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo),
+                        location,
+                    ]
+                )
+                try:
+                    tot_km, tot_min, _ = _valhalla_public_route(pts, safe_valhalla_url, client)
+                    live_calls += 1
+                    db.save_route_cache(ckey, tot_km, tot_min, [])
+                except _ValhallaRateLimitedError:
+                    warnings.append(
+                        "Valhalla limitó temporalmente (HTTP 429) verificando distancias locales."
+                    )
+                    break
+                except FuelError:
+                    continue
+            verified_by_id[cand.station_id] = cand.model_copy(
+                update={"extra_km": tot_km, "extra_min": tot_min}
+            )
+    finally:
+        if owns_val:
+            client.close()
+    merged = [verified_by_id.get(c.station_id, c) for c in candidates]
+    return merged, len(verified_by_id), warnings
+
+
+def run_nearby_fuel(
+    *,
+    location_query: str | None = None,
+    demo: bool = False,
+    fuel_type: str | None = None,
+    liters_to_refuel: Decimal | None = None,
+    radius_km: Decimal = Decimal("10"),
+    consumption_l_per_100km: Decimal | None = None,
+    one_way_detour: bool = False,
+    time_value_eur_h: Decimal = Decimal("0.00"),
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: Sequence[str] | None = None,
+    exclude_brands: Sequence[str] | None = None,
+    brand_discounts: Sequence[str] | Mapping[str, str] | None = None,
+    ignore_discounts: bool = False,
+    verify_detour: bool = False,
+    top_n: int = 5,
+    include_qr: bool = True,
+    offline: bool = False,
+    use_profile: bool = True,
+    db: LocalDatabase | None = None,
+    miteco_client: MitecoClient | None = None,
+    geocoder_url: str | None = None,
+    geocoder_http_client: httpx.Client | None = None,
+    valhalla_url: str | None = None,
+    valhalla_http_client: httpx.Client | None = None,
+) -> NearbyFuelBundle:
+    """Busca y ordena gasolineras cercanas (`peseta ruta cerca`) con descuentos y desvío."""
+    import httpx
+
+    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.services.profile import load_profile_readonly
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.profile import factory_profile_snapshot
+
+    if use_profile and not demo:
+        profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
+    prof = profile_snap.profile
+
+    resolved_fuel = (
+        normalize_fuel_type(fuel_type)
+        if fuel_type is not None
+        else profile_fuel_to_core(prof.carburante)
+    )
+    resolved_liters = (
+        liters_to_refuel
+        if liters_to_refuel is not None
+        else (
+            prof.litros_repostaje
+            if profile_snap.sources.get("litros_repostaje") == "perfil"
+            else Decimal("45")
+        )
+    )
+    resolved_consumption = (
+        consumption_l_per_100km if consumption_l_per_100km is not None else prof.consumo_l_100km
+    )
+    brand_filter = validate_brand_filter(
+        FuelBrandFilter(
+            exclude_low_cost=(
+                exclude_low_cost if exclude_low_cost is not None else prof.excluir_low_cost
+            ),
+            major_brands_only=(
+                major_brands_only if major_brands_only is not None else prof.solo_primeras_marcas
+            ),
+            include_brands=(
+                parse_brand_inputs(include_brands)
+                if include_brands is not None
+                else list(prof.marcas_preferidas)
+            ),
+            exclude_brands=(
+                parse_brand_inputs(exclude_brands)
+                if exclude_brands is not None
+                else list(prof.marcas_excluidas)
+            ),
+        )
+    )
+    if ignore_discounts:
+        resolved_discounts: dict[str, str] = {}
+    else:
+        resolved_discounts = dict(prof.descuentos_marca)
+        if brand_discounts:
+            resolved_discounts.update(parse_brand_discounts(brand_discounts))
+
+    if demo:
+        loc_pt = GeoPoint(lat=40.416775, lon=-3.703790, label=location_query or "Madrid (demo)")
+        raw_cands = _build_demo_nearby_stations(loc_pt, resolved_fuel)
+        if one_way_detour:
+            raw_cands = [
+                c.model_copy(
+                    update={
+                        "extra_km": (c.extra_km / Decimal("2")).quantize(Decimal("0.01")),
+                        "extra_min": (c.extra_min / Decimal("2")).quantize(Decimal("0.1")),
+                    }
+                )
+                for c in raw_cands
+            ]
+        filtered, b_lbl, b_excl, b_notes = _filter_candidates_by_brand(raw_cands, brand_filter)
+        discounted, d_notes = apply_discounts_to_candidates(filtered, resolved_discounts)
+        res = optimize_nearby_fuel(
+            location=loc_pt,
+            fuel_type=resolved_fuel,
+            liters_to_refuel=resolved_liters,
+            consumption_l_per_100km=resolved_consumption,
+            radius_km=radius_km,
+            candidates=discounted,
+            one_way_detour=one_way_detour,
+            time_value_eur_h=time_value_eur_h,
+            top_n=top_n,
+            brand_filter_applied=b_lbl,
+            stations_excluded_by_brand=b_excl,
+            brand_discounts_applied=resolved_discounts,
+            data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
+            source="demo_nearby (offline)",
+            degraded_mode=False,
+            extra_assumptions=[*b_notes, *d_notes],
+        )
+        assert_no_pii(res.model_dump_json(), context="nearby fuel demo")
+        qr_txt = (
+            render_qr_unicode(res.best_stop.google_maps_url)
+            if (include_qr and res.best_stop is not None)
+            else None
+        )
+        return NearbyFuelBundle(result=res, qr_unicode=qr_txt)
+
+    if not location_query or not location_query.strip():
+        raise FuelError("Debes indicar una ubicación para 'peseta ruta cerca' (o usar --demo).")
+    if offline:
+        raise FuelError("La búsqueda local real requiere conexión; usa --demo para probar offline.")
+
+    database = db or LocalDatabase()
+    raw_query = location_query.strip()
+    if direct := _parse_direct_coords(raw_query):
+        loc_pt = direct
+    else:
+        cached_pt = database.get_cached_geocode(raw_query)
+        if cached_pt is not None:
+            loc_pt = cached_pt
+        else:
+            eff_geo = (
+                geocoder_url
+                if geocoder_url is not None
+                else os.environ.get("PESETA_GEOCODER_URL", _PUBLIC_GEOCODER_BASE)
+            ).strip() or _PUBLIC_GEOCODER_BASE
+            safe_geo = _validate_http_base_url(eff_geo, "PESETA_GEOCODER_URL")
+            owns_geo = geocoder_http_client is None
+            geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
+            try:
+                loc_pt = _photon_geocode(raw_query, safe_geo, geo_client)
+                database.save_geocode_cache(raw_query, loc_pt)
+            finally:
+                if owns_geo:
+                    geo_client.close()
+
+    m_client = miteco_client or MitecoClient(db=database)
+    pad_deg = max(0.08, float(radius_km) / 111.0 + 0.03)
+    if hasattr(m_client, "fetch_stations_for_corridor"):
+        miteco_res = m_client.fetch_stations_for_corridor(
+            [
+                (loc_pt.lat - pad_deg, loc_pt.lon - pad_deg),
+                (loc_pt.lat + pad_deg, loc_pt.lon + pad_deg),
+            ],
+            resolved_fuel,
+            offline=False,
+        )
+    else:
+        miteco_res = m_client.fetch_stations(offline=False)
+
+    radius_m = float(radius_km) * 1000.0
+    in_radius: list[StationCandidate] = []
+    for raw_st in miteco_res.stations:
+        price = raw_st.prices.get(resolved_fuel)
+        if price is None or price <= Decimal("0"):
+            continue
+        dist_m = _haversine_m(loc_pt.lat, loc_pt.lon, raw_st.lat, raw_st.lon)
+        if dist_m > radius_m:
+            continue
+        straight_km = Decimal(f"{dist_m / 1000.0:.2f}")
+        road_km = (straight_km * Decimal("1.25")).quantize(Decimal("0.01"))
+        extra_km = road_km if one_way_detour else (road_km * Decimal("2")).quantize(Decimal("0.01"))
+        extra_min = (extra_km / Decimal("50") * Decimal("60")).quantize(Decimal("0.1"))
+        in_radius.append(
+            StationCandidate(
+                station_id=raw_st.station_id,
+                rotulo=raw_st.rotulo,
+                municipality=raw_st.municipality,
+                province=raw_st.province,
+                address=raw_st.address,
+                schedule=raw_st.schedule,
+                lat=raw_st.lat,
+                lon=raw_st.lon,
+                price_eur_l=price,
+                route_progress=Decimal("0"),
+                distance_from_origin_km=straight_km,
+                extra_km=extra_km,
+                extra_min=extra_min,
+            )
+        )
+
+    if not in_radius:
+        raise FuelError(
+            f"No se encontraron gasolineras {resolved_fuel} en un radio de {radius_km:.1f} km "
+            f"de '{loc_pt.label or raw_query}'. Prueba a ampliar --radio-km."
+        )
+
+    filtered, b_lbl, b_excl, b_notes = _filter_candidates_by_brand(in_radius, brand_filter)
+    discounted, d_notes = apply_discounts_to_candidates(filtered, resolved_discounts)
+
+    warnings = list(miteco_res.warnings)
+    verified_count = 0
+    if verify_detour and discounted:
+        raw_val = (
+            valhalla_url
+            if valhalla_url is not None
+            else os.environ.get("PESETA_VALHALLA_URL", _PUBLIC_VALHALLA_BASE)
+        ).strip()
+        if raw_val and raw_val.lower() not in _VALHALLA_DISABLED_VALUES:
+            safe_val = _validate_http_base_url(raw_val, "PESETA_VALHALLA_URL")
+            is_pub = "valhalla1.openstreetmap.de" in safe_val.lower()
+            discounted, verified_count, v_warns = _verify_nearby_with_valhalla(
+                location=loc_pt,
+                candidates=discounted,
+                one_way_detour=one_way_detour,
+                liters=resolved_liters,
+                consumption=resolved_consumption,
+                time_value_eur_h=time_value_eur_h,
+                safe_valhalla_url=safe_val,
+                is_public_fossgis=is_pub,
+                db=database,
+                valhalla_http_client=valhalla_http_client,
+            )
+            warnings.extend(v_warns)
+
+    detour_note = (
+        f"Distancia real por carretera verificada en Valhalla ({verified_count} estación(es))."
+        if verified_count > 0
+        else "Distancia por carretera estimada (1.25x Haversine; usa --verificar-desvio "
+        "para Valhalla)."
+    )
+    res = optimize_nearby_fuel(
+        location=loc_pt,
+        fuel_type=resolved_fuel,
+        liters_to_refuel=resolved_liters,
+        consumption_l_per_100km=resolved_consumption,
+        radius_km=radius_km,
+        candidates=discounted,
+        one_way_detour=one_way_detour,
+        time_value_eur_h=time_value_eur_h,
+        top_n=top_n,
+        brand_filter_applied=b_lbl,
+        stations_excluded_by_brand=b_excl,
+        brand_discounts_applied=resolved_discounts,
+        data_freshness=miteco_res.data_freshness,
+        source=f"local:photon+{miteco_res.source}",
+        degraded_mode=miteco_res.degraded_mode,
+        extra_assumptions=[detour_note, *b_notes, *d_notes],
+        extra_warnings=warnings,
+    )
+    assert_no_pii(res.model_dump_json(), context="nearby fuel output")
+    qr_txt = (
+        render_qr_unicode(res.best_stop.google_maps_url)
+        if (include_qr and res.best_stop is not None)
+        else None
+    )
+    return NearbyFuelBundle(result=res, qr_unicode=qr_txt)

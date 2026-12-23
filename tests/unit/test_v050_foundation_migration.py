@@ -162,7 +162,7 @@ def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path
     db = LocalDatabase(db_path)
 
     assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
-    assert LocalDatabase.SCHEMA_VERSION == 9
+    assert LocalDatabase.SCHEMA_VERSION == 10
     assert {"cache_euribor", "cache_ev_chargers", "recent_analyses", "user_profile"}.issubset(
         db.list_tables()
     )
@@ -175,7 +175,7 @@ def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path
         "potencia_max_dc_kw",
         "margen_llegada_pct",
     }.issubset(cols)
-    assert len(PROFILE_FIELDS) == 17
+    assert len(PROFILE_FIELDS) == 18
     default_profile = UserProfile()
     assert default_profile.bateria_kwh is None
     assert default_profile.consumo_ev_kwh_100km is None

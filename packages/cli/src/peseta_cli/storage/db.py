@@ -154,7 +154,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 9
+    SCHEMA_VERSION = 10
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -491,6 +491,14 @@ class LocalDatabase:
                             conn.execute(
                                 f"ALTER TABLE user_profile ADD COLUMN {col_name} {col_def}"
                             )
+
+            if current_version < 10:
+                profile_cols_v10 = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+                }
+                if profile_cols_v10 and "descuentos_marca" not in profile_cols_v10:
+                    conn.execute("ALTER TABLE user_profile ADD COLUMN descuentos_marca TEXT")
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -1579,7 +1587,7 @@ class LocalDatabase:
                        bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
                        margen_llegada_pct, deposito_litros, margen_reserva_pct,
                        excluir_low_cost, solo_primeras_marcas,
-                       marcas_preferidas, marcas_excluidas,
+                       marcas_preferidas, marcas_excluidas, descuentos_marca,
                        mcp_profile_policy, updated_at
                 FROM user_profile
                 WHERE id = 1
@@ -1591,6 +1599,7 @@ class LocalDatabase:
         int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
         bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
         list_fields = {"marcas_preferidas", "marcas_excluidas"}
+        dict_fields = {"descuentos_marca"}
         raw_values: dict[str, Any] = {}
         sources: dict[str, ProfileFieldSource] = {}
         for field in PROFILE_FIELDS:
@@ -1606,6 +1615,12 @@ class LocalDatabase:
                         raw_values[field] = parsed_list if isinstance(parsed_list, list) else []
                     except json.JSONDecodeError:
                         raw_values[field] = []
+                elif field in dict_fields:
+                    try:
+                        parsed_dict = json.loads(str(val))
+                        raw_values[field] = parsed_dict if isinstance(parsed_dict, dict) else {}
+                    except json.JSONDecodeError:
+                        raw_values[field] = {}
                 else:
                     raw_values[field] = str(val)
                 sources[field] = "perfil"
@@ -1642,6 +1657,7 @@ class LocalDatabase:
         int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
         bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
         list_fields = {"marcas_preferidas", "marcas_excluidas"}
+        dict_fields = {"descuentos_marca"}
 
         with self._connection() as conn:
             existing = conn.execute(
@@ -1651,7 +1667,7 @@ class LocalDatabase:
                        bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
                        margen_llegada_pct, deposito_litros, margen_reserva_pct,
                        excluir_low_cost, solo_primeras_marcas,
-                       marcas_preferidas, marcas_excluidas,
+                       marcas_preferidas, marcas_excluidas, descuentos_marca,
                        mcp_profile_policy
                 FROM user_profile
                 WHERE id = 1
@@ -1672,6 +1688,12 @@ class LocalDatabase:
                                 merged[field] = parsed_list if isinstance(parsed_list, list) else []
                             except json.JSONDecodeError:
                                 merged[field] = []
+                        elif field in dict_fields:
+                            try:
+                                parsed_dict = json.loads(str(existing[field]))
+                                merged[field] = parsed_dict if isinstance(parsed_dict, dict) else {}
+                            except json.JSONDecodeError:
+                                merged[field] = {}
                         else:
                             merged[field] = str(existing[field])
                 if existing["mcp_profile_policy"] is not None:
@@ -1713,6 +1735,13 @@ class LocalDatabase:
                     stored_cols[field] = json.dumps(
                         list(validated_dump[field]), separators=(",", ":"), ensure_ascii=False
                     )
+                elif field in dict_fields:
+                    stored_cols[field] = json.dumps(
+                        dict(validated_dump[field]),
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
                 else:
                     stored_cols[field] = str(validated_dump[field])
             now_iso = datetime.now(UTC).isoformat()
@@ -1724,10 +1753,10 @@ class LocalDatabase:
                     bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
                     margen_llegada_pct, deposito_litros, margen_reserva_pct,
                     excluir_low_cost, solo_primeras_marcas,
-                    marcas_preferidas, marcas_excluidas,
+                    marcas_preferidas, marcas_excluidas, descuentos_marca,
                     mcp_profile_policy, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     territorio = excluded.territorio,
                     bono_social = excluded.bono_social,
@@ -1746,6 +1775,7 @@ class LocalDatabase:
                     solo_primeras_marcas = excluded.solo_primeras_marcas,
                     marcas_preferidas = excluded.marcas_preferidas,
                     marcas_excluidas = excluded.marcas_excluidas,
+                    descuentos_marca = excluded.descuentos_marca,
                     mcp_profile_policy = excluded.mcp_profile_policy,
                     updated_at = excluded.updated_at
                 """,
@@ -1767,6 +1797,7 @@ class LocalDatabase:
                     stored_cols["solo_primeras_marcas"],
                     stored_cols["marcas_preferidas"],
                     stored_cols["marcas_excluidas"],
+                    stored_cols["descuentos_marca"],
                     resolved_policy,
                     now_iso,
                 ),

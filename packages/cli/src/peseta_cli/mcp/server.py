@@ -239,6 +239,9 @@ def optimize_fuel_route(
     major_brands_only: bool | None = None,
     include_brands: list[str] | None = None,
     exclude_brands: list[str] | None = None,
+    brand_discounts: list[str] | None = None,
+    ignore_discounts: bool = False,
+    round_trip: bool = False,
     time_value_eur_h: float = 0.0,
     max_stops: int | None = None,
     stop_penalty_eur: float = 2.0,
@@ -293,6 +296,9 @@ def optimize_fuel_route(
         major_brands_only=major_brands_only,
         include_brands=include_brands,
         exclude_brands=exclude_brands,
+        brand_discounts=brand_discounts,
+        ignore_discounts=ignore_discounts,
+        round_trip=round_trip,
         time_value_eur_h=Decimal(str(time_value_eur_h)),
         max_stops=max_stops,
         stop_penalty_eur=Decimal(str(stop_penalty_eur)),
@@ -314,6 +320,80 @@ def optimize_fuel_route(
     return response.to_safe_dict()
 
 
+def find_nearby_fuel(
+    location: str | None = None,
+    demo: bool = False,
+    fuel_type: str | None = None,
+    liters: float | None = None,
+    radius_km: float = 10.0,
+    consumption_l_per_100km: float | None = None,
+    one_way_detour: bool = False,
+    time_value_eur_h: float = 0.0,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: list[str] | None = None,
+    exclude_brands: list[str] | None = None,
+    brand_discounts: list[str] | None = None,
+    ignore_discounts: bool = False,
+    verify_detour: bool = False,
+    top_n: int = 5,
+    offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """Busca y rankea gasolineras cercanas con descuentos de fidelización y desvío 2x/1x."""
+    from peseta_cli.services.fuel import run_nearby_fuel
+    from peseta_core.fuel import NearbyFuelResult
+
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    normalized_fuel = normalize_fuel_type(fuel_type) if fuel_type is not None else None
+    bundle = run_nearby_fuel(
+        location_query=location,
+        demo=demo,
+        fuel_type=normalized_fuel,
+        liters_to_refuel=Decimal(str(liters)) if liters is not None else None,
+        radius_km=Decimal(str(radius_km)),
+        consumption_l_per_100km=(
+            Decimal(str(consumption_l_per_100km)) if consumption_l_per_100km is not None else None
+        ),
+        one_way_detour=one_way_detour,
+        time_value_eur_h=Decimal(str(time_value_eur_h)),
+        exclude_low_cost=exclude_low_cost,
+        major_brands_only=major_brands_only,
+        include_brands=include_brands,
+        exclude_brands=exclude_brands,
+        brand_discounts=brand_discounts,
+        ignore_discounts=ignore_discounts,
+        verify_detour=verify_detour,
+        top_n=top_n,
+        include_qr=False,
+        offline=offline,
+        use_profile=use_profile,
+    )
+    res = bundle.result
+    return McpToolResponse[NearbyFuelResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    ).to_safe_dict()
+
+
 def optimize_ev_route(
     demo: bool = False,
     origin: str | None = None,
@@ -326,6 +406,7 @@ def optimize_ev_route(
     soc_inicial_pct: float = 80.0,
     margen_llegada_pct: int | None = None,
     valor_tiempo_eur_h: float = 0.0,
+    round_trip: bool = False,
     verify_detour: Annotated[
         bool,
         Field(
@@ -369,6 +450,7 @@ def optimize_ev_route(
         soc_inicial_pct=Decimal(str(soc_inicial_pct)),
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=Decimal(str(valor_tiempo_eur_h)),
+        round_trip=round_trip,
         include_qr=False,
         offline=offline,
         verify_detour=verify_detour,
@@ -692,6 +774,8 @@ def save_user_profile(
     marcas_preferidas: list[str] | None = None,
     marcas_excluidas: list[str] | None = None,
     limpiar_marcas: bool = False,
+    descuentos_marca: dict[str, str] | None = None,
+    limpiar_descuentos: bool = False,
     mcp_profile_policy: str | None = None,
 ) -> dict[str, Any]:
     """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
@@ -718,6 +802,8 @@ def save_user_profile(
         marcas_preferidas=marcas_preferidas,
         marcas_excluidas=marcas_excluidas,
         limpiar_marcas=limpiar_marcas,
+        descuentos_marca=descuentos_marca,
+        limpiar_descuentos=limpiar_descuentos,
         mcp_profile_policy=mcp_profile_policy,
     )
     response = McpToolResponse[ProfileSnapshot](
@@ -915,6 +1001,7 @@ def create_mcp_server() -> FastMCP:
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
     server.tool()(optimize_fuel_route)
+    server.tool()(find_nearby_fuel)
     server.tool()(optimize_ev_route)
     server.tool()(audit_insurance_policies)
     server.tool()(simulate_gas_tur)

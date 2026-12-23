@@ -748,6 +748,7 @@ def run_ev_route_optimization(
     soc_inicial_pct: Decimal = _DEFAULT_EV_SOC_INICIAL_PCT,
     margen_llegada_pct: int | None = None,
     valor_tiempo_eur_h: Decimal = Decimal("0.00"),
+    round_trip: bool = False,
     include_qr: bool = True,
     offline: bool = False,
     use_profile: bool = True,
@@ -878,6 +879,7 @@ def run_ev_route_optimization(
             soc_inicial_pct=soc_inicial_pct,
             margen_llegada_pct=resolved_margen,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
         )
     except ValueError as exc:
         raise EvRouteError(str(exc), code="INVALID_EV_PARAMS") from exc
@@ -1006,7 +1008,9 @@ def run_ev_route_optimization(
     extra_assumptions.append(osm_attribution)
 
     # Comprobar si llega con 0 paradas antes de consultar red de cargadores
-    base_trip_kwh = (dist_km / _HUNDRED) * request.consumo_ev_kwh_100km
+    eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01")) if round_trip else dist_km
+    eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1")) if round_trip else dur_min
+    base_trip_kwh = (eff_dist_km / _HUNDRED) * request.consumo_ev_kwh_100km
     initial_kwh = request.bateria_kwh * (request.soc_inicial_pct / _HUNDRED)
     arrival_soc_no_stop = (
         ((initial_kwh - base_trip_kwh) / request.bateria_kwh) * _HUNDRED
@@ -1017,8 +1021,8 @@ def run_ev_route_optimization(
         result = optimize_ev_route(
             origin=origin_pt,
             destination=dest_pt,
-            base_distance_km=dist_km,
-            base_duration_min=dur_min,
+            base_distance_km=eff_dist_km,
+            base_duration_min=eff_dur_min,
             bateria_kwh=request.bateria_kwh,
             consumo_ev_kwh_100km=request.consumo_ev_kwh_100km,
             potencia_max_dc_kw=request.potencia_max_dc_kw,
@@ -1026,6 +1030,8 @@ def run_ev_route_optimization(
             soc_inicial_pct=request.soc_inicial_pct,
             margen_llegada_pct=request.margen_llegada_pct,
             valor_tiempo_eur_h=request.valor_tiempo_eur_h,
+            round_trip=round_trip,
+            round_trip_turnaround=dest_pt if round_trip else None,
             home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
             combustion_fuel_type=prof.carburante,
             combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -1042,7 +1048,11 @@ def run_ev_route_optimization(
         dest_lbl = result.destination.label or "Destino"
         return EvRouteOptimizationBundle(
             result=result,
-            scenario_label=f"EV: {orig_lbl} → {dest_lbl}",
+            scenario_label=(
+                f"EV: {orig_lbl} ↔ {dest_lbl} (ida y vuelta)"
+                if round_trip
+                else f"EV: {orig_lbl} → {dest_lbl}"
+            ),
             all_candidates=[],
             qr_unicode=None,
         )
@@ -1056,19 +1066,62 @@ def run_ev_route_optimization(
     )
     warnings.extend(chargers_res.warnings)
 
-    candidates = _project_ev_chargers_on_corridor(
-        chargers=chargers_res.chargers,
-        polyline=polyline,
-        dist_km=dist_km,
-        corridor_radius_m=request.corridor_radius_m,
-        apply_side_heuristic=True,
-    )
+    if round_trip:
+        out_cands = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=polyline,
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
+        ret_cands = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=list(reversed(polyline)),
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
+        candidates = [
+            c.model_copy(
+                update={
+                    "charger_id": f"{c.charger_id}@ida",
+                    "route_progress": (c.route_progress / Decimal("2")).quantize(Decimal("0.0001")),
+                    "leg_direction": "outbound",
+                }
+            )
+            for c in out_cands
+        ] + [
+            c.model_copy(
+                update={
+                    "charger_id": f"{c.charger_id}@vuelta",
+                    "distance_from_origin_km": (dist_km + c.distance_from_origin_km).quantize(
+                        Decimal("0.1")
+                    ),
+                    "route_progress": ((Decimal("1") + c.route_progress) / Decimal("2")).quantize(
+                        Decimal("0.0001")
+                    ),
+                    "leg_direction": "return",
+                }
+            )
+            for c in ret_cands
+        ]
+        extra_assumptions.append(
+            "Ruta EV ida y vuelta (A -> B -> A): sentido lateral invertido en el regreso."
+        )
+    else:
+        candidates = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=polyline,
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
 
     eval_candidates = candidates
     verified_count = 0
     proved_optimal = False
     verify_warnings: list[str] = []
-    if verify_detour and candidates:
+    if verify_detour and candidates and not round_trip:
         (
             eval_candidates,
             verified_count,
@@ -1115,8 +1168,8 @@ def run_ev_route_optimization(
     result = optimize_ev_route(
         origin=origin_pt,
         destination=dest_pt,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         bateria_kwh=request.bateria_kwh,
         consumo_ev_kwh_100km=request.consumo_ev_kwh_100km,
         potencia_max_dc_kw=request.potencia_max_dc_kw,
@@ -1124,6 +1177,8 @@ def run_ev_route_optimization(
         soc_inicial_pct=request.soc_inicial_pct,
         margen_llegada_pct=request.margen_llegada_pct,
         valor_tiempo_eur_h=request.valor_tiempo_eur_h,
+        round_trip=round_trip,
+        round_trip_turnaround=dest_pt if round_trip else None,
         home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
         combustion_fuel_type=prof.carburante,
         combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -1145,7 +1200,11 @@ def run_ev_route_optimization(
     dest_lbl = result.destination.label or "Destino"
     return EvRouteOptimizationBundle(
         result=result,
-        scenario_label=f"EV: {orig_lbl} → {dest_lbl}",
+        scenario_label=(
+            f"EV: {orig_lbl} ↔ {dest_lbl} (ida y vuelta)"
+            if round_trip
+            else f"EV: {orig_lbl} → {dest_lbl}"
+        ),
         all_candidates=candidates,
         qr_unicode=qr_text,
     )

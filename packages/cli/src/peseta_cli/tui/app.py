@@ -692,6 +692,14 @@ class PesetaApp(App[None]):
                                     id="profile-marcas-excl",
                                     classes="profile-control",
                                 )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Descuentos", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="waylet:0.10,carrefour:8%",
+                                    id="profile-descuentos",
+                                    classes="profile-control",
+                                )
                 with Horizontal(id="profile-actions"):
                     yield Button("Guardar perfil", id="btn-profile-save", variant="success")
                     yield Button("Recargar", id="btn-profile-reload")
@@ -1852,6 +1860,9 @@ class PesetaApp(App[None]):
         self.query_one("#profile-brand-mode", Select).value = brand_mode
         self.query_one("#profile-marcas-pref", Input).value = ",".join(prof.marcas_preferidas)
         self.query_one("#profile-marcas-excl", Input).value = ",".join(prof.marcas_excluidas)
+        self.query_one("#profile-descuentos", Input).value = ",".join(
+            f"{k}:{v}" for k, v in sorted(prof.descuentos_marca.items())
+        )
         self._update_profile_banner(active)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -1892,6 +1903,10 @@ class PesetaApp(App[None]):
                 brand_mode_val = str(self.query_one("#profile-brand-mode", Select).value)
                 raw_pref = self.query_one("#profile-marcas-pref", Input).value.strip()
                 raw_excl = self.query_one("#profile-marcas-excl", Input).value.strip()
+                raw_disc = self.query_one("#profile-descuentos", Input).value.strip()
+                from peseta_core.fuel.brands import parse_brand_discounts
+
+                parsed_disc = parse_brand_discounts([raw_disc]) if raw_disc else {}
                 bat = Decimal(raw_bat.replace(",", ".")) if raw_bat else None
                 ev_cons = Decimal(raw_ev_cons.replace(",", ".")) if raw_ev_cons else None
                 ev_dc = Decimal(raw_ev_dc.replace(",", ".")) if raw_ev_dc else None
@@ -1918,6 +1933,7 @@ class PesetaApp(App[None]):
                     solo_primeras_marcas=major_only,
                     marcas_preferidas=[raw_pref] if raw_pref else [],
                     marcas_excluidas=[raw_excl] if raw_excl else [],
+                    descuentos_marca=parsed_disc,
                     mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
                 )
             except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:

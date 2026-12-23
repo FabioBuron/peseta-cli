@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
@@ -328,17 +329,245 @@ def apply_brand_filter(
     )
 
 
+_DISCOUNT_PRICE_QUANT = Decimal("0.001")
+_MIN_EFFECTIVE_PRICE = Decimal("0.010")
+_MAX_EUR_L_DISCOUNT = Decimal("5.00")
+_HUNDRED_DEC = Decimal("100")
+
+# Alias de programas de fidelización reales en España -> marcas canónicas MITECO.
+LOYALTY_PROGRAM_BRANDS: dict[str, tuple[str, ...]] = {
+    "WAYLET": ("REPSOL", "CAMPSA", "PETRONOR"),
+    "MOEVE GOW": ("MOEVE",),
+    "CEPSA GOW": ("MOEVE",),
+    "GOW": ("MOEVE",),
+    "MI BP": ("BP",),
+    "MIBP": ("BP",),
+    "CARREFOUR": ("CARREFOUR",),
+    "CHEQUEAHORRO": ("CARREFOUR",),
+    "CLUB GALP": ("GALP",),
+    "MUNDO GALP": ("GALP",),
+    "SHELL CLUBSMART": ("SHELL",),
+    "CLUBSMART": ("SHELL",),
+}
+
+
+class FuelDiscountValidationError(FuelBrandConflictError):
+    """Error de validación (exit 2) en descuentos de fidelización por marca."""
+
+
+@dataclass(frozen=True)
+class BrandDiscountRule:
+    """Regla compilada de descuento por programa de fidelización o marca."""
+
+    raw_key: str
+    raw_value: str
+    target_brands: tuple[str, ...]
+    kind: Literal["eur_l", "pct"]
+    amount: Decimal
+
+
+def _format_eur_l_discount(amount: Decimal) -> str:
+    txt = f"{amount:.3f}"
+    return txt[:-1] if txt.endswith("0") else txt
+
+
+def _format_pct_discount(amount: Decimal) -> str:
+    normalized = format(amount.normalize(), "f")
+    return f"{normalized}%"
+
+
+def _resolve_discount_target_brands(raw_key: str) -> tuple[str, ...]:
+    norm_key = normalize_rotulo(raw_key)
+    if not norm_key:
+        raise FuelDiscountValidationError(
+            f"Clave de descuento vacía o inválida: {raw_key!r}. Usa formato 'marca:valor'."
+        )
+    if norm_key in LOYALTY_PROGRAM_BRANDS:
+        return LOYALTY_PROGRAM_BRANDS[norm_key]
+    canon = canonicalize_brand_name(raw_key)
+    return (canon or norm_key,)
+
+
+def _parse_single_discount_value(
+    raw_key: str, raw_val: str
+) -> tuple[Literal["eur_l", "pct"], Decimal, str]:
+    cleaned = raw_val.strip().replace(" ", "").replace(",", ".")
+    if not cleaned:
+        raise FuelDiscountValidationError(
+            f"Descuento vacío para '{raw_key}'. Usa €/L (ej. 0.10) o porcentaje (ej. 8%)."
+        )
+    if cleaned.endswith("%"):
+        num_str = cleaned[:-1].strip()
+        try:
+            pct = Decimal(num_str)
+        except InvalidOperation as exc:
+            raise FuelDiscountValidationError(
+                f"Porcentaje de descuento inválido para '{raw_key}': {raw_val!r}."
+            ) from exc
+        if pct <= Decimal("0") or pct >= _HUNDRED_DEC:
+            raise FuelDiscountValidationError(
+                f"El porcentaje de descuento para '{raw_key}' debe ser > 0% y < 100% "
+                f"(recibido: {raw_val!r})."
+            )
+        return "pct", pct, _format_pct_discount(pct)
+
+    try:
+        eur_l = Decimal(cleaned)
+    except InvalidOperation as exc:
+        raise FuelDiscountValidationError(
+            f"Importe de descuento inválido para '{raw_key}': {raw_val!r}. "
+            "Usa formato 'clave:0.10' o 'clave:8%'."
+        ) from exc
+    if eur_l <= Decimal("0") or eur_l > _MAX_EUR_L_DISCOUNT:
+        raise FuelDiscountValidationError(
+            f"El descuento €/L para '{raw_key}' debe estar entre > 0 y 5.00 €/L "
+            f"(recibido: {raw_val!r})."
+        )
+    return "eur_l", eur_l, _format_eur_l_discount(eur_l)
+
+
+def parse_brand_discounts(
+    raw_items: Sequence[str] | Mapping[str, str] | None,
+) -> dict[str, str]:
+    """Parsea y valida descuentos de fidelización (`clave:valor`, €/L o %, coma decimal)."""
+    if not raw_items:
+        return {}
+    result: dict[str, str] = {}
+    if isinstance(raw_items, Mapping):
+        pairs = list(raw_items.items())
+    else:
+        pairs = []
+        for entry in raw_items:
+            if not entry or not entry.strip():
+                continue
+            # Evita partir decimales españoles (ej. 'waylet:0,08,carrefour:8%').
+            for chunk in re.split(r",(?=\s*[^,:]+:)", entry):
+                part = chunk.strip()
+                if not part:
+                    continue
+                if ":" not in part:
+                    raise FuelDiscountValidationError(
+                        f"Formato de descuento inválido: {part!r}. "
+                        "Usa 'programa_o_marca:valor' (ej. 'waylet:0.10' o 'carrefour:8%')."
+                    )
+                k, v = part.split(":", 1)
+                pairs.append((k, v))
+
+    for raw_k, raw_v in pairs:
+        key_clean = re.sub(r"\s+", "-", raw_k.strip().lower()).strip("-")
+        if not key_clean:
+            raise FuelDiscountValidationError(
+                f"Clave de descuento vacía: '{raw_k}:{raw_v}'. Usa formato 'marca:valor'."
+            )
+        _resolve_discount_target_brands(key_clean)
+        _, _, norm_val = _parse_single_discount_value(key_clean, str(raw_v))
+        result[key_clean] = norm_val
+    return result
+
+
+def compile_brand_discounts(discounts: Mapping[str, str]) -> list[BrandDiscountRule]:
+    """Compila un diccionario validado de descuentos en reglas evaluables."""
+    normalized = parse_brand_discounts(discounts)
+    rules: list[BrandDiscountRule] = []
+    for key, val in normalized.items():
+        targets = _resolve_discount_target_brands(key)
+        kind, amount, norm_val = _parse_single_discount_value(key, val)
+        rules.append(
+            BrandDiscountRule(
+                raw_key=key,
+                raw_value=norm_val,
+                target_brands=targets,
+                kind=kind,
+                amount=amount,
+            )
+        )
+    return rules
+
+
+def compute_effective_price(
+    rotulo: str,
+    pump_price_eur_l: Decimal,
+    rules: Sequence[BrandDiscountRule],
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Devuelve `(precio_poste, descuento_aplicado, precio_efectivo)` con suelo 0.010 €/L."""
+    pump = pump_price_eur_l.quantize(_DISCOUNT_PRICE_QUANT, rounding=ROUND_HALF_UP)
+    if not rules:
+        return pump, Decimal("0.000"), pump
+    rot_norm = normalize_rotulo(rotulo)
+    matched_canon, _, _ = classify_rotulo(rotulo)
+    best_discount = Decimal("0.000")
+    for rule in rules:
+        if any(_matches_brand_token(rot_norm, matched_canon, tok) for tok in rule.target_brands):
+            if rule.kind == "pct":
+                disc = (pump * rule.amount / _HUNDRED_DEC).quantize(
+                    _DISCOUNT_PRICE_QUANT, rounding=ROUND_HALF_UP
+                )
+            else:
+                disc = rule.amount.quantize(_DISCOUNT_PRICE_QUANT, rounding=ROUND_HALF_UP)
+            if disc > best_discount:
+                best_discount = disc
+    effective = max(_MIN_EFFECTIVE_PRICE, pump - best_discount).quantize(
+        _DISCOUNT_PRICE_QUANT, rounding=ROUND_HALF_UP
+    )
+    actual_discount = max(Decimal("0.000"), pump - effective).quantize(
+        _DISCOUNT_PRICE_QUANT, rounding=ROUND_HALF_UP
+    )
+    return pump, actual_discount, effective
+
+
+def apply_discounts_to_candidates(
+    candidates: Sequence[StationCandidate],
+    discounts: Mapping[str, str] | None,
+) -> tuple[list[StationCandidate], list[str]]:
+    """Aplica descuentos de fidelización a las estaciones candidatas y devuelve notas."""
+    if not discounts:
+        return list(candidates), []
+    rules = compile_brand_discounts(discounts)
+    if not rules:
+        return list(candidates), []
+    updated: list[StationCandidate] = []
+    affected = 0
+    for cand in candidates:
+        base_pump = cand.pump_price_eur_l if cand.pump_price_eur_l is not None else cand.price_eur_l
+        pump, disc, eff = compute_effective_price(cand.rotulo, base_pump, rules)
+        if disc > Decimal("0"):
+            affected += 1
+        updated.append(
+            cand.model_copy(
+                update={
+                    "pump_price_eur_l": pump,
+                    "discount_applied_eur_l": disc,
+                    "price_eur_l": eff,
+                }
+            )
+        )
+    summary = ", ".join(f"{r.raw_key}:{r.raw_value}" for r in rules)
+    notes = [
+        f"Descuentos de fidelización aplicados ({summary}; {affected}/{len(candidates)} "
+        "estación(es) beneficiada(s)): el ranking usa el precio efectivo tras descuento "
+        "(suelo 0.010 EUR/L)."
+    ]
+    return updated, notes
+
+
 __all__ = [
     "BRAND_FILTER_ASSUMPTION",
     "LOW_COST_BRANDS",
+    "LOYALTY_PROGRAM_BRANDS",
     "MAJOR_BRANDS",
+    "BrandDiscountRule",
     "BrandFilterResult",
     "FuelBrandConflictError",
     "FuelBrandFilter",
+    "FuelDiscountValidationError",
     "apply_brand_filter",
+    "apply_discounts_to_candidates",
     "canonicalize_brand_name",
     "classify_rotulo",
+    "compile_brand_discounts",
+    "compute_effective_price",
     "normalize_rotulo",
+    "parse_brand_discounts",
     "parse_brand_inputs",
     "validate_brand_filter",
 ]

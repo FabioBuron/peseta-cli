@@ -21,6 +21,7 @@ from peseta_core.fuel.models import (
     FuelRouteOptimizationResult,
     FuelType,
     GeoPoint,
+    NearbyFuelResult,
     RankedFuelStop,
     StationCandidate,
 )
@@ -147,6 +148,10 @@ def _build_ranked_stop(
             lat=cand.lat,
             lon=cand.lon,
             price_eur_l=cand.price_eur_l,
+            pump_price_eur_l=cand.pump_price_eur_l or cand.price_eur_l,
+            discount_applied_eur_l=cand.discount_applied_eur_l,
+            effective_price_eur_l=cand.price_eur_l,
+            leg_direction=cand.leg_direction,
             route_progress=cand.route_progress,
             distance_from_origin_km=cand.distance_from_origin_km,
             extra_km=cand.extra_km,
@@ -383,6 +388,9 @@ def optimize_fuel_multistop(
     degraded_mode: bool = False,
     brand_filter_applied: str | None = None,
     stations_excluded_by_brand: int = 0,
+    brand_discounts_applied: dict[str, str] | None = None,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -477,8 +485,12 @@ def optimize_fuel_multistop(
                 s.model_copy(update={"rank": idx})
                 for idx, s in enumerate(evaluated_opt[:max_optional_stops], start=1)
             ]
-        g_url = build_google_maps_multistop_url(origin, destination, ())
-        a_url, _ = build_apple_maps_multistop_url(origin, destination, ())
+        if round_trip and round_trip_turnaround is not None:
+            g_url = build_google_maps_multistop_url(origin, origin, (round_trip_turnaround,))
+            a_url, _ = build_apple_maps_multistop_url(origin, origin, (round_trip_turnaround,))
+        else:
+            g_url = build_google_maps_multistop_url(origin, destination, ())
+            a_url, _ = build_apple_maps_multistop_url(origin, destination, ())
         return FuelRouteOptimizationResult(
             origin=origin,
             destination=destination,
@@ -502,6 +514,8 @@ def optimize_fuel_multistop(
             apple_maps_itinerary_url=a_url,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
+            brand_discounts_applied=dict(brand_discounts_applied or {}),
+            round_trip=round_trip,
             corridor_avg_price_eur_l=avg_price,
             candidate_count=len(candidates),
             best_stop=optional_stops[0] if optional_stops else None,
@@ -813,6 +827,8 @@ def optimize_fuel_multistop(
             apple_maps_itinerary_url=best.apple_maps_url,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
+            brand_discounts_applied=dict(brand_discounts_applied or {}),
+            round_trip=round_trip,
             corridor_avg_price_eur_l=avg_price,
             candidate_count=len(candidates),
             best_stop=best,
@@ -854,9 +870,24 @@ def optimize_fuel_multistop(
         "si la siguiente estación alcanzable es más barata, y llena si es más cara. "
         "El combustible de los desvíos ya está incluido en 'liters_filled'."
     )
-    stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo) for s in plan_stops]
-    g_itin_url = build_google_maps_multistop_url(origin, destination, stop_points)
-    a_itin_url, _ = build_apple_maps_multistop_url(origin, destination, stop_points)
+    if round_trip and round_trip_turnaround is not None:
+        out_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo)
+            for s in plan_stops
+            if s.leg_direction != "return"
+        ]
+        ret_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo)
+            for s in plan_stops
+            if s.leg_direction == "return"
+        ]
+        rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
+        g_itin_url = build_google_maps_multistop_url(origin, origin, rt_waypoints)
+        a_itin_url, _ = build_apple_maps_multistop_url(origin, origin, rt_waypoints)
+    else:
+        stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo) for s in plan_stops]
+        g_itin_url = build_google_maps_multistop_url(origin, destination, stop_points)
+        a_itin_url, _ = build_apple_maps_multistop_url(origin, destination, stop_points)
 
     return FuelRouteOptimizationResult(
         origin=origin,
@@ -881,6 +912,8 @@ def optimize_fuel_multistop(
         apple_maps_itinerary_url=a_itin_url,
         brand_filter_applied=brand_filter_applied,
         stations_excluded_by_brand=stations_excluded_by_brand,
+        brand_discounts_applied=dict(brand_discounts_applied or {}),
+        round_trip=round_trip,
         corridor_avg_price_eur_l=avg_price,
         candidate_count=len(candidates),
         best_stop=plan_stops[0] if plan_stops else None,
@@ -919,6 +952,9 @@ def optimize_fuel_stops(
     degraded_mode: bool = False,
     brand_filter_applied: str | None = None,
     stations_excluded_by_brand: int = 0,
+    brand_discounts_applied: dict[str, str] | None = None,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -954,6 +990,9 @@ def optimize_fuel_stops(
             degraded_mode=degraded_mode,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
+            brand_discounts_applied=brand_discounts_applied,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
             extra_assumptions=extra_assumptions,
             extra_warnings=extra_warnings,
         )
@@ -1105,6 +1144,8 @@ def optimize_fuel_stops(
         apple_maps_itinerary_url=best.apple_maps_url if best is not None else None,
         brand_filter_applied=brand_filter_applied,
         stations_excluded_by_brand=stations_excluded_by_brand,
+        brand_discounts_applied=dict(brand_discounts_applied or {}),
+        round_trip=round_trip,
         corridor_avg_price_eur_l=avg_price,
         candidate_count=len(candidates),
         best_stop=best,
@@ -1117,7 +1158,136 @@ def optimize_fuel_stops(
     )
 
 
+def optimize_nearby_fuel(
+    *,
+    location: GeoPoint,
+    fuel_type: FuelType,
+    liters_to_refuel: Decimal,
+    consumption_l_per_100km: Decimal,
+    radius_km: Decimal,
+    candidates: Sequence[StationCandidate],
+    one_way_detour: bool = False,
+    time_value_eur_h: Decimal = Decimal("0.00"),
+    top_n: int = 5,
+    area_avg_price_eur_l: Decimal | None = None,
+    brand_filter_applied: str | None = None,
+    stations_excluded_by_brand: int = 0,
+    brand_discounts_applied: dict[str, str] | None = None,
+    data_freshness: datetime | None = None,
+    source: str = "peseta-core",
+    degraded_mode: bool = False,
+    extra_assumptions: Sequence[str] = (),
+    extra_warnings: Sequence[str] = (),
+) -> NearbyFuelResult:
+    """Rankea gasolineras cercanas por coste neto real (ida y vuelta 2x o solo ida)."""
+    if liters_to_refuel <= Decimal("0"):
+        raise FuelError("Los litros a repostar (--litros) deben ser mayores que 0.")
+    if consumption_l_per_100km <= Decimal("0"):
+        raise FuelError("El consumo (--consumo) debe ser mayor que 0.")
+    if radius_km <= Decimal("0"):
+        raise FuelError("El radio de búsqueda (--radio-km) debe ser mayor que 0.")
+    if top_n < 1:
+        raise FuelError("El parámetro --top debe ser mayor o igual que 1.")
+
+    detour_mode = "solo ida (1x)" if one_way_detour else "ida y vuelta (2x)"
+    assumptions = [
+        f"Búsqueda local en radio {radius_km:.1f} km desde {location.label or 'ubicación'} "
+        f"({liters_to_refuel} L, consumo {consumption_l_per_100km} L/100km, desvío {detour_mode}).",
+        f"Valor del tiempo aplicado en el desvío: {time_value_eur_h:.2f} EUR/h.",
+        *extra_assumptions,
+    ]
+    warnings = list(extra_warnings)
+
+    if not candidates:
+        raise FuelError(
+            f"No se encontraron gasolineras {fuel_type} en un radio de {radius_km:.1f} km. "
+            "Prueba a ampliar --radio-km o relajar los filtros de marca."
+        )
+
+    avg_price = (
+        area_avg_price_eur_l.quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
+        if area_avg_price_eur_l is not None
+        else (
+            sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
+        ).quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
+    )
+
+    evaluated: list[RankedFuelStop] = []
+    for cand in candidates:
+        stop_pt = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)
+        detour_fuel_l = ((cand.extra_km / _HUNDRED) * consumption_l_per_100km).quantize(
+            _LITERS_QUANT, rounding=ROUND_HALF_UP
+        )
+        refuel_cost_eur = round_eur(liters_to_refuel * cand.price_eur_l)
+        detour_fuel_cost_eur = round_eur(detour_fuel_l * cand.price_eur_l)
+        time_penalty_eur = round_eur((cand.extra_min / _SIXTY) * time_value_eur_h)
+        net_cost_eur = refuel_cost_eur + detour_fuel_cost_eur + time_penalty_eur
+        baseline_eur = round_eur(liters_to_refuel * avg_price)
+        estimated_savings_eur = round_eur(baseline_eur - net_cost_eur)
+        google_url = build_google_maps_multistop_url(location, stop_pt, ())
+        apple_url, apple_warn = build_apple_maps_multistop_url(location, stop_pt, ())
+        if apple_warn not in warnings:
+            warnings.append(apple_warn)
+        evaluated.append(
+            RankedFuelStop(
+                rank=0,
+                station_id=cand.station_id,
+                rotulo=cand.rotulo,
+                municipality=cand.municipality,
+                province=cand.province,
+                address=cand.address,
+                schedule=cand.schedule,
+                lat=cand.lat,
+                lon=cand.lon,
+                price_eur_l=cand.price_eur_l,
+                pump_price_eur_l=cand.pump_price_eur_l or cand.price_eur_l,
+                discount_applied_eur_l=cand.discount_applied_eur_l,
+                effective_price_eur_l=cand.price_eur_l,
+                distance_straight_km=cand.distance_from_origin_km,
+                route_progress=cand.route_progress,
+                distance_from_origin_km=cand.distance_from_origin_km,
+                extra_km=cand.extra_km,
+                extra_min=cand.extra_min,
+                refuel_cost_eur=refuel_cost_eur,
+                detour_fuel_l=detour_fuel_l,
+                detour_fuel_cost_eur=detour_fuel_cost_eur,
+                time_penalty_eur=time_penalty_eur,
+                net_cost_eur=net_cost_eur,
+                estimated_savings_eur=estimated_savings_eur,
+                google_maps_url=google_url,
+                apple_maps_url=apple_url,
+            )
+        )
+
+    evaluated.sort(key=lambda s: (s.net_cost_eur, s.extra_km, s.extra_min, s.station_id))
+    ranked = [
+        s.model_copy(update={"rank": idx}) for idx, s in enumerate(evaluated[:top_n], start=1)
+    ]
+    return NearbyFuelResult(
+        location=location,
+        fuel_type=fuel_type,
+        liters_to_refuel=liters_to_refuel,
+        consumption_l_per_100km=consumption_l_per_100km,
+        radius_km=radius_km,
+        one_way_detour=one_way_detour,
+        time_value_eur_h=time_value_eur_h,
+        brand_filter_applied=brand_filter_applied,
+        stations_excluded_by_brand=stations_excluded_by_brand,
+        brand_discounts_applied=dict(brand_discounts_applied or {}),
+        area_avg_price_eur_l=avg_price,
+        candidate_count=len(candidates),
+        best_stop=ranked[0] if ranked else None,
+        stops=ranked,
+        data_freshness=data_freshness,
+        source=source,
+        degraded_mode=degraded_mode,
+        assumptions=assumptions,
+        warnings=list(dict.fromkeys(warnings)),
+    )
+
+
 __all__ = [
     "optimize_fuel_multistop",
     "optimize_fuel_stops",
+    "optimize_nearby_fuel",
 ]
