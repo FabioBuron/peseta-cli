@@ -2,6 +2,16 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.5.1] — 2026-12-23
+
+### Cambiado
+- **Descarga paralela acotada de MITECO REVE (`max_workers=4`):** `_fetch_from_reve` usa `ThreadPoolExecutor(max_workers=4)` y `httpx.Limits` cuando el cliente es propio (mantiene ejecución secuencial si se inyecta `http_client`), fusionando resultados en orden determinista `0..N-1` y abortando inmediatamente las cajas pendientes con `threading.Event` ante `HTTP 429`.
+- **Benchmark EV 30 rutas actualizado** ([`docs/EV_BENCHMARK_30_ROUTES.md`](docs/EV_BENCHMARK_30_ROUTES.md)): mediana en frío **`33.183,6 ms → 6.045,2 ms` (`-81,8%`, `5,5×`)**, `EV-09 Palencia → Madrid` **`38.010,0 → 6.327,7 ms` (`-83,4%`)**, `EV-14 Bilbao → Zaragoza` **`68.370,1 → 4.504,3 ms` (`-93,4%`)**, `EV-29 Bilbao → Málaga` **`93.736,9 → 23.071,6 ms` (`-75,4%`)**, **`30/30` OK**, **`0` HTTP 429**, cobertura `reve_live` **`51/52` (`98,1%`)** y `bench.db` **`548.864 B` (`536,0 KiB`)**.
+- **Bump de versión a `0.5.1`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.5.1,<0.6.0`, `__version__`, `uv.lock`, `docs/RELEASE_NOTES_v0.5.1.md`, `README.md` y READMEs de PyPI (`RelLinks=0`).
+
+### Corregido
+- **Sobretroceado por densidad de vértices en `_build_corridor_tiles`:** se elimina `(len(polyline) // 80) + 1` (que saturaba siempre a `14` cajas en rutas con `~3.000` puntos de Valhalla y solapaba tramos urbanos). Ahora `tile_count` escala únicamente por distancia real acumulada (`ceil(route_km / 90.0)`, mín. `4` si `span > 1.2°`) y particiona equitativamente con `bisect_left` sobre kilómetros acumulados.
+
 ## [0.5.0] — 2026-12-23
 
 ### Añadido

@@ -197,7 +197,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.5.0"},
+                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.5.1"},
                 },
             }
         )

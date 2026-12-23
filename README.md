@@ -146,7 +146,7 @@ Generadas de forma reproducible con [`scripts/generate_screenshots.py`](scripts/
 - **Profundización en Luz, Telco y Seguros:** batería virtual solar (`--bateria-virtual`, separada del tope RD 244/2019 y bloqueada en PVPC), cruce doméstico EV en P3 valle (`--km-mensuales-ev`), catálogo telco auditado (**17 operadores / 106 ofertas**) con DP de **streaming** (`--streaming`) y guardia histórica Silbö, auditoría multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE`), **directorio verificado de 14 aseguradoras** (`peseta seguros directorio`) y cartas art. 22.3 LCS + DGSFP.
 - **SQLite v8, 15 tools MCP, 13 JSON Schemas y 8 capturas SVG:** `peseta informe` real consolidando los 6 verticales desde SQLite (`< 1 MB`, `0` PII), suite adversarial de PII/parsers y E2E Textual Pilot sobre las 7 pestañas.
 
-Detalle completo en [`docs/RELEASE_NOTES_v0.5.0.md`](docs/RELEASE_NOTES_v0.5.0.md) e informe técnico en [`docs/DEEP_OPT_REPORT_v0.5.0.md`](docs/DEEP_OPT_REPORT_v0.5.0.md) (previos: [`v0.4.0`](docs/RELEASE_NOTES_v0.4.0.md), [`v0.3.1`](docs/RELEASE_NOTES_v0.3.1.md) y [`HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md)).
+Detalle completo en [`docs/RELEASE_NOTES_v0.5.1.md`](docs/RELEASE_NOTES_v0.5.1.md) (previos: [`v0.5.0`](docs/RELEASE_NOTES_v0.5.0.md), [`v0.4.0`](docs/RELEASE_NOTES_v0.4.0.md), [`v0.3.1`](docs/RELEASE_NOTES_v0.3.1.md)) e informe técnico en [`docs/DEEP_OPT_REPORT_v0.5.0.md`](docs/DEEP_OPT_REPORT_v0.5.0.md) y [`HARD_EVAL_REPORT_v0.3.1.md`](docs/HARD_EVAL_REPORT_v0.3.1.md).
 
 ## Referencia CLI (6 verticales + Perfil + Informe + MCP)
 
@@ -242,7 +242,7 @@ uv run --all-packages --extra ai --group evals --with https://github.com/explosi
   - [docs/EV_BENCHMARK_30_ROUTES.md](docs/EV_BENCHMARK_30_ROUTES.md): benchmark empírico de 30 rutas EV reales en España (`scripts/benchmark_ev_routes.py`).
   - [docs/HARD_EVAL_REPORT_v0.3.1.md](docs/HARD_EVAL_REPORT_v0.3.1.md): informe técnico de hardening `v0.3.1` y auditoría forense del catálogo CNMC en vivo.
   - [docs/DEEP_OPT_REPORT_v0.5.0.md](docs/DEEP_OPT_REPORT_v0.5.0.md): informe ejecutivo de optimización profunda y QA ciega `v0.5.0`.
-  - [docs/RELEASE_NOTES_v0.5.0.md](docs/RELEASE_NOTES_v0.5.0.md) (previos: [v0.4.0](docs/RELEASE_NOTES_v0.4.0.md), [v0.3.1](docs/RELEASE_NOTES_v0.3.1.md), [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
+  - [docs/RELEASE_NOTES_v0.5.1.md](docs/RELEASE_NOTES_v0.5.1.md) (previos: [v0.5.0](docs/RELEASE_NOTES_v0.5.0.md), [v0.4.0](docs/RELEASE_NOTES_v0.4.0.md), [v0.3.1](docs/RELEASE_NOTES_v0.3.1.md), [v0.3.0](docs/RELEASE_NOTES_v0.3.0.md), [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md)): notas de lanzamiento e instalación con `uvx`.
   - [docs/DEPLOY_COOLIFY_HTTPS.md](docs/DEPLOY_COOLIFY_HTTPS.md): override Compose opcional para exponer `peseta-server` tras HTTPS en Coolify.
   - [docs/PYPI_TRUSTED_PUBLISHING.md](docs/PYPI_TRUSTED_PUBLISHING.md): configuración exacta de Trusted Publishing (OIDC) para `peseta-core` y `peseta`.
   - [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): auditoría Red-Team, pruebas adversariales PII, `bandit -ll` y `pip-audit`.
@@ -278,6 +278,7 @@ peseta-cli/
 │   ├── DEEP_OPT_REPORT_v0.5.0.md
 │   ├── RELEASE_NOTES_v0.4.0.md
 │   ├── RELEASE_NOTES_v0.5.0.md
+│   ├── RELEASE_NOTES_v0.5.1.md
 │   └── SECURITY_AUDIT.md
 ├── evals/                 # Generador, Golden Dataset (6 PDFs), runner y RESULTS.md
 ├── tests/                 # Suite unitaria/propiedades/Pilot/adversarial PII, integración live y evals
