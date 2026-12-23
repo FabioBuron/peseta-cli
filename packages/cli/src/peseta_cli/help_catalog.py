@@ -339,6 +339,28 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Muestra únicamente la tarifa regulada PVPC.",
             ),
             ParamHelpSpec(
+                name="incluir_locales",
+                kind="option",
+                flags=("--incluir-locales",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Incluye ofertas CNMC restringidas a otras provincias/territorios.",
+            ),
+            ParamHelpSpec(
+                name="excedentes_kwh",
+                kind="option",
+                flags=("--excedentes-kwh",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
+            ),
+            ParamHelpSpec(
                 name="json",
                 kind="option",
                 flags=("--json",),
@@ -583,6 +605,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Muestra únicamente la tarifa regulada TUR (BOE).",
+            ),
+            ParamHelpSpec(
+                name="incluir_locales",
+                kind="option",
+                flags=("--incluir-locales",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Incluye ofertas CNMC restringidas a otras provincias/territorios.",
             ),
             ParamHelpSpec(
                 name="offline",
@@ -1359,22 +1392,25 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         autodetected_formats=(
             "Salida Markdown directa en stdout, archivo --salida o JSON --json.",
         ),
-        profile_integration="Modo consolidado --demo reproduce escenario determinista offline.",
+        profile_integration=(
+            "Sin --demo consolida las últimas ejecuciones no-demo guardadas en SQLite "
+            "`recent_analyses` (luz, gas, ruta, telco, seguros)."
+        ),
         privacy_and_fallback=(
             "Verifica assert_no_pii antes de devolver o escribir en disco cualquier informe.",
         ),
         examples=(
-            ("Imprimir informe Markdown consolidado en stdout", "peseta informe --demo"),
+            ("Generar informe consolidado real desde SQLite", "peseta informe"),
+            ("Imprimir informe Markdown consolidado demo en stdout", "peseta informe --demo"),
             (
-                "Guardar informe consolidado en disco",
-                "peseta informe --demo --salida ./ahorro.md",
+                "Guardar informe consolidado en disco o JSON",
+                "peseta informe --json --salida ./ahorro.md",
             ),
-            ("Obtener totales y Markdown envueltos en JSON", "peseta informe --demo --json"),
         ),
         exit_codes=(
             (0, "Informe generado y verificado sin PII."),
             (1, "Error escribiendo el archivo o verificando privacidad."),
-            (2, "Falta --demo."),
+            (2, "No hay análisis recientes en SQLite y no se indicó --demo."),
         ),
         params=(
             ParamHelpSpec(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
 import re
@@ -744,6 +745,41 @@ def render_qr_unicode(url: str, *, compact_border: int = 1) -> str:
     return buf.getvalue().rstrip("\n")
 
 
+def _save_recent_fuel_analysis(
+    database: LocalDatabase,
+    result: FuelRouteOptimizationResult,
+) -> None:
+    """Persiste el ahorro puntual por ruta (NO anualizado) en recent_analyses."""
+    route_sav = (
+        max(Decimal("0.00"), result.best_stop.estimated_savings_eur)
+        if result.best_stop is not None
+        else Decimal("0.00")
+    )
+    summary_payload = {
+        "fuel_type": result.fuel_type,
+        "base_distance_km": str(result.base_distance_km),
+        "liters_to_refuel": str(result.liters_to_refuel),
+        "best_stop_rotulo": result.best_stop.rotulo if result.best_stop else None,
+        "best_stop_municipality": result.best_stop.municipality if result.best_stop else None,
+        "best_stop_price_eur_l": str(result.best_stop.price_eur_l) if result.best_stop else None,
+        "best_stop_net_cost_eur": str(result.best_stop.net_cost_eur) if result.best_stop else None,
+        "route_savings_eur": str(route_sav),
+        "unit": "EUR/ruta",
+        "annualized": False,
+        "data_freshness": result.data_freshness.isoformat() if result.data_freshness else None,
+    }
+    database.save_recent_analysis(
+        "ruta",
+        source=result.source,
+        degraded_mode=result.degraded_mode,
+        estimated_annual_savings_eur=route_sav,
+        summary_label=(
+            f"Ruta {result.fuel_type} ({result.base_distance_km} km, ahorro puntual por ruta)"
+        ),
+        payload_json=json.dumps(summary_payload, separators=(",", ":"), ensure_ascii=False),
+    )
+
+
 def expand_maps_short_url(url: str, *, http_client: httpx.Client | None = None) -> str:
     """Sigue redirecciones HTTP de enlaces cortos de Maps validando anti-SSRF en cada salto."""
     from peseta_cli.clients.maps_resolver import resolve_short_maps_url
@@ -1282,6 +1318,8 @@ def run_fuel_optimization(
         try:
             vps_result = active_vps.optimize_fuel_route(request)
             assert_no_pii(vps_result.model_dump_json(), context="fuel VPS output")
+            vps_db = db or LocalDatabase()
+            _save_recent_fuel_analysis(vps_db, vps_result)
             qr_text = (
                 render_qr_unicode(vps_result.best_stop.google_maps_url)
                 if (include_qr and vps_result.best_stop is not None)
@@ -1354,6 +1392,7 @@ def run_fuel_optimization(
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
+    _save_recent_fuel_analysis(database, fb_result)
     qr_text = (
         render_qr_unicode(fb_result.best_stop.google_maps_url)
         if (include_qr and fb_result.best_stop is not None)

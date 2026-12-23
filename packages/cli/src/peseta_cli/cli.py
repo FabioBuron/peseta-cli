@@ -509,9 +509,10 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
     proj = " (proyección anual)" if out.is_annual_projection else ""
     console.print(f"[bold cyan]{bundle.profile_label}[/bold cyan]")
     fresh = out.catalog_updated_at.strftime("%Y-%m-%d") if out.catalog_updated_at else "N/D"
+    geo_txt = f" · REE geo_id={out.ree_geo_id}" if out.ree_geo_id is not None else ""
     console.print(
-        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory})"
-        f" · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
+        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory}"
+        f"{geo_txt}) · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
     )
     console.print(
         f"Gasto base: [bold]{report.baseline_total_eur:.2f} EUR[/bold] · "
@@ -561,6 +562,13 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
         f"Potencia ({power.confidence}) {power_sav:.2f} EUR = "
         f"[bold]{combined_sav:.2f} EUR/año[/bold]"
     )
+    if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
+        sim_best = out.best_simulation
+        console.print(
+            f"Excedentes solares (RD 244/2019): {sim_best.surplus_kwh:.2f} kWh · "
+            f"Compensación aplicada: [bold green]-{sim_best.surplus_compensation_eur:.2f} EUR"
+            "[/bold green]"
+        )
     if out.catalog_source == "cnmc_live":
         console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
 
@@ -592,6 +600,8 @@ def _execute_electricity(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
+    excedentes_kwh: Decimal = Decimal("0"),
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
@@ -653,13 +663,14 @@ def _execute_electricity(
             hint="Indica enteros positivos (ej. --dias 30 --top 10).",
             json_output=json_output,
         )
-    for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual):
+    for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual, excedentes_kwh):
         if val is not None and val < Decimal("0"):
             _fail(
-                "Los consumos en kWh y el importe actual no pueden ser negativos.",
+                "Los consumos en kWh, excedentes solares y el importe actual no pueden ser "
+                "negativos.",
                 code=2,
                 error_code="INVALID_PARAMETER",
-                hint="Revisa --kwh-p1/--kwh-p2/--kwh-p3 y --importe-actual.",
+                hint="Revisa --kwh-p1/--kwh-p2/--kwh-p3, --excedentes-kwh y --importe-actual.",
                 json_output=json_output,
             )
 
@@ -691,6 +702,8 @@ def _execute_electricity(
             top_n=top_n,
             sin_permanencia=sin_permanencia,
             solo_regulada=solo_regulada,
+            incluir_locales=incluir_locales,
+            excedentes_kwh=excedentes_kwh,
             ai_provider=provider,
             ai_model=model,
         )
@@ -847,6 +860,20 @@ def luz_command(
         bool,
         typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada PVPC."),
     ] = False,
+    incluir_locales: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-locales",
+            help="Incluye tarifas CNMC restringidas a otras provincias o territorios.",
+        ),
+    ] = False,
+    excedentes_kwh: Annotated[
+        Decimal,
+        typer.Option(
+            "--excedentes-kwh",
+            help="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
+        ),
+    ] = Decimal("0"),
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
@@ -899,6 +926,8 @@ def luz_command(
         top_n=top,
         sin_permanencia=sin_permanencia,
         solo_regulada=solo_regulada,
+        incluir_locales=incluir_locales,
+        excedentes_kwh=excedentes_kwh,
         demo=demo,
         json_output=json_output,
         offline=offline,
@@ -1685,6 +1714,7 @@ def _execute_gas(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
     offline: bool = False,
     demo: bool = False,
     json_output: bool = False,
@@ -1770,6 +1800,7 @@ def _execute_gas(
             top_n=top_n,
             sin_permanencia=sin_permanencia,
             solo_regulada=solo_regulada,
+            incluir_locales=incluir_locales,
             ai_provider=provider,
             ai_model=model,
         )
@@ -1895,6 +1926,13 @@ def gas_main_command(
         bool,
         typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada TUR (BOE)."),
     ] = False,
+    incluir_locales: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-locales",
+            help="Incluye tarifas CNMC restringidas a otras provincias o territorios.",
+        ),
+    ] = False,
     offline: Annotated[
         bool,
         typer.Option(
@@ -1948,6 +1986,7 @@ def gas_main_command(
         top_n=top,
         sin_permanencia=sin_permanencia,
         solo_regulada=solo_regulada,
+        incluir_locales=incluir_locales,
         offline=offline,
         demo=demo,
         json_output=json_output,
@@ -3011,79 +3050,36 @@ def audit_insurance_command(
 
 
 def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> None:
-    if not demo:
-        _fail(
-            "Indica --demo para generar el informe consolidado.",
-            code=2,
-            error_code="MISSING_INPUT",
-            hint="Usa 'peseta informe --demo' (o '--informe-md' en cada comando individual).",
-            json_output=json_output,
-        )
-
-    from peseta_cli.services.electricity import run_electricity_simulation
-    from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_cli.services.gas import run_gas_simulation
-    from peseta_cli.services.insurance import (
-        run_insurance_audit,
-        run_insurance_renewal_comparison,
-    )
-    from peseta_cli.services.telco import run_telco_optimization
+    from peseta_cli.services.report import EmptyReportError, generate_executive_report
     from peseta_core.electricity import ElectricityError
     from peseta_core.fuel import FuelError
     from peseta_core.gas import GasError
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
-    from peseta_core.reporting import (
-        ReportJsonOutput,
-        _electricity_savings,
-        _fuel_savings,
-        _gas_savings,
-        _insurance_savings,
-        _telco_savings,
-        render_markdown_report,
-    )
     from peseta_core.telco import TelcoError
 
     try:
-        elec_bundle = run_electricity_simulation(demo=True)
-        gas_bundle = run_gas_simulation(demo=True)
-        fuel_bundle = run_fuel_optimization(demo=True, include_qr=False)
-        ins_bundle = run_insurance_audit(demo=True)
-        ins_renewal = run_insurance_renewal_comparison(demo=True)
-        telco_out = run_telco_optimization(demo=True)
-        markdown = render_markdown_report(
-            electricity=elec_bundle.output,
-            gas=gas_bundle.output,
-            fuel=fuel_bundle.result,
-            insurance=ins_bundle.result,
-            telco=telco_out,
-            insurance_renewal=ins_renewal,
-        )
+        payload = generate_executive_report(demo=demo, output=output)
         if output is not None:
-            _write_markdown_report(output, markdown)
+            _write_markdown_report(output, payload.markdown)
             if not json_output:
                 typer.echo(f"Informe Markdown guardado en: {output}")
                 return
         if json_output:
-            elec_sav = _electricity_savings(elec_bundle.output)
-            gas_sav = _gas_savings(gas_bundle.output)
-            ins_sav = _insurance_savings(ins_bundle.result)
-            telco_sav = _telco_savings(telco_out)
-            fuel_sav = _fuel_savings(fuel_bundle.result)
-            payload = ReportJsonOutput(
-                demo=True,
-                saved_to=str(output) if output is not None else None,
-                total_annual_savings_eur=elec_sav + gas_sav + ins_sav + telco_sav,
-                electricity_savings_eur=elec_sav,
-                gas_savings_eur=gas_sav,
-                insurance_savings_eur=ins_sav,
-                telco_savings_eur=telco_sav,
-                fuel_route_savings_eur=fuel_sav,
-                markdown=markdown,
-            )
             sys.stdout.write(payload.model_dump_json(indent=2) + "\n")
         else:
-            sys.stdout.write(markdown)
+            sys.stdout.write(payload.markdown)
+    except EmptyReportError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="EMPTY_REPORT_HISTORY",
+            hint=(
+                "Ejecuta primero una vertical (`peseta luz`, `gas`, `ruta`, `telco` o "
+                "`seguros`) o usa 'peseta informe --demo'."
+            ),
+            json_output=json_output,
+        )
     except (
         ElectricityError,
         GasError,

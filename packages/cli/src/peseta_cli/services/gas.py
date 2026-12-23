@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
+from peseta_core.cnmc import is_offer_allowed_for_location, resolve_territory_label
 from peseta_core.data import load_curated_gas_catalog, load_demo_profile
 from peseta_core.electricity.calendar import MADRID_TZ
 from peseta_core.gas import (
@@ -175,6 +177,7 @@ def run_gas_simulation(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -401,6 +404,33 @@ def run_gas_simulation(
             catalog_source = cnmc_res.catalog_source
             updated_dt = cnmc_res.data_freshness or updated_dt
 
+    user_terr_label = resolve_territory_label(
+        postal_code=resolved_cp,
+        territory=territorio or profile_snap.profile.territorio,
+    )
+    if not incluir_locales:
+        kept_gas: list[GasTariff] = []
+        filtered_out_local = 0
+        for tariff in active_tariffs:
+            if is_offer_allowed_for_location(
+                is_local_only=tariff.is_local_only,
+                territorial_scope=tariff.territorial_scope,
+                allowed_territories=tariff.allowed_territories,
+                allowed_provinces=tariff.allowed_provinces,
+                postal_code=resolved_cp,
+                territory_label=user_terr_label,
+            ):
+                kept_gas.append(tariff)
+            else:
+                filtered_out_local += 1
+        active_tariffs = kept_gas
+        if filtered_out_local > 0:
+            extra_assumptions.append(
+                f"Filtro territorial (CP {resolved_cp} / {user_terr_label}): "
+                f"{filtered_out_local} oferta(s) local(es)/restringida(s) excluida(s) "
+                "(usa --incluir-locales para incluirlas)."
+            )
+
     assumptions = [
         f"Catálogo TUR BOE + mercado libre '{source_label}' "
         "(orden fijo + variable + IEH + contador).",
@@ -448,6 +478,47 @@ def run_gas_simulation(
         filtered_out = filtered_out.model_copy(update={"warnings": deduped_warnings})
 
     assert_no_pii(filtered_out.model_dump_json(), context="gas simulation output")
+
+    gas_sav_annual = (
+        max(Decimal("0.00"), filtered_out.best_offer.savings_annual_eur)
+        if filtered_out.best_offer is not None
+        else Decimal("0.00")
+    )
+    gas_summary_payload = {
+        "territory": filtered_out.territory,
+        "current_toll": filtered_out.current_toll,
+        "inferred_toll": filtered_out.inferred_toll,
+        "billing_days": filtered_out.billing_days,
+        "total_kwh": str(filtered_out.total_kwh),
+        "annualized_kwh": str(filtered_out.annualized_kwh),
+        "baseline_annualized_eur": str(filtered_out.baseline_annualized_eur),
+        "best_offer_marketer": (
+            filtered_out.best_offer.marketer if filtered_out.best_offer else None
+        ),
+        "best_offer_name": (
+            filtered_out.best_offer.tariff_name if filtered_out.best_offer else None
+        ),
+        "best_offer_annual_eur": (
+            str(filtered_out.best_offer.annualized_eur) if filtered_out.best_offer else None
+        ),
+        "tur_offer_annual_eur": (
+            str(filtered_out.tur_offer.annualized_eur) if filtered_out.tur_offer else None
+        ),
+        "data_freshness": (
+            filtered_out.data_freshness.isoformat() if filtered_out.data_freshness else None
+        ),
+    }
+    database.save_recent_analysis(
+        "gas",
+        source=filtered_out.source,
+        degraded_mode=filtered_out.degraded_mode,
+        estimated_annual_savings_eur=gas_sav_annual,
+        summary_label=(
+            f"Gas {filtered_out.current_toll} ({user_terr_label}, {filtered_out.billing_days}d)"
+        ),
+        payload_json=json.dumps(gas_summary_payload, separators=(",", ":"), ensure_ascii=False),
+    )
+
     return GasSimulationBundle(
         output=filtered_out,
         simulations_by_offer=sims_by_offer,
