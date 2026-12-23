@@ -92,6 +92,7 @@ def test_cli_validation_and_error_exit_codes_without_raw_tracebacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Entradas negativas devuelven código 2 y errores previsibles código 1, sin tracebacks."""
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "empty_hardening.db"))
     runner = CliRunner()
 
     invalid_code2_cases: list[list[str]] = [

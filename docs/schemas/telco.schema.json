@@ -62,6 +62,13 @@
           "title": "First Year Total Eur",
           "type": "string"
         },
+        "included_streaming": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Included Streaming",
+          "type": "array"
+        },
         "landline_addon_eur_month": {
           "default": "0.00",
           "title": "Landline Addon Eur Month",
@@ -118,6 +125,18 @@
           "default": null,
           "title": "Savings Vs Current Annual Eur"
         },
+        "standalone_streaming_eur_month": {
+          "default": "0.00",
+          "title": "Standalone Streaming Eur Month",
+          "type": "string"
+        },
+        "standalone_streaming_services": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Standalone Streaming Services",
+          "type": "array"
+        },
         "strategy": {
           "enum": [
             "convergent_single",
@@ -129,6 +148,11 @@
         },
         "strategy_label": {
           "title": "Strategy Label",
+          "type": "string"
+        },
+        "streaming_discount_applied_eur_month": {
+          "default": "0.00",
+          "title": "Streaming Discount Applied Eur Month",
           "type": "string"
         }
       },
@@ -250,7 +274,9 @@
               "orange",
               "vodafone",
               "masorange",
-              "digi"
+              "digi",
+              "adamo",
+              "avatel"
             ],
             "type": "string"
           },
@@ -295,7 +321,9 @@
               "orange",
               "vodafone",
               "masorange",
-              "digi"
+              "digi",
+              "adamo",
+              "avatel"
             ],
             "type": "string"
           },
@@ -316,6 +344,21 @@
           "default": false,
           "title": "Single Operator Only",
           "type": "boolean"
+        },
+        "streaming_services": {
+          "items": {
+            "enum": [
+              "netflix",
+              "dazn",
+              "prime",
+              "max",
+              "disney",
+              "movistar_plus"
+            ],
+            "type": "string"
+          },
+          "title": "Streaming Services",
+          "type": "array"
         }
       },
       "title": "TelcoOptimizationRequest",
@@ -370,7 +413,9 @@
                 "orange",
                 "vodafone",
                 "masorange",
-                "digi"
+                "digi",
+                "adamo",
+                "avatel"
               ],
               "type": "string"
             },
@@ -392,6 +437,13 @@
           "minimum": 0,
           "title": "Included Mobile Lines",
           "type": "integer"
+        },
+        "included_streaming": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Included Streaming",
+          "type": "array"
         },
         "includes_landline": {
           "default": false,
@@ -453,7 +505,9 @@
                 "orange",
                 "vodafone",
                 "masorange",
-                "digi"
+                "digi",
+                "adamo",
+                "avatel"
               ],
               "type": "string"
             },
@@ -476,7 +530,9 @@
                 "orange",
                 "vodafone",
                 "masorange",
-                "digi"
+                "digi",
+                "adamo",
+                "avatel"
               ],
               "type": "string"
             },
@@ -528,6 +584,11 @@
           "title": "Promo Months",
           "type": "integer"
         },
+        "streaming_discount_eur_month": {
+          "default": "0.00",
+          "title": "Streaming Discount Eur Month",
+          "type": "string"
+        },
         "tariff_name": {
           "minLength": 1,
           "title": "Tariff Name",
@@ -545,6 +606,19 @@
           ],
           "default": null,
           "title": "Valid From"
+        },
+        "verified_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified At"
         }
       },
       "required": [

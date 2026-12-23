@@ -140,11 +140,11 @@ class HelpModalScreen(ModalScreen[None]):
             "  • [bold]q[/bold]                  Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
             "  1. [cyan]Luz (2.0TD)[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
-            "  2. [cyan]Ruta (Carburantes)[/cyan]: paradas en ruta con desvío real y QR Maps\n"
-            "  3. [cyan]Seguros[/cyan]: auditoría de primas, trampas, citas PDF y art. 22 LCS\n"
+            "  2. [cyan]Ruta (Gasolina / EV)[/cyan]: repostaje o recarga rápida y QR Maps\n"
+            "  3. [cyan]Seguros[/cyan]: auditoría, citas PDF, art. 22 LCS y borrador DGSFP\n"
             "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
-            "  5. [cyan]Telco[/cyan]: optimizador de fibra, fijo y móvil entre 11 operadores\n"
-            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche y MCP)\n\n"
+            "  5. [cyan]Telco[/cyan]: fibra, fijo, móvil y streaming (17 operadores)\n"
+            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche/EV y MCP)\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
@@ -315,11 +315,21 @@ class PesetaApp(App[None]):
         margin: 0 1;
     }
 
-    #profile-form-row {
+    #profile-scroll {
         height: 1fr;
         min-height: 12;
-        margin: 1 1 0 1;
+        margin: 0 1;
         overflow-y: auto;
+    }
+
+    #profile-form-row {
+        height: auto;
+        margin-top: 1;
+    }
+
+    #profile-ev-row {
+        height: auto;
+        margin-top: 1;
     }
 
     .profile-col {
@@ -472,99 +482,137 @@ class PesetaApp(App[None]):
 
             with TabPane("Perfil", id="tab-profile"):
                 yield Static("", id="profile-status-banner")
-                with Horizontal(id="profile-form-row"):
-                    with Vertical(classes="profile-col"):
-                        yield Static("Hogar y Fiscalidad", classes="profile-col-title")
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Territorio", classes="profile-label")
-                            yield Select(
-                                [
-                                    ("Península", "peninsula"),
-                                    ("Baleares", "baleares"),
-                                    ("Canarias", "canarias"),
-                                    ("Ceuta", "ceuta"),
-                                    ("Melilla", "melilla"),
-                                ],
-                                value="peninsula",
-                                allow_blank=False,
-                                id="profile-territorio",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Bono social", classes="profile-label")
-                            yield Select(
-                                [
-                                    ("Ninguno", "ninguno"),
-                                    ("Vulnerable", "vulnerable"),
-                                    ("Vulnerable severo", "vulnerable_severo"),
-                                ],
-                                value="ninguno",
-                                allow_blank=False,
-                                id="profile-bono-social",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Pot. P1 (kW)", classes="profile-label")
-                            yield Input(
-                                value="4.6",
-                                placeholder="ej. 3.45",
-                                id="profile-p1",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Pot. P2 (kW)", classes="profile-label")
-                            yield Input(
-                                value="4.6",
-                                placeholder="ej. 3.45",
-                                id="profile-p2",
-                                classes="profile-control",
-                            )
-                    with Vertical(classes="profile-col"):
-                        yield Static("Vehículo y Política MCP", classes="profile-col-title")
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Carburante", classes="profile-label")
-                            yield Select(
-                                [
-                                    ("Gasolina 95 (G95E5)", "G95E5"),
-                                    ("Gasolina 98 (G98E5)", "G98E5"),
-                                    ("Gasóleo A (GOA)", "GOA"),
-                                    ("Gasóleo+ (GOA+)", "GOA+"),
-                                    ("GLP", "GLP"),
-                                ],
-                                value="G95E5",
-                                allow_blank=False,
-                                id="profile-carburante",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Consumo L/100", classes="profile-label")
-                            yield Input(
-                                value="6.5",
-                                placeholder="ej. 5.8",
-                                id="profile-consumo",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Litros/repost.", classes="profile-label")
-                            yield Input(
-                                value="40",
-                                placeholder="ej. 45",
-                                id="profile-litros",
-                                classes="profile-control",
-                            )
-                        with Horizontal(classes="profile-field-row"):
-                            yield Label("Política MCP", classes="profile-label")
-                            yield Select(
-                                [
-                                    ("Preguntar (ask)", "ask"),
-                                    ("Usar siempre (always)", "always"),
-                                    ("Ignorar/nuevo (never)", "never"),
-                                ],
-                                value="ask",
-                                allow_blank=False,
-                                id="profile-mcp-policy",
-                                classes="profile-control",
-                            )
+                with Vertical(id="profile-scroll"):
+                    with Horizontal(id="profile-form-row"):
+                        with Vertical(classes="profile-col"):
+                            yield Static("Hogar y Fiscalidad", classes="profile-col-title")
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Territorio", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("Península", "peninsula"),
+                                        ("Baleares", "baleares"),
+                                        ("Canarias", "canarias"),
+                                        ("Ceuta", "ceuta"),
+                                        ("Melilla", "melilla"),
+                                    ],
+                                    value="peninsula",
+                                    allow_blank=False,
+                                    id="profile-territorio",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Bono social", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("Ninguno", "ninguno"),
+                                        ("Vulnerable", "vulnerable"),
+                                        ("Vulnerable severo", "vulnerable_severo"),
+                                    ],
+                                    value="ninguno",
+                                    allow_blank=False,
+                                    id="profile-bono-social",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Pot. P1 (kW)", classes="profile-label")
+                                yield Input(
+                                    value="4.6",
+                                    placeholder="ej. 3.45",
+                                    id="profile-p1",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Pot. P2 (kW)", classes="profile-label")
+                                yield Input(
+                                    value="4.6",
+                                    placeholder="ej. 3.45",
+                                    id="profile-p2",
+                                    classes="profile-control",
+                                )
+                        with Vertical(classes="profile-col"):
+                            yield Static("Vehículo y Política MCP", classes="profile-col-title")
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Carburante", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("Gasolina 95 (G95E5)", "G95E5"),
+                                        ("Gasolina 98 (G98E5)", "G98E5"),
+                                        ("Gasóleo A (GOA)", "GOA"),
+                                        ("Gasóleo+ (GOA+)", "GOA+"),
+                                        ("GLP", "GLP"),
+                                    ],
+                                    value="G95E5",
+                                    allow_blank=False,
+                                    id="profile-carburante",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Consumo L/100", classes="profile-label")
+                                yield Input(
+                                    value="6.5",
+                                    placeholder="ej. 5.8",
+                                    id="profile-consumo",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Litros/repost.", classes="profile-label")
+                                yield Input(
+                                    value="40",
+                                    placeholder="ej. 45",
+                                    id="profile-litros",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Política MCP", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("Preguntar (ask)", "ask"),
+                                        ("Usar siempre (always)", "always"),
+                                        ("Ignorar/nuevo (never)", "never"),
+                                    ],
+                                    value="ask",
+                                    allow_blank=False,
+                                    id="profile-mcp-policy",
+                                    classes="profile-control",
+                                )
+                    with Horizontal(id="profile-ev-row"):
+                        with Vertical(classes="profile-col"):
+                            yield Static("Vehículo Eléctrico (EV)", classes="profile-col-title")
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Batería (kWh)", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. 60",
+                                    id="profile-ev-bateria",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Consumo kWh/100", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. 17",
+                                    id="profile-ev-consumo",
+                                    classes="profile-control",
+                                )
+                        with Vertical(classes="profile-col"):
+                            yield Static("Carga rápida y margen", classes="profile-col-title")
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Pot. máx DC kW", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. 150",
+                                    id="profile-ev-dc",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Margen lleg. %", classes="profile-label")
+                                yield Input(
+                                    value="15",
+                                    placeholder="ej. 15",
+                                    id="profile-ev-margen",
+                                    classes="profile-control",
+                                )
                 with Horizontal(id="profile-actions"):
                     yield Button("Guardar perfil", id="btn-profile-save", variant="success")
                     yield Button("Recargar", id="btn-profile-reload")
@@ -1616,6 +1664,16 @@ class PesetaApp(App[None]):
         self.query_one("#profile-p2", Input).value = str(prof.potencia_p2_kw)
         self.query_one("#profile-consumo", Input).value = str(prof.consumo_l_100km)
         self.query_one("#profile-litros", Input).value = str(prof.litros_repostaje)
+        self.query_one("#profile-ev-bateria", Input).value = (
+            "" if prof.bateria_kwh is None else str(prof.bateria_kwh)
+        )
+        self.query_one("#profile-ev-consumo", Input).value = (
+            "" if prof.consumo_ev_kwh_100km is None else str(prof.consumo_ev_kwh_100km)
+        )
+        self.query_one("#profile-ev-dc", Input).value = (
+            "" if prof.potencia_max_dc_kw is None else str(prof.potencia_max_dc_kw)
+        )
+        self.query_one("#profile-ev-margen", Input).value = str(prof.margen_llegada_pct)
         self._update_profile_banner(active)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -1647,6 +1705,14 @@ class PesetaApp(App[None]):
                 lit = Decimal(
                     self.query_one("#profile-litros", Input).value.strip().replace(",", ".")
                 )
+                raw_bat = self.query_one("#profile-ev-bateria", Input).value.strip()
+                raw_ev_cons = self.query_one("#profile-ev-consumo", Input).value.strip()
+                raw_ev_dc = self.query_one("#profile-ev-dc", Input).value.strip()
+                raw_ev_margin = self.query_one("#profile-ev-margen", Input).value.strip()
+                bat = Decimal(raw_bat.replace(",", ".")) if raw_bat else None
+                ev_cons = Decimal(raw_ev_cons.replace(",", ".")) if raw_ev_cons else None
+                ev_dc = Decimal(raw_ev_dc.replace(",", ".")) if raw_ev_dc else None
+                ev_margin = int(raw_ev_margin) if raw_ev_margin else None
                 snap = configure_profile(
                     territorio=str(self.query_one("#profile-territorio", Select).value),
                     bono_social=str(self.query_one("#profile-bono-social", Select).value),
@@ -1655,6 +1721,10 @@ class PesetaApp(App[None]):
                     litros_repostaje=lit,
                     potencia_p1_kw=p1,
                     potencia_p2_kw=p2,
+                    bateria_kwh=bat,
+                    consumo_ev_kwh_100km=ev_cons,
+                    potencia_max_dc_kw=ev_dc,
+                    margen_llegada_pct=ev_margin,
                     mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
                 )
             except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:

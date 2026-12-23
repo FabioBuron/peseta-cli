@@ -269,7 +269,15 @@ def test_telco_dual_network_excludes_digi_convergent_without_movistar() -> None:
     assert all("Digi" not in combo.operators for combo in out_excl.top_combinations)
     assert all("Movistar" not in combo.operators for combo in out_excl.top_combinations)
     assert all("O2" not in combo.operators for combo in out_excl.top_combinations)
-    assert out_excl.best_overall.primary_operator in {"Finetwork", "Lowi", "Simyo", "Pepephone"}
+    assert out_excl.best_overall.primary_operator in {
+        "Finetwork",
+        "Lowi",
+        "Simyo",
+        "Pepephone",
+        "Lemmon",
+        "Suop",
+        "Hits",
+    }
 
     res_inc = runner.invoke(
         app,
@@ -469,7 +477,7 @@ def test_mcp_7_tools_parity_manual_elec_qr_gas_5g_telco_and_cancellation(
     async def _exercise() -> None:
         server = create_mcp_server()
         tools = await server.list_tools()
-        assert len(tools) == 10
+        assert len(tools) == 12
 
         # 1. Luz manual en MCP (offline sin llamar a REE)
         elec_manual = await server.call_tool(
