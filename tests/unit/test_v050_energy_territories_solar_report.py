@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -15,7 +16,7 @@ from typer.testing import CliRunner
 
 from peseta_cli.cli import app
 from peseta_cli.clients.cnmc import CnmcPublicClient
-from peseta_cli.clients.miteco import MitecoClient, MitecoStation
+from peseta_cli.clients.miteco import MitecoClient, MitecoFetchResult, MitecoStation
 from peseta_cli.clients.ree import ReePvpcClient, resolve_ree_geo
 from peseta_cli.services.electricity import run_electricity_simulation
 from peseta_cli.services.fuel import run_fuel_optimization
@@ -636,9 +637,15 @@ def test_recent_analyses_persistence_and_real_informe_states(
         )
 
     class _FakeMiteco(MitecoClient):
-        def fetch_all_stations(self, **_: Any) -> tuple[list[MitecoStation], str, datetime, bool]:
-            return (
-                [
+        def fetch_stations(
+            self,
+            *,
+            offline: bool = False,
+            now_utc: datetime | None = None,
+        ) -> MitecoFetchResult:
+            del offline, now_utc
+            return MitecoFetchResult(
+                stations=[
                     MitecoStation(
                         station_id="st-1",
                         rotulo="BARATA",
@@ -662,10 +669,21 @@ def test_recent_analyses_persistence_and_real_informe_states(
                         prices={"G95E5": Decimal("1.650")},
                     ),
                 ],
-                "miteco_fake",
-                datetime(2026, 12, 23, 0, 0, tzinfo=UTC),
-                False,
+                source="miteco_fake",
+                degraded_mode=False,
+                data_freshness=datetime(2026, 12, 23, 0, 0, tzinfo=UTC),
             )
+
+        def fetch_stations_for_corridor(
+            self,
+            polyline: Sequence[tuple[float, float]],
+            fuel_type: Any,
+            *,
+            offline: bool = False,
+            now_utc: datetime | None = None,
+        ) -> MitecoFetchResult:
+            del polyline, fuel_type
+            return self.fetch_stations(offline=offline, now_utc=now_utc)
 
     with httpx.Client(transport=httpx.MockTransport(_valhalla_handler)) as val_http:
         fuel_bundle = run_fuel_optimization(
