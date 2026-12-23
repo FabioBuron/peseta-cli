@@ -31,6 +31,7 @@ from peseta_cli.services.profile import configure_profile
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.data import load_ev_cpo_catalog, load_ev_cpo_operators
 from peseta_core.ev import (
+    DC_CURVE_FACTOR_0_TO_60,
     DC_CURVE_FACTOR_TO_80,
     EvChargerCandidate,
     EvRouteError,
@@ -243,8 +244,9 @@ def test_ev_cpo_catalog_schema_all_8_operators_and_matching() -> None:
 
 
 def test_dc_charging_curve_factor_math_under_and_over_80_pct() -> None:
-    """Verifica el factor de curva DC 0.75 hasta 80% y taper 0.35 en el tramo 80-90%."""
-    # 150 kW charger vs 150 kW car, 20% -> 70% en 60 kWh = 30 kWh @ 112.5 kW = 16.0 min
+    """Verifica la curva DC en 4 tramos: 0-60% (0.85), 60-80% (0.60), 80-95% (0.30), 95-100%."""
+    # 150 kW coche / 250 kW cargador, 20% -> 70% en 60 kWh:
+    # 24 kWh @ 127.5 kW (0.188235 h) + 6 kWh @ 90.0 kW (0.066667 h) = 15.3 min, 117.7 kW, 0.78
     kwh, mins, eff_kw, factor = compute_dc_charging_metrics(
         bateria_kwh=Decimal("60"),
         arrival_soc_pct=Decimal("20"),
@@ -253,11 +255,12 @@ def test_dc_charging_curve_factor_math_under_and_over_80_pct() -> None:
         car_max_dc_kw=Decimal("150"),
     )
     assert kwh == Decimal("30.00")
-    assert eff_kw == Decimal("112.5")
-    assert factor == DC_CURVE_FACTOR_TO_80
-    assert mins == Decimal("16.0")
+    assert eff_kw == Decimal("117.7")
+    assert factor == Decimal("0.78")
+    assert mins == Decimal("15.3")
 
-    # Tramo 15% -> 90% en 60 kWh: 39 kWh @ 112.5 kW (20.8 min) + 6 kWh @ 52.5 kW (6.86 min)
+    # Tramo 15% -> 90% en 60 kWh:
+    # 27 kWh @ 127.5 kW + 12 kWh @ 90.0 kW + 6 kWh @ 45.0 kW = 28.7 min, 94.1 kW, 0.63
     kwh_hi, mins_hi, eff_hi, factor_hi = compute_dc_charging_metrics(
         bateria_kwh=Decimal("60"),
         arrival_soc_pct=Decimal("15"),
@@ -266,12 +269,12 @@ def test_dc_charging_curve_factor_math_under_and_over_80_pct() -> None:
         car_max_dc_kw=Decimal("150"),
     )
     assert kwh_hi == Decimal("45.00")
-    assert mins_hi == Decimal("27.7")
-    assert eff_hi < Decimal("112.5")
-    assert Decimal("0.35") < factor_hi < Decimal("0.75")
+    assert mins_hi == Decimal("28.7")
+    assert eff_hi == Decimal("94.1")
+    assert factor_hi == Decimal("0.63")
 
     # target <= arrival devuelve 0 kWh y 0.0 min
-    z_kwh, z_min, _, _ = compute_dc_charging_metrics(
+    z_kwh, z_min, z_eff, z_factor = compute_dc_charging_metrics(
         bateria_kwh=Decimal("60"),
         arrival_soc_pct=Decimal("50"),
         target_soc_pct=Decimal("50"),
@@ -280,6 +283,8 @@ def test_dc_charging_curve_factor_math_under_and_over_80_pct() -> None:
     )
     assert z_kwh == Decimal("0.00")
     assert z_min == Decimal("0.0")
+    assert z_eff == Decimal("127.5")
+    assert z_factor == DC_CURVE_FACTOR_0_TO_60
 
 
 def test_ev_optimizer_zero_stop_needed_no_error() -> None:

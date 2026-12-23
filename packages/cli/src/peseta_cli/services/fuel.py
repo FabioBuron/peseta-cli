@@ -140,22 +140,11 @@ def _photon_feature_score(
         "town": 1,
         "municipality": 2,
         "village": 3,
-        "locality": 4,
-        "suburb": 5,
-        "hamlet": 6,
+        "locality": 6,
+        "suburb": 7,
+        "hamlet": 8,
     }
     admin_types = {"county", "state", "province", "region", "district"}
-
-    if prefers_admin:
-        kind_score = 0 if effective_type in admin_types else 1
-    elif effective_type in populated_rank:
-        kind_score = populated_rank[effective_type]
-    elif not effective_type:
-        kind_score = 10
-    elif effective_type in admin_types:
-        kind_score = 30
-    else:
-        kind_score = 15
 
     name_norm = _photon_norm_text(str(props_dict.get("name") or ""))
     # Soporta nombres bilingües de Photon como "València / Valencia"
@@ -166,6 +155,20 @@ def _photon_feature_score(
         name_score = 1
     else:
         name_score = 2
+
+    if prefers_admin:
+        kind_score = 0 if effective_type in admin_types else 1
+    elif effective_type in populated_rank:
+        kind_score = populated_rank[effective_type]
+    elif effective_type in {"county", "province"} and name_score == 0:
+        # Evita elegir un paraje/pico homónimo (ej. "Castellón" en Granada) antes que la provincia
+        kind_score = 4
+    elif not effective_type:
+        kind_score = 10
+    elif effective_type in admin_types:
+        kind_score = 30
+    else:
+        kind_score = 15
 
     is_city_boost = 0 if (not prefers_admin and effective_type == "city") else 1
     return (is_city_boost if kind_score < 10 else 2, kind_score, name_score, original_index)

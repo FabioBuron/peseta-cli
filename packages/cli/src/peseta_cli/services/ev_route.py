@@ -37,13 +37,14 @@ from peseta_cli.services.fuel import (
 )
 from peseta_core.data import load_ev_cpo_catalog
 from peseta_core.ev import (
-    DC_CURVE_FACTOR_TO_80,
+    DC_CURVE_FACTOR_0_TO_60,
     EvChargerCandidate,
     EvRouteError,
     EvRouteOptimizationResult,
     EvRouteRequest,
     optimize_ev_route,
 )
+from peseta_core.ev.optimizer import _deduplicate_ev_candidates
 from peseta_core.fiscal.rules import round_eur
 from peseta_core.fuel import FuelError, GeoPoint, parse_maps_url
 from peseta_core.privacy import assert_no_pii
@@ -350,35 +351,40 @@ def _project_ev_chargers_on_corridor(
                 extra_min=detour_min,
             )
         )
-    return candidates
+    return _deduplicate_ev_candidates(candidates)
 
 
-def _valhalla_route_with_ev_stop(
+def _valhalla_route_with_ev_stops(
     origin: GeoPoint,
-    stop: EvChargerCandidate,
+    stops: Sequence[EvChargerCandidate],
     dest: GeoPoint,
     waypoints: Sequence[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
 ) -> tuple[Decimal, Decimal]:
-    """Ejecuta POST /route con parada EV `break` y `preferred_side='same'`."""
+    """Ejecuta POST /route con 1..N paradas EV `break` y `preferred_side='same'`."""
     import httpx
 
-    stop_loc: dict[str, object] = {
-        "lat": stop.lat,
-        "lon": stop.lon,
-        "type": "break",
-        "preferred_side": "same",
-    }
+    mid_locs: list[dict[str, object]] = []
+    ordered_mids: list[tuple[float, dict[str, object]]] = []
     if waypoints:
-        insert_idx = min(len(waypoints), int(float(stop.route_progress) * (len(waypoints) + 1)))
-        mid_locs: list[dict[str, object]] = [
-            {"lat": p.lat, "lon": p.lon} for p in waypoints[:insert_idx]
-        ]
-        mid_locs.append(stop_loc)
-        mid_locs.extend({"lat": p.lat, "lon": p.lon} for p in waypoints[insert_idx:])
-    else:
-        mid_locs = [stop_loc]
+        for idx, wp in enumerate(waypoints, start=1):
+            prog = idx / (len(waypoints) + 1)
+            ordered_mids.append((prog, {"lat": wp.lat, "lon": wp.lon}))
+    for stop in stops:
+        ordered_mids.append(
+            (
+                float(stop.route_progress),
+                {
+                    "lat": stop.lat,
+                    "lon": stop.lon,
+                    "type": "break",
+                    "preferred_side": "same",
+                },
+            )
+        )
+    ordered_mids.sort(key=lambda item: item[0])
+    mid_locs = [item[1] for item in ordered_mids]
 
     locations: list[dict[str, object]] = [
         {"lat": origin.lat, "lon": origin.lon},
@@ -432,6 +438,20 @@ def _valhalla_route_with_ev_stop(
         ) from exc
 
 
+def _valhalla_route_with_ev_stop(
+    origin: GeoPoint,
+    stop: EvChargerCandidate,
+    dest: GeoPoint,
+    waypoints: Sequence[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+) -> tuple[Decimal, Decimal]:
+    """Ejecuta POST /route con una parada EV `break` y `preferred_side='same'`."""
+    return _valhalla_route_with_ev_stops(
+        origin, (stop,), dest, waypoints, valhalla_base_url, client
+    )
+
+
 def _verify_top_ev_candidates_with_valhalla(
     *,
     all_candidates: list[EvChargerCandidate],
@@ -468,25 +488,107 @@ def _verify_top_ev_candidates_with_valhalla(
         return all_candidates, 0, False, []
 
     by_id = {c.charger_id: c for c in all_candidates}
+    wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
+
+    # Itinerario multi-parada (>=2): verificar paradas planificadas en una llamada Valhalla
+    if pre_res.stops_required >= 2 and pre_res.planned_stops:
+        planned_cands = [
+            by_id[s.charger_id] for s in pre_res.planned_stops if s.charger_id in by_id
+        ]
+        if len(planned_cands) != len(pre_res.planned_stops):
+            return all_candidates, 0, False, []
+        multi_key = (
+            f"ev_detour_multi:{safe_valhalla_url}:"
+            f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
+            f"{','.join(c.charger_id for c in planned_cands)}|"
+            f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
+        )
+        cached_multi = db.get_cached_route(multi_key)
+        if cached_multi is not None:
+            tot_km, tot_min, _ = cached_multi
+        else:
+            owns_val = valhalla_http_client is None
+            client = valhalla_http_client or httpx.Client(timeout=20.0)
+            try:
+                tot_km, tot_min = _valhalla_route_with_ev_stops(
+                    origin_pt,
+                    planned_cands,
+                    dest_pt,
+                    wp_pts,
+                    safe_valhalla_url,
+                    client,
+                )
+                db.save_route_cache(multi_key, tot_km, tot_min, [])
+            except _ValhallaRateLimitedError:
+                return (
+                    all_candidates,
+                    0,
+                    False,
+                    [
+                        "Valhalla limitó temporalmente (HTTP 429) verificando itinerario "
+                        "multi-parada."
+                    ],
+                )
+            except FuelError as exc:
+                return (
+                    all_candidates,
+                    0,
+                    False,
+                    [f"No se pudo verificar el itinerario multi-parada en Valhalla ({exc})."],
+                )
+            finally:
+                if owns_val:
+                    client.close()
+
+        total_extra_km = max(Decimal("0.00"), (tot_km - base_dist_km).quantize(Decimal("0.01")))
+        total_extra_min = max(Decimal("0.0"), (tot_min - base_dur_min).quantize(Decimal("0.1")))
+        est_km_sum = sum((c.extra_km for c in planned_cands), Decimal("0.00"))
+        est_min_sum = sum((c.extra_min for c in planned_cands), Decimal("0.0"))
+        count = Decimal(len(planned_cands))
+        updated_multi: list[EvChargerCandidate] = []
+        rem_km = total_extra_km
+        rem_min = total_extra_min
+        for idx, cand in enumerate(planned_cands):
+            if idx == len(planned_cands) - 1:
+                share_km = max(Decimal("0.00"), rem_km)
+                share_min = max(Decimal("0.0"), rem_min)
+            else:
+                w_km = (
+                    (cand.extra_km / est_km_sum)
+                    if est_km_sum > Decimal("0")
+                    else (Decimal("1") / count)
+                )
+                w_min = (
+                    (cand.extra_min / est_min_sum)
+                    if est_min_sum > Decimal("0")
+                    else (Decimal("1") / count)
+                )
+                share_km = (total_extra_km * w_km).quantize(Decimal("0.01"))
+                share_min = (total_extra_min * w_min).quantize(Decimal("0.1"))
+                rem_km -= share_km
+                rem_min -= share_min
+            updated_multi.append(
+                cand.model_copy(update={"extra_km": share_km, "extra_min": share_min})
+            )
+        return updated_multi, len(updated_multi), False, []
+
     all_feasible = [by_id[s.charger_id] for s in pre_res.stops if s.charger_id in by_id]
     if not all_feasible:
         return all_candidates, 0, False, []
 
-    # Cota inferior estricta (0 km de desvío y factor de curva óptimo 0,75):
+    # Cota inferior estricta (0 km de desvío y factor de curva máximo de la banda 0-60%: 0,85):
     base_trip_kwh = (base_dist_km / _HUNDRED) * request.consumo_ev_kwh_100km
     initial_kwh = request.bateria_kwh * (request.soc_inicial_pct / _HUNDRED)
     dest_min_kwh = request.bateria_kwh * (request.margen_llegada_pct / _HUNDRED)
     min_added_kwh = max(Decimal("0.00"), base_trip_kwh + dest_min_kwh - initial_kwh)
     lb_by_id: dict[str, Decimal] = {}
     for cand in all_feasible:
-        eff_max_kw = min(cand.max_power_kw, request.potencia_max_dc_kw) * DC_CURVE_FACTOR_TO_80
+        eff_max_kw = min(cand.max_power_kw, request.potencia_max_dc_kw) * DC_CURVE_FACTOR_0_TO_60
         min_charge_min = (min_added_kwh / eff_max_kw) * _SIXTY
         lb_cost = round_eur(min_added_kwh * cand.price_eur_kwh) + round_eur(
             (min_charge_min / _SIXTY) * request.valor_tiempo_eur_h
         )
         lb_by_id[cand.charger_id] = lb_cost
-
-    wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
     verified: list[EvChargerCandidate] = []
     best_verified_net_cost: Decimal | None = None
     proved_optimal = False
@@ -611,6 +713,8 @@ def _persist_recent_ev_analysis(
         "mode": "ev",
         "base_distance_km": str(result.base_distance_km),
         "stops_required": result.stops_required,
+        "planned_stops_count": len(result.planned_stops),
+        "total_net_cost_eur": str(result.total_net_cost_eur),
         "best_operator": result.best_stop.operator if result.best_stop is not None else None,
         "best_net_cost_eur": (
             str(result.best_stop.net_cost_eur) if result.best_stop is not None else None
@@ -1030,11 +1134,10 @@ def run_ev_route_optimization(
     assert_no_pii(result.model_dump_json(), context="ev route output")
     _persist_recent_ev_analysis(database, result)
 
-    qr_text = (
-        render_qr_unicode(result.best_stop.google_maps_url)
-        if (include_qr and result.best_stop is not None)
-        else None
+    qr_target_url = result.google_maps_itinerary_url or (
+        result.best_stop.google_maps_url if result.best_stop is not None else None
     )
+    qr_text = render_qr_unicode(qr_target_url) if (include_qr and qr_target_url) else None
     orig_lbl = result.origin.label or "Origen"
     dest_lbl = result.destination.label or "Destino"
     return EvRouteOptimizationBundle(

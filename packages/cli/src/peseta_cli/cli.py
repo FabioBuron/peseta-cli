@@ -1343,7 +1343,7 @@ def _print_ev_summary(
     *,
     highlight_combustion: bool = False,
 ) -> None:
-    """Renderiza el resumen legible de optimización EV (0 o 1 parada) y comparativa combustión."""
+    """Renderiza el resumen legible de optimización EV (0, 1 o N paradas) y comparativa."""
     from rich.console import Console
     from rich.table import Table
 
@@ -1369,6 +1369,53 @@ def _print_ev_summary(
             f"[bold]{res.arrival_soc_without_stop_pct:.1f}% SoC[/bold] "
             f"(tiempo total {res.total_trip_duration_min:.0f} min)."
         )
+    elif res.stops_required >= 2:
+        table = Table(title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)")
+        table.add_column("#", justify="right")
+        table.add_column("km", justify="right")
+        table.add_column("Operador / Estación")
+        table.add_column("Potencia (ef.)", justify="right")
+        table.add_column("SoC (lleg→sal)", justify="right")
+        table.add_column("kWh", justify="right")
+        table.add_column("Carga+Desvío", justify="right")
+        table.add_column("Precio", justify="right")
+        table.add_column("Coste neto", justify="right")
+        table.add_column("Origen precio")
+
+        for stop in res.planned_stops:
+            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            op_head = stop.operator.lower().split()[0] if stop.operator.strip() else ""
+            station_label = (
+                f"{stop.name}{loc_str}"
+                if op_head and op_head in stop.name.lower()
+                else f"{stop.operator}: {stop.name}{loc_str}"
+            )
+            table.add_row(
+                str(stop.rank),
+                f"{stop.distance_from_origin_km:.0f}",
+                station_label,
+                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
+                f"{stop.arrival_soc_pct:.0f}%→{stop.target_soc_pct:.0f}%",
+                f"{stop.energy_added_kwh:.1f}",
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
+                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                f"{stop.net_cost_eur:.2f} EUR",
+                stop.price_source,
+            )
+        console.print(table)
+        console.print(
+            f"[bold green]Totales itinerario ({res.stops_required} paradas):[/bold green] "
+            f"+{res.total_energy_added_kwh:.1f} kWh · "
+            f"carga {res.total_charging_min:.0f} min · "
+            f"desvío +{res.total_detour_km:.1f} km / +{res.total_detour_min:.0f} min · "
+            f"llegada {res.final_destination_soc_pct:.1f}% SoC · "
+            f"coste neto {res.total_net_cost_eur:.2f} EUR · "
+            f"duración total {res.total_trip_duration_min:.0f} min"
+        )
+        if res.google_maps_itinerary_url:
+            console.print(f"Google Maps: {res.google_maps_itinerary_url}")
+        if res.apple_maps_itinerary_url:
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
     else:
         table = Table(title="Top cargadores rápidos DC (1 parada, ordenados por coste neto)")
         table.add_column("#", justify="right")
@@ -1630,7 +1677,7 @@ def ruta_command(
         bool,
         typer.Option(
             "--ev",
-            help="Modo vehículo eléctrico (0 o 1 parada de recarga DC rápida + comparativa).",
+            help="Modo vehículo eléctrico (0, 1 o múltiples paradas DC + comparativa).",
         ),
     ] = False,
     bateria_kwh: Annotated[

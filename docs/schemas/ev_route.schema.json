@@ -304,8 +304,20 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Resultado completo y tipado de optimización de ruta EV (0 o 1 parada).",
+  "description": "Resultado completo y tipado de optimización de ruta EV (0, 1 o múltiples paradas DC).",
   "properties": {
+    "apple_maps_itinerary_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Apple Maps Itinerary Url"
+    },
     "arrival_soc_without_stop_pct": {
       "title": "Arrival Soc Without Stop Pct",
       "type": "string"
@@ -372,12 +384,36 @@
     "destination": {
       "$ref": "#/$defs/GeoPoint"
     },
+    "final_destination_soc_pct": {
+      "default": "0.0",
+      "title": "Final Destination Soc Pct",
+      "type": "string"
+    },
+    "google_maps_itinerary_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Google Maps Itinerary Url"
+    },
     "margen_llegada_pct": {
       "title": "Margen Llegada Pct",
       "type": "string"
     },
     "origin": {
       "$ref": "#/$defs/GeoPoint"
+    },
+    "planned_stops": {
+      "items": {
+        "$ref": "#/$defs/RankedEvStop"
+      },
+      "title": "Planned Stops",
+      "type": "array"
     },
     "potencia_max_dc_kw": {
       "title": "Potencia Max Dc Kw",
@@ -399,10 +435,39 @@
       "type": "array"
     },
     "stops_required": {
-      "maximum": 1,
       "minimum": 0,
       "title": "Stops Required",
       "type": "integer"
+    },
+    "total_charge_cost_eur": {
+      "default": "0.00",
+      "title": "Total Charge Cost Eur",
+      "type": "string"
+    },
+    "total_charging_min": {
+      "default": "0.0",
+      "title": "Total Charging Min",
+      "type": "string"
+    },
+    "total_detour_km": {
+      "default": "0.00",
+      "title": "Total Detour Km",
+      "type": "string"
+    },
+    "total_detour_min": {
+      "default": "0.0",
+      "title": "Total Detour Min",
+      "type": "string"
+    },
+    "total_energy_added_kwh": {
+      "default": "0.00",
+      "title": "Total Energy Added Kwh",
+      "type": "string"
+    },
+    "total_net_cost_eur": {
+      "default": "0.00",
+      "title": "Total Net Cost Eur",
+      "type": "string"
     },
     "total_trip_duration_min": {
       "title": "Total Trip Duration Min",
