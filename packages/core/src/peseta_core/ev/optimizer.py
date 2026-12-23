@@ -340,6 +340,8 @@ def _evaluate_single_stop_decimal(
     stop_reserve_pct: Decimal,
     dest_min_kwh: Decimal,
     valor_tiempo_eur_h: Decimal,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
 ) -> tuple[RankedEvStop, str] | None:
     half_detour_km = cand.extra_km / _TWO
     leg1_km = cand.distance_from_origin_km + half_detour_km
@@ -382,8 +384,17 @@ def _evaluate_single_stop_decimal(
     )
 
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-    google_url = build_google_maps_dir_url(origin, destination, stop_point)
-    apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+    if round_trip and round_trip_turnaround is not None:
+        rt_wps = (
+            (stop_point, round_trip_turnaround)
+            if cand.leg_direction != "return"
+            else (round_trip_turnaround, stop_point)
+        )
+        google_url = build_google_maps_multistop_url(origin, origin, rt_wps)
+        apple_url, apple_warning = build_apple_maps_multistop_url(origin, origin, rt_wps)
+    else:
+        google_url = build_google_maps_dir_url(origin, destination, stop_point)
+        apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
 
     return (
         RankedEvStop(
@@ -1053,6 +1064,8 @@ def optimize_ev_route(
             stop_reserve_pct=stop_reserve_pct,
             dest_min_kwh=dest_min_kwh,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
         )
         if single is not None:
             stop_obj, apple_warning = single
@@ -1209,6 +1222,14 @@ def optimize_ev_route(
         warnings.append(
             "Algunos precios EUR/kWh proceden del catálogo curado CPO (pago por uso sin "
             "suscripción, price_source='cpo_curated'); confirma la tarifa vigente en la app."
+        )
+    low_arr_stops = [s for s in planned_stops if s.arrival_soc_pct < margen_llegada_pct]
+    if low_arr_stops:
+        min_arr = min(s.arrival_soc_pct for s in low_arr_stops)
+        warnings.append(
+            f"Alguna parada intermedia llega al {min_arr:.1f}% SoC (por debajo del margen de "
+            f"destino {margen_llegada_pct:.0f}%, respetando la reserva intermedia de "
+            f"{stop_reserve_pct:.0f}%)."
         )
 
     if round_trip and round_trip_turnaround is not None:

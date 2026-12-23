@@ -294,6 +294,23 @@
           "title": "Recommended P2 Kw",
           "type": "string"
         },
+        "reference_tariff_name": {
+          "default": "",
+          "title": "Reference Tariff Name",
+          "type": "string"
+        },
+        "regulated_annual_savings_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regulated Annual Savings Eur"
+        },
         "safety_margin_pct": {
           "title": "Safety Margin Pct",
           "type": "string"

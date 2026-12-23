@@ -1060,6 +1060,9 @@ def run_electricity_simulation(
             territory=territory,
             reference_date=end_date,
             safety_margin_pct=power_margin_pct,
+            reference_tariff_name=f"{ref_power_tariff.marketer} — {ref_power_tariff.tariff_name}",
+            regulated_power_p1_eur_kw_year=_PVPC_REGULATED_TARIFF.power_p1_eur_kw_year,
+            regulated_power_p2_eur_kw_year=_PVPC_REGULATED_TARIFF.power_p2_eur_kw_year,
         )
         synced_power_rec = report.power_recommendation.model_copy(
             update={
