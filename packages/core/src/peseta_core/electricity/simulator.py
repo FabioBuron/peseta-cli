@@ -26,7 +26,9 @@ TariffPricingMode = Literal["fixed_24h", "three_periods", "indexed", "pvpc"]
 PowerConfidence = Literal["exact", "orientativo"]
 CatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 
+DEFAULT_SURPLUS_COMPENSATION_EUR_KWH = Decimal("0.05")
 _DECIMAL_ZERO = Decimal("0")
+_CENT_ZERO = Decimal("0.00")
 _DAYS_365 = Decimal("365")
 _TENTH = Decimal("10")
 
@@ -48,6 +50,11 @@ class ElectricityTariff(BaseModel):
     valid_from: date | None = None
     conditions: str = ""
     notes: str = ""
+    is_local_only: bool = False
+    territorial_scope: str = "nacional"
+    allowed_territories: list[str] = Field(default_factory=list)
+    allowed_provinces: list[str] = Field(default_factory=list)
+    surplus_compensation_eur_kwh: Decimal | None = None
 
 
 class HourlyConsumptionPoint(BaseModel):
@@ -80,6 +87,8 @@ class SubperiodBreakdown(BaseModel):
     days_in_year: int
     power_eur: Decimal
     energy_eur: Decimal
+    surplus_kwh: Decimal = _CENT_ZERO
+    surplus_compensation_eur: Decimal = _CENT_ZERO
     bono_social_financing_eur: Decimal
     bono_social_discount_eur: Decimal
     iee_rate: Decimal
@@ -105,6 +114,8 @@ class BillSimulationResult(BaseModel):
     total_kwh: Decimal
     power_eur: Decimal
     energy_eur: Decimal
+    surplus_kwh: Decimal = _CENT_ZERO
+    surplus_compensation_eur: Decimal = _CENT_ZERO
     bono_social_financing_eur: Decimal
     bono_social_discount_eur: Decimal
     iee_eur: Decimal
@@ -176,6 +187,7 @@ class ElectricitySimulationOutput(BaseModel):
     data_freshness: datetime | None = None
     cups_masked: str | None = None
     territory: Territory
+    ree_geo_id: int | None = None
     start_date: date
     end_date: date
     billing_days: int
@@ -310,12 +322,15 @@ def simulate_bill(
     bono_social_severe: bool = False,
     omie_prev_month_eur_mwh: Decimal | None = None,
     include_pvpc_margin: bool = True,
+    surplus_kwh: Decimal = _DECIMAL_ZERO,
 ) -> BillSimulationResult:
     """Simula una factura 2.0TD siguiendo el orden legal exacto y reglas fiscales por fecha."""
     if start_date > end_date:
         raise ElectricityError(
             f"Periodo inválido: {start_date.isoformat()} > {end_date.isoformat()}."
         )
+    if surplus_kwh < _DECIMAL_ZERO:
+        raise ElectricityError("Los excedentes solares (--excedentes-kwh) no pueden ser negativos.")
 
     total_days = (end_date - start_date).days + 1
     warnings: list[str] = []
@@ -342,12 +357,20 @@ def simulate_bill(
     total_kwh_acc = _DECIMAL_ZERO
     power_acc = _DECIMAL_ZERO
     energy_acc = _DECIMAL_ZERO
+    surplus_kwh_acc = _CENT_ZERO
+    surplus_comp_acc = _CENT_ZERO
     bs_fin_acc = _DECIMAL_ZERO
     bs_disc_acc = _DECIMAL_ZERO
     iee_acc = _DECIMAL_ZERO
     rental_acc = _DECIMAL_ZERO
     vat_acc = _DECIMAL_ZERO
     total_acc = _DECIMAL_ZERO
+    surplus_capped = False
+    surplus_rate = (
+        tariff.surplus_compensation_eur_kwh
+        if tariff.surplus_compensation_eur_kwh is not None
+        else DEFAULT_SURPLUS_COMPENSATION_EUR_KWH
+    )
 
     max_power = max(contracted_power_p1_kw, contracted_power_p2_kw)
 
@@ -387,7 +410,20 @@ def simulate_bill(
             )
         if tariff.mode == "indexed" and tariff.indexed_fee_eur_month > _DECIMAL_ZERO:
             raw_energy += tariff.indexed_fee_eur_month * Decimal("12") * year_frac
-        sub_energy = round_eur(raw_energy)
+        sub_energy_before_surplus = round_eur(raw_energy)
+
+        # 2b. Compensación simplificada de excedentes (RD 244/2019): tope estricto en energía
+        sub_surplus_kwh_raw = surplus_kwh * Decimal(sub.days) / Decimal(total_days)
+        sub_surplus_kwh = round_eur(sub_surplus_kwh_raw)
+        if sub_surplus_kwh_raw > _DECIMAL_ZERO and surplus_rate > _DECIMAL_ZERO:
+            raw_credit = round_eur(sub_surplus_kwh_raw * surplus_rate)
+            max_credit = max(_CENT_ZERO, sub_energy_before_surplus)
+            if raw_credit > max_credit:
+                surplus_capped = True
+            sub_surplus_comp = min(raw_credit, max_credit)
+        else:
+            sub_surplus_comp = _CENT_ZERO
+        sub_energy = max(_CENT_ZERO, sub_energy_before_surplus - sub_surplus_comp)
 
         # 3. Financiación y descuento de bono social (RD 897/2017: solo PVPC)
         sub_bs_fin = (
@@ -447,6 +483,8 @@ def simulate_bill(
                 days_in_year=sub.days_in_year,
                 power_eur=sub_power,
                 energy_eur=sub_energy,
+                surplus_kwh=sub_surplus_kwh,
+                surplus_compensation_eur=sub_surplus_comp,
                 bono_social_financing_eur=sub_bs_fin,
                 bono_social_discount_eur=sub_bs_disc,
                 iee_rate=sub.rules.iee_rate,
@@ -462,6 +500,8 @@ def simulate_bill(
         total_kwh_acc += sub_kwh
         power_acc += sub_power
         energy_acc += sub_energy
+        surplus_kwh_acc += sub_surplus_kwh
+        surplus_comp_acc += sub_surplus_comp
         bs_fin_acc += sub_bs_fin
         bs_disc_acc += sub_bs_disc
         iee_acc += sub_iee
@@ -487,6 +527,22 @@ def simulate_bill(
             if cap_msg not in warnings:
                 warnings.append(cap_msg)
 
+    if surplus_kwh > _DECIMAL_ZERO:
+        if surplus_rate == _DECIMAL_ZERO:
+            no_comp_msg = (
+                f"La tarifa '{tariff.offer_id}' no admite compensación de excedentes solares "
+                "(0,00 EUR/kWh)."
+            )
+            if no_comp_msg not in warnings:
+                warnings.append(no_comp_msg)
+        elif surplus_capped:
+            cap_surplus_msg = (
+                "Tope legal RD 244/2019 aplicado: la compensación de excedentes se ha limitado "
+                "al término de energía (energía neta = 0,00 EUR; potencia y alquiler intactos)."
+            )
+            if cap_surplus_msg not in warnings:
+                warnings.append(cap_surplus_msg)
+
     return BillSimulationResult(
         tariff_id=tariff.offer_id,
         marketer=tariff.marketer,
@@ -499,6 +555,8 @@ def simulate_bill(
         total_kwh=total_kwh_acc,
         power_eur=power_acc,
         energy_eur=energy_acc,
+        surplus_kwh=surplus_kwh_acc,
+        surplus_compensation_eur=surplus_comp_acc,
         bono_social_financing_eur=bs_fin_acc,
         bono_social_discount_eur=bs_disc_acc,
         iee_eur=iee_acc,
@@ -642,6 +700,7 @@ def compare_tariffs(
     bono_social_active: bool = False,
     bono_social_discount_rate: Decimal = Decimal("0.00"),
     bono_social_severe: bool = False,
+    surplus_kwh: Decimal = _DECIMAL_ZERO,
 ) -> SimulationReport:
     """Simula todas las tarifas aplicables y genera el ranking de ahorro anual."""
     billing_days = (end_date - start_date).days + 1
@@ -668,6 +727,7 @@ def compare_tariffs(
                 bono_social_active=bono_social_active,
                 bono_social_discount_rate=bono_social_discount_rate,
                 bono_social_severe=bono_social_severe,
+                surplus_kwh=surplus_kwh,
             )
             simulated.append(res)
             for msg in res.warnings:

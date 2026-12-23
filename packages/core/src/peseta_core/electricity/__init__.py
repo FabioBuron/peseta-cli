@@ -30,6 +30,7 @@ from peseta_core.electricity.errors import (
 )
 from peseta_core.electricity.qr import CnmcQrInvoice, parse_cnmc_qr
 from peseta_core.electricity.simulator import (
+    DEFAULT_SURPLUS_COMPENSATION_EUR_KWH,
     BillSimulationResult,
     CatalogSource,
     ElectricitySimulationOutput,
@@ -50,6 +51,7 @@ from peseta_core.electricity.simulator import (
 )
 
 __all__ = [
+    "DEFAULT_SURPLUS_COMPENSATION_EUR_KWH",
     "MADRID_TZ",
     "BillSimulationResult",
     "CatalogSource",

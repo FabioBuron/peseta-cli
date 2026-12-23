@@ -126,6 +126,249 @@ _GAS_VAR_RE = re.compile(
     re.IGNORECASE,
 )
 _PERM_MONTHS_RE = re.compile(r"permanencia(?:\s+de)?\s+(\d{1,2})\s+mes(?:es)?", re.IGNORECASE)
+_ALL_PROVINCES: tuple[str, ...] = tuple(f"{i:02d}" for i in range(1, 53))
+_PENINSULA_PROVINCES: frozenset[str] = frozenset(
+    p for p in _ALL_PROVINCES if p not in {"07", "35", "38", "51", "52"}
+)
+_BALEARES_PROVINCES: frozenset[str] = frozenset({"07"})
+_CANARIAS_PROVINCES: frozenset[str] = frozenset({"35", "38"})
+_CEUTA_PROVINCES: frozenset[str] = frozenset({"51"})
+_MELILLA_PROVINCES: frozenset[str] = frozenset({"52"})
+
+_TEXT_TERRITORY_RESTRICTIONS: tuple[tuple[re.Pattern[str], str, list[str], list[str]], ...] = (
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:la\s+)?pen[ií]nsula\b",
+            re.IGNORECASE,
+        ),
+        "peninsula",
+        ["peninsula"],
+        [],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:las\s+|islas\s+)?baleares\b",
+            re.IGNORECASE,
+        ),
+        "baleares",
+        ["baleares"],
+        ["07"],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:las\s+|islas\s+)?canarias\b",
+            re.IGNORECASE,
+        ),
+        "canarias",
+        ["canarias"],
+        ["35", "38"],
+    ),
+    (
+        re.compile(r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?ceuta\b", re.IGNORECASE),
+        "ceuta",
+        ["ceuta"],
+        ["51"],
+    ),
+    (
+        re.compile(r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?melilla\b", re.IGNORECASE),
+        "melilla",
+        ["melilla"],
+        ["52"],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:catalu[ñn]a|catalunya)\b",
+            re.IGNORECASE,
+        ),
+        "regional",
+        ["peninsula"],
+        ["08", "17", "25", "43"],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:pa[ií]s\s+vasco|euskadi)\b",
+            re.IGNORECASE,
+        ),
+        "regional",
+        ["peninsula"],
+        ["01", "20", "48"],
+    ),
+    (
+        re.compile(r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?galicia\b", re.IGNORECASE),
+        "regional",
+        ["peninsula"],
+        ["15", "27", "32", "36"],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?andaluc[ií]a\b",
+            re.IGNORECASE,
+        ),
+        "regional",
+        ["peninsula"],
+        ["04", "11", "14", "18", "21", "23", "29", "41"],
+    ),
+    (
+        re.compile(
+            r"\b(?:s[oó]lo|exclusiv[oa](?:\s+para)?)\s+(?:en\s+)?(?:la\s+)?comunidad\s+valenciana\b",
+            re.IGNORECASE,
+        ),
+        "regional",
+        ["peninsula"],
+        ["03", "12", "46"],
+    ),
+)
+
+_SURPLUS_NO_COMPAT_RE = re.compile(
+    r"no\s+(?:es\s+)?compatible\s+con\s+[^\n.]{0,50}autoconsumo|"
+    r"sin\s+compensaci[oó]n\s+de\s+excedentes",
+    re.IGNORECASE,
+)
+_SURPLUS_MWH_RE = re.compile(
+    r"(?:excedent\w*|compensad\w*)[^\n.;]{0,70}?(\d+(?:[.,]\d+)?)\s*(?:€|EUR)\s*/\s*mwh\b",
+    re.IGNORECASE,
+)
+_SURPLUS_KWH_RE = re.compile(
+    r"(?:excedent\w*|compensaci[oó]n\s+de\s+excedentes)[^\n.;]{0,60}?"
+    r"(\d+(?:[.,]\d+)?)\s*(?:€|EUR)\s*/\s*kwh\b",
+    re.IGNORECASE,
+)
+
+
+def _expand_cnmc_mask_provinces(token: str) -> set[str]:
+    """Expande una máscara CP CNMC de 5 caracteres (ej. '0****', '07***', '46610') a prefijos."""
+    cleaned = token.strip()
+    if not cleaned:
+        return set()
+    if len(cleaned) >= 2 and cleaned[0].isdigit() and cleaned[1].isdigit():
+        p = cleaned[:2]
+        return {p} if p in _ALL_PROVINCES else set()
+    if len(cleaned) >= 1 and cleaned[0].isdigit() and (len(cleaned) == 1 or cleaned[1] == "*"):
+        first = cleaned[0]
+        return {p for p in _ALL_PROVINCES if p.startswith(first)}
+    return set()
+
+
+def parse_cnmc_territorial_scope(
+    raw_territorio: str,
+    text_blob: str = "",
+) -> tuple[bool, str, list[str], list[str]]:
+    """Extrae (is_local_only, territorial_scope, allowed_territories, allowed_provinces)."""
+    terr = raw_territorio.strip()
+    if terr and terr != "*****":
+        provs: set[str] = set()
+        for token in terr.split(","):
+            provs.update(_expand_cnmc_mask_provinces(token))
+        if provs:
+            has_pen_all = _PENINSULA_PROVINCES.issubset(provs)
+            has_pen_any = bool(provs & _PENINSULA_PROVINCES)
+            has_bal = bool(provs & _BALEARES_PROVINCES)
+            has_can = bool(provs & _CANARIAS_PROVINCES)
+            has_ceu = bool(provs & _CEUTA_PROVINCES)
+            has_mel = bool(provs & _MELILLA_PROVINCES)
+
+            if has_pen_all and has_bal and has_can and has_ceu and has_mel:
+                return False, "nacional", [], []
+
+            allowed_terrs: list[str] = []
+            if has_pen_any:
+                allowed_terrs.append("peninsula")
+            if has_bal:
+                allowed_terrs.append("baleares")
+            if has_can:
+                allowed_terrs.append("canarias")
+            if has_ceu:
+                allowed_terrs.append("ceuta")
+            if has_mel:
+                allowed_terrs.append("melilla")
+
+            if provs == _BALEARES_PROVINCES:
+                return True, "baleares", ["baleares"], ["07"]
+            if provs.issubset(_CANARIAS_PROVINCES):
+                return True, "canarias", ["canarias"], sorted(provs)
+            if provs == _CEUTA_PROVINCES:
+                return True, "ceuta", ["ceuta"], ["51"]
+            if provs == _MELILLA_PROVINCES:
+                return True, "melilla", ["melilla"], ["52"]
+            if has_pen_all and not has_bal and not has_can and not has_ceu and not has_mel:
+                return True, "peninsula", ["peninsula"], sorted(provs)
+            if has_pen_all and has_bal and not has_can and not has_ceu and not has_mel:
+                return True, "peninsula_baleares", ["peninsula", "baleares"], sorted(provs)
+            return True, "regional", allowed_terrs, sorted(provs)
+
+    if text_blob:
+        for pattern, scope, allowed_terrs, allowed_provs in _TEXT_TERRITORY_RESTRICTIONS:
+            if pattern.search(text_blob):
+                return True, scope, list(allowed_terrs), list(allowed_provs)
+
+    return False, "nacional", [], []
+
+
+def resolve_territory_label(*, postal_code: str | None, territory: str | None = None) -> str:
+    """Resuelve etiqueta canónica (peninsula/baleares/canarias/ceuta/melilla) desde CP o texto."""
+    if postal_code:
+        prefix = postal_code.strip()[:2]
+        if prefix == "07":
+            return "baleares"
+        if prefix in {"35", "38"}:
+            return "canarias"
+        if prefix == "51":
+            return "ceuta"
+        if prefix == "52":
+            return "melilla"
+    if territory:
+        low = territory.strip().lower()
+        if "baleares" in low or "balears" in low:
+            return "baleares"
+        if "canarias" in low:
+            return "canarias"
+        if "ceuta" in low:
+            return "ceuta"
+        if "melilla" in low:
+            return "melilla"
+    return "peninsula"
+
+
+def is_offer_allowed_for_location(
+    *,
+    is_local_only: bool,
+    territorial_scope: str,
+    allowed_territories: list[str],
+    allowed_provinces: list[str],
+    postal_code: str | None = None,
+    territory_label: str | None = None,
+) -> bool:
+    """Indica si una tarifa CNMC está disponible para el CP/territorio del usuario."""
+    if not is_local_only and territorial_scope == "nacional":
+        return True
+    user_label = resolve_territory_label(postal_code=postal_code, territory=territory_label)
+    cp_prefix = postal_code.strip()[:2] if postal_code and len(postal_code.strip()) >= 2 else ""
+    if allowed_provinces:
+        if cp_prefix and cp_prefix.isdigit():
+            return cp_prefix in allowed_provinces
+        if allowed_territories:
+            return user_label in allowed_territories
+        return False
+    if allowed_territories:
+        return user_label in allowed_territories
+    return True
+
+
+def extract_surplus_compensation_eur_kwh(text: str) -> Decimal | None:
+    """Extrae precio de compensación de excedentes solares (EUR/kWh) desde texto CNMC."""
+    if not text:
+        return None
+    if _SURPLUS_NO_COMPAT_RE.search(text):
+        return Decimal("0")
+    if match_kwh := _SURPLUS_KWH_RE.search(text):
+        val = parse_dec_safe(match_kwh.group(1))
+        if val is not None and Decimal("0") <= val <= Decimal("0.50"):
+            return val.quantize(MONEY_QUANT)
+    if match_mwh := _SURPLUS_MWH_RE.search(text):
+        val_mwh = parse_dec_safe(match_mwh.group(1))
+        if val_mwh is not None and Decimal("0") <= val_mwh <= Decimal("500"):
+            return (val_mwh / Decimal("1000")).quantize(MONEY_QUANT)
+    return None
 
 
 def parse_dec_safe(raw: Any) -> Decimal | None:
@@ -430,6 +673,11 @@ def parse_cnmc_electricity_tariffs(
         seen_ids.add(offer_id)
 
         _, territorio, notes = build_offer_notes(item)
+        text_blob = f"{item.get('descripcion') or ''}\n{item.get('infoRequisitos') or ''}"
+        is_local_only, terr_scope, allowed_terrs, allowed_provs = parse_cnmc_territorial_scope(
+            territorio, text_blob
+        )
+        surplus_rate = extract_surplus_compensation_eur_kwh(text_blob)
         tariff = ElectricityTariff(
             offer_id=offer_id,
             marketer=marketer,
@@ -443,6 +691,11 @@ def parse_cnmc_electricity_tariffs(
             indexed_fee_eur_month=indexed_fee,
             permanence_months=perm_months,
             notes=notes,
+            is_local_only=is_local_only,
+            territorial_scope=terr_scope,
+            allowed_territories=allowed_terrs,
+            allowed_provinces=allowed_provs,
+            surplus_compensation_eur_kwh=surplus_rate,
         )
         entries.append((tariff, valid_from, territorio, bool(elec_meta.get("energiaVerde"))))
     return _deduplicate_electricity_items(entries)
@@ -540,7 +793,11 @@ def parse_cnmc_gas_tariffs(
         perm_months = extract_permanence_months(item, is_gas=True)
         mgmt_info = extract_gas_management_fee(raw_desc)
         extra_notes = [mgmt_info[2]] if mgmt_info is not None else []
-        _, _, notes = build_offer_notes(item, extra_notes=extra_notes)
+        _, territorio_gas, notes = build_offer_notes(item, extra_notes=extra_notes)
+        text_blob_gas = f"{raw_desc}\n{item.get('infoRequisitos') or ''}"
+        is_local_gas, terr_scope_gas, allowed_terrs_gas, allowed_provs_gas = (
+            parse_cnmc_territorial_scope(territorio_gas, text_blob_gas)
+        )
 
         digest_src = f"{marketer}|{tariff_name}|{toll}|{fixed_m}|{fixed_d}|{var_kwh}"
         short_hash = hashlib.sha1(digest_src.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
@@ -562,6 +819,10 @@ def parse_cnmc_gas_tariffs(
                 variable_eur_kwh=var_kwh,
                 permanence_months=perm_months,
                 notes=notes,
+                is_local_only=is_local_gas,
+                territorial_scope=terr_scope_gas,
+                allowed_territories=allowed_terrs_gas,
+                allowed_provinces=allowed_provs_gas,
             )
         )
     return tariffs

@@ -150,6 +150,8 @@ def simulate_electricity_20td(
     territory: str | None = None,
     bono_social: str | None = None,
     no_permanence_only: bool = False,
+    include_local_offers: bool = False,
+    surplus_kwh: float | None = None,
     offline: bool = False,
     profile_mode: Annotated[
         _ProfileMode | None,
@@ -184,6 +186,8 @@ def simulate_electricity_20td(
         territorio=territory,
         bono_social=bono_social,
         sin_permanencia=no_permanence_only,
+        incluir_locales=include_local_offers,
+        excedentes_kwh=Decimal(str(surplus_kwh)) if surplus_kwh is not None else Decimal("0"),
         offline=offline,
         use_profile=use_profile,
     )
@@ -318,6 +322,7 @@ def simulate_gas_tur(
     territory: str | None = None,
     no_permanence_only: bool = False,
     regulated_only: bool = False,
+    include_local_offers: bool = False,
     offline: bool = False,
     profile_mode: Annotated[
         _ProfileMode | None,
@@ -357,6 +362,7 @@ def simulate_gas_tur(
         territorio=territory,
         sin_permanencia=no_permanence_only,
         solo_regulada=regulated_only,
+        incluir_locales=include_local_offers,
         offline=offline,
         use_profile=use_profile,
     )
@@ -577,6 +583,30 @@ def reset_user_profile() -> dict[str, Any]:
     return response.to_safe_dict()
 
 
+def generate_executive_report(demo: bool = False) -> dict[str, Any]:
+    """Consolida el informe ejecutivo desde SQLite `recent_analyses` (o modo demo) sin PII."""
+    from peseta_cli.services.report import generate_executive_report as _build_report
+    from peseta_core.reporting import ReportJsonOutput
+
+    report = _build_report(demo=demo)
+    response = McpToolResponse[ReportJsonOutput](
+        data=report,
+        data_freshness=datetime.now(UTC),
+        source="demo.json" if demo else "sqlite:recent_analyses",
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=[
+            "Suma anual recurrente: luz + gas + seguros + telco (excluye ruta por viaje).",
+        ],
+        warnings=(
+            [f"Informe parcial; faltan verticales: {', '.join(report.missing_verticals)}."]
+            if report.is_partial
+            else []
+        ),
+    )
+    return response.to_safe_dict()
+
+
 def create_mcp_server() -> FastMCP:
     """Construye la instancia de FastMCP con todas las tools registradas."""
     server = FastMCP("peseta", instructions=_MCP_INSTRUCTIONS)
@@ -587,6 +617,7 @@ def create_mcp_server() -> FastMCP:
     server.tool()(optimize_telco_bundle)
     server.tool()(compare_insurance_renewals)
     server.tool()(generate_cancellation_letter)
+    server.tool()(generate_executive_report)
     server.tool()(get_user_profile)
     server.tool()(save_user_profile)
     server.tool()(reset_user_profile)
