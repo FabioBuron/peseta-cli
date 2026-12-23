@@ -594,7 +594,7 @@ def test_sqlite_v8_to_v9_migration_profile_cli_override_and_mcp(
 
     db = LocalDatabase(db_file)
     assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
-    assert len(PROFILE_FIELDS) == 18
+    assert len(PROFILE_FIELDS) == 19
     snap_init = db.get_user_profile()
     assert snap_init.profile.territorio == "canarias"
     assert snap_init.profile.deposito_litros is None

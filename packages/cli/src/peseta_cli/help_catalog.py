@@ -1001,6 +1001,32 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Planifica trayecto completo A->B->A (combustión y --ev).",
             ),
             ParamHelpSpec(
+                name="sin_peajes",
+                kind="option",
+                flags=("--sin-peajes",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field="evitar_peajes",
+                description=(
+                    "Evita autopistas de peaje (Valhalla use_tolls=0) en combustión y --ev."
+                ),
+            ),
+            ParamHelpSpec(
+                name="con_peajes",
+                kind="option",
+                flags=("--con-peajes",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field="evitar_peajes",
+                description=(
+                    "Permite peajes anulando puntualmente un perfil con evitar_peajes=True."
+                ),
+            ),
+            ParamHelpSpec(
                 name="valor_tiempo",
                 kind="option",
                 flags=("--valor-tiempo", "--time-value"),
@@ -1882,6 +1908,28 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Borra los descuentos de fidelización guardados en el perfil.",
+            ),
+            ParamHelpSpec(
+                name="sin_peajes",
+                kind="option",
+                flags=("--sin-peajes",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field="evitar_peajes",
+                description="Evita autopistas de peaje por defecto en peseta ruta.",
+            ),
+            ParamHelpSpec(
+                name="con_peajes",
+                kind="option",
+                flags=("--con-peajes",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field="evitar_peajes",
+                description="Permite autopistas de peaje por defecto en peseta ruta.",
             ),
             ParamHelpSpec(
                 name="json",

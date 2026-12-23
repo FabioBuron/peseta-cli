@@ -706,7 +706,11 @@ def test_sqlite_chained_migration_v1_to_v8_and_corrupt_eviction(tmp_path: Path) 
         c.execute(
             "INSERT INTO cache_ev_chargers VALUES ('bad_dt', 'reve_live', 'not-a-date', '[]')"
         )
-        c.execute("INSERT INTO cache_routes VALUES ('bad_r', '10', '10', '{bad', ?)", (now_iso,))
+        c.execute(
+            "INSERT INTO cache_routes (route_key, dist_km, dur_min, polyline_json, fetched_at) "
+            "VALUES ('bad_r', '10', '10', '{bad', ?)",
+            (now_iso,),
+        )
         c.execute("INSERT INTO cache_geocode VALUES ('bad_g', 40.0, -3.0, 'Madrid', 'not-a-date')")
     assert db.get_cached_ev_chargers("bad_k") is None
     assert db.get_cached_ev_chargers("bad_dt") is None

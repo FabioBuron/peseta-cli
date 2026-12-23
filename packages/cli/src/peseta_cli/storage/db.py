@@ -8,6 +8,7 @@ import sqlite3
 import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -151,10 +152,22 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
     return start_hours[0].astimezone(UTC), end_hours[-1].astimezone(UTC)
 
 
+@dataclass(frozen=True, slots=True)
+class CachedRouteEntry:
+    """Entrada de caché `cache_routes` incluyendo metadatos opcionales de peajes."""
+
+    dist_km: Decimal
+    dur_min: Decimal
+    polyline: list[tuple[float, float]]
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: tuple[str, ...] = ()
+
+
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 10
+    SCHEMA_VERSION = 11
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -340,7 +353,10 @@ class LocalDatabase:
                         dist_km TEXT NOT NULL,
                         dur_min TEXT NOT NULL,
                         polyline_json TEXT NOT NULL,
-                        fetched_at TEXT NOT NULL
+                        fetched_at TEXT NOT NULL,
+                        has_toll INTEGER,
+                        toll_km TEXT,
+                        toll_roads_json TEXT
                     );
                     """
                 )
@@ -499,6 +515,31 @@ class LocalDatabase:
                 }
                 if profile_cols_v10 and "descuentos_marca" not in profile_cols_v10:
                     conn.execute("ALTER TABLE user_profile ADD COLUMN descuentos_marca TEXT")
+
+            if current_version < 11:
+                profile_cols_v11 = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+                }
+                if profile_cols_v11 and "evitar_peajes" not in profile_cols_v11:
+                    conn.execute(
+                        "ALTER TABLE user_profile "
+                        "ADD COLUMN evitar_peajes INTEGER NOT NULL DEFAULT 0"
+                    )
+                route_cols_v11 = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(cache_routes)").fetchall()
+                }
+                if route_cols_v11:
+                    for col_name, col_def in (
+                        ("has_toll", "INTEGER"),
+                        ("toll_km", "TEXT"),
+                        ("toll_roads_json", "TEXT"),
+                    ):
+                        if col_name not in route_cols_v11:
+                            conn.execute(
+                                f"ALTER TABLE cache_routes ADD COLUMN {col_name} {col_def}"
+                            )
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -1099,8 +1140,11 @@ class LocalDatabase:
         polyline: Sequence[tuple[float, float]],
         *,
         fetched_at: datetime | None = None,
+        has_toll: bool | None = None,
+        toll_km: Decimal | None = None,
+        toll_roads: Sequence[str] | None = None,
     ) -> None:
-        """Persiste ruta compacta (5 dec ~1,1 m, máx. 100 filas, 7 d) en SQLite local."""
+        """Persiste ruta compacta (5 dec ~1,1 m, máx. 100 filas, 7 d) y peajes en SQLite."""
         now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         ts_fetched = now_dt.isoformat()
         cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
@@ -1109,18 +1153,44 @@ class LocalDatabase:
             [[lat, lon] for lat, lon in compacted],
             separators=(",", ":"),
         )
+        stored_has_toll = None if has_toll is None else (1 if has_toll else 0)
+        stored_toll_km = str(toll_km) if toll_km is not None else None
+        stored_toll_roads = (
+            json.dumps(
+                sorted({str(r).strip() for r in toll_roads if str(r).strip()}),
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            if toll_roads is not None
+            else None
+        )
         with self._connection() as conn:
             conn.execute(
                 """
-                INSERT INTO cache_routes (route_key, dist_km, dur_min, polyline_json, fetched_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO cache_routes (
+                    route_key, dist_km, dur_min, polyline_json, fetched_at,
+                    has_toll, toll_km, toll_roads_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(route_key) DO UPDATE SET
                     dist_km = excluded.dist_km,
                     dur_min = excluded.dur_min,
                     polyline_json = excluded.polyline_json,
-                    fetched_at = excluded.fetched_at
+                    fetched_at = excluded.fetched_at,
+                    has_toll = excluded.has_toll,
+                    toll_km = excluded.toll_km,
+                    toll_roads_json = excluded.toll_roads_json
                 """,
-                (route_key, str(dist_km), str(dur_min), poly_json, ts_fetched),
+                (
+                    route_key,
+                    str(dist_km),
+                    str(dur_min),
+                    poly_json,
+                    ts_fetched,
+                    stored_has_toll,
+                    stored_toll_km,
+                    stored_toll_roads,
+                ),
             )
             conn.execute("DELETE FROM cache_routes WHERE fetched_at < ?", (cutoff,))
             conn.execute(
@@ -1284,19 +1354,20 @@ class LocalDatabase:
             removed["reclaimed_bytes"] = 0
         return removed
 
-    def get_cached_route(
+    def get_cached_route_with_meta(
         self,
         route_key: str,
         *,
         now_utc: datetime | None = None,
         ttl_hours: int = 24,
-    ) -> tuple[Decimal, Decimal, list[tuple[float, float]]] | None:
-        """Recupera una ruta cacheada en SQLite si no supera el TTL."""
+    ) -> CachedRouteEntry | None:
+        """Recupera una ruta cacheada y sus metadatos de peaje si no supera el TTL."""
         current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         with self._connection() as conn:
             row = conn.execute(
                 """
-                SELECT dist_km, dur_min, polyline_json, fetched_at
+                SELECT dist_km, dur_min, polyline_json, fetched_at,
+                       has_toll, toll_km, toll_roads_json
                 FROM cache_routes
                 WHERE route_key = ?
                 """,
@@ -1310,11 +1381,52 @@ class LocalDatabase:
                 return None
             raw_poly = json.loads(str(row["polyline_json"]))
             polyline = [(float(pt[0]), float(pt[1])) for pt in raw_poly]
-            return Decimal(str(row["dist_km"])), Decimal(str(row["dur_min"])), polyline
+            dist_km = Decimal(str(row["dist_km"]))
+            dur_min = Decimal(str(row["dur_min"]))
         except (ValueError, TypeError, IndexError):
             with self._connection() as conn:
                 conn.execute("DELETE FROM cache_routes WHERE route_key = ?", (route_key,))
             return None
+
+        has_toll_raw = row["has_toll"]
+        has_toll = None if has_toll_raw is None else bool(int(has_toll_raw))
+        toll_km: Decimal | None = None
+        if row["toll_km"] is not None:
+            try:
+                toll_km = Decimal(str(row["toll_km"]))
+            except (ValueError, TypeError, ArithmeticError):
+                toll_km = None
+        toll_roads: tuple[str, ...] = ()
+        if row["toll_roads_json"] is not None:
+            try:
+                parsed_roads = json.loads(str(row["toll_roads_json"]))
+                if isinstance(parsed_roads, list):
+                    toll_roads = tuple(
+                        sorted({str(r).strip() for r in parsed_roads if str(r).strip()})
+                    )
+            except (ValueError, TypeError):
+                toll_roads = ()
+        return CachedRouteEntry(
+            dist_km=dist_km,
+            dur_min=dur_min,
+            polyline=polyline,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=toll_roads,
+        )
+
+    def get_cached_route(
+        self,
+        route_key: str,
+        *,
+        now_utc: datetime | None = None,
+        ttl_hours: int = 24,
+    ) -> tuple[Decimal, Decimal, list[tuple[float, float]]] | None:
+        """Recupera una ruta cacheada en SQLite si no supera el TTL."""
+        entry = self.get_cached_route_with_meta(route_key, now_utc=now_utc, ttl_hours=ttl_hours)
+        if entry is None:
+            return None
+        return entry.dist_km, entry.dur_min, entry.polyline
 
     def save_ev_chargers_cache(
         self,
@@ -1588,7 +1700,7 @@ class LocalDatabase:
                        margen_llegada_pct, deposito_litros, margen_reserva_pct,
                        excluir_low_cost, solo_primeras_marcas,
                        marcas_preferidas, marcas_excluidas, descuentos_marca,
-                       mcp_profile_policy, updated_at
+                       evitar_peajes, mcp_profile_policy, updated_at
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1597,14 +1709,18 @@ class LocalDatabase:
             return factory_profile_snapshot()
 
         int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
-        bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
+        bool_fields = {"excluir_low_cost", "solo_primeras_marcas", "evitar_peajes"}
         list_fields = {"marcas_preferidas", "marcas_excluidas"}
         dict_fields = {"descuentos_marca"}
         raw_values: dict[str, Any] = {}
         sources: dict[str, ProfileFieldSource] = {}
         for field in PROFILE_FIELDS:
             val = row[field]
-            if val is not None:
+            if field == "evitar_peajes":
+                flag = bool(int(val)) if val is not None else False
+                raw_values[field] = flag
+                sources[field] = "perfil" if flag else "fabrica"
+            elif val is not None:
                 if field in int_fields:
                     raw_values[field] = int(val)
                 elif field in bool_fields:
@@ -1633,7 +1749,10 @@ class LocalDatabase:
         policy: McpProfilePolicy = (
             normalize_mcp_profile_policy(str(raw_policy)) if raw_policy is not None else "ask"
         )
-        has_saved_prefs = any(row[field] is not None for field in PROFILE_FIELDS)
+        has_saved_prefs = any(
+            (bool(int(row[field])) if field == "evitar_peajes" else row[field] is not None)
+            for field in PROFILE_FIELDS
+        )
         return ProfileSnapshot(
             profile=profile,
             persisted=has_saved_prefs,
@@ -1655,7 +1774,7 @@ class LocalDatabase:
             raise ProfileValidationError(f"Campos de perfil desconocidos: {sorted(unknown)}")
 
         int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
-        bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
+        bool_fields = {"excluir_low_cost", "solo_primeras_marcas", "evitar_peajes"}
         list_fields = {"marcas_preferidas", "marcas_excluidas"}
         dict_fields = {"descuentos_marca"}
 
@@ -1668,7 +1787,7 @@ class LocalDatabase:
                        margen_llegada_pct, deposito_litros, margen_reserva_pct,
                        excluir_low_cost, solo_primeras_marcas,
                        marcas_preferidas, marcas_excluidas, descuentos_marca,
-                       mcp_profile_policy
+                       evitar_peajes, mcp_profile_policy
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1725,7 +1844,9 @@ class LocalDatabase:
             validated_dump = validated.model_dump()
             stored_cols: dict[str, str | int | None] = {}
             for field in PROFILE_FIELDS:
-                if field not in merged or validated_dump[field] is None:
+                if field == "evitar_peajes":
+                    stored_cols[field] = 1 if validated_dump[field] else 0
+                elif field not in merged or validated_dump[field] is None:
                     stored_cols[field] = None
                 elif field in int_fields:
                     stored_cols[field] = int(validated_dump[field])
@@ -1754,9 +1875,9 @@ class LocalDatabase:
                     margen_llegada_pct, deposito_litros, margen_reserva_pct,
                     excluir_low_cost, solo_primeras_marcas,
                     marcas_preferidas, marcas_excluidas, descuentos_marca,
-                    mcp_profile_policy, updated_at
+                    evitar_peajes, mcp_profile_policy, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     territorio = excluded.territorio,
                     bono_social = excluded.bono_social,
@@ -1776,6 +1897,7 @@ class LocalDatabase:
                     marcas_preferidas = excluded.marcas_preferidas,
                     marcas_excluidas = excluded.marcas_excluidas,
                     descuentos_marca = excluded.descuentos_marca,
+                    evitar_peajes = excluded.evitar_peajes,
                     mcp_profile_policy = excluded.mcp_profile_policy,
                     updated_at = excluded.updated_at
                 """,
@@ -1798,6 +1920,7 @@ class LocalDatabase:
                     stored_cols["marcas_preferidas"],
                     stored_cols["marcas_excluidas"],
                     stored_cols["descuentos_marca"],
+                    stored_cols["evitar_peajes"],
                     resolved_policy,
                     now_iso,
                 ),

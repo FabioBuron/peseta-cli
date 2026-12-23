@@ -39,7 +39,7 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
-from peseta_core.profile import ProfileSnapshot
+from peseta_core.profile import ProfileSnapshot, ProfileValidationError
 from peseta_core.telco import (
     TelcoOptimizationOutput,
     normalize_streaming_services,
@@ -328,6 +328,15 @@ def optimize_fuel_route(
     brand_discounts: list[str] | None = None,
     ignore_discounts: bool = False,
     round_trip: bool = False,
+    avoid_tolls: Annotated[
+        bool | None,
+        Field(
+            description=(
+                "Si es True, evita autopistas de peaje (Valhalla use_tolls=0). "
+                "Si es False, permite peajes anulando el perfil. Si es None, usa el perfil."
+            )
+        ),
+    ] = None,
     time_value_eur_h: float = 0.0,
     max_stops: int | None = None,
     stop_penalty_eur: float = 2.0,
@@ -385,6 +394,7 @@ def optimize_fuel_route(
         brand_discounts=brand_discounts,
         ignore_discounts=ignore_discounts,
         round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
         time_value_eur_h=Decimal(str(time_value_eur_h)),
         max_stops=max_stops,
         stop_penalty_eur=Decimal(str(stop_penalty_eur)),
@@ -493,6 +503,15 @@ def optimize_ev_route(
     margen_llegada_pct: int | None = None,
     valor_tiempo_eur_h: float = 0.0,
     round_trip: bool = False,
+    avoid_tolls: Annotated[
+        bool | None,
+        Field(
+            description=(
+                "Si es True, evita autopistas de peaje (Valhalla use_tolls=0). "
+                "Si es False, permite peajes anulando el perfil. Si es None, usa el perfil."
+            )
+        ),
+    ] = None,
     verify_detour: Annotated[
         bool,
         Field(
@@ -537,6 +556,7 @@ def optimize_ev_route(
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=Decimal(str(valor_tiempo_eur_h)),
         round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
         include_qr=False,
         offline=offline,
         verify_detour=verify_detour,
@@ -870,9 +890,16 @@ def save_user_profile(
     limpiar_marcas: bool = False,
     descuentos_marca: dict[str, str] | None = None,
     limpiar_descuentos: bool = False,
+    avoid_tolls: bool | None = None,
+    evitar_peajes: bool | None = None,
     mcp_profile_policy: str | None = None,
 ) -> dict[str, Any]:
     """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
+    if avoid_tolls is not None and evitar_peajes is not None and avoid_tolls != evitar_peajes:
+        raise ProfileValidationError(
+            "Conflicto entre 'avoid_tolls' y 'evitar_peajes' con valores distintos."
+        )
+    eff_evitar_peajes = avoid_tolls if avoid_tolls is not None else evitar_peajes
     snap = configure_profile(
         territorio=territorio,
         bono_social=bono_social,
@@ -898,6 +925,7 @@ def save_user_profile(
         limpiar_marcas=limpiar_marcas,
         descuentos_marca=descuentos_marca,
         limpiar_descuentos=limpiar_descuentos,
+        evitar_peajes=eff_evitar_peajes,
         mcp_profile_policy=mcp_profile_policy,
     )
     response = McpToolResponse[ProfileSnapshot](

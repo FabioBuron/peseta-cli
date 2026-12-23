@@ -24,6 +24,7 @@ from peseta_core.fuel.models import (
     NearbyFuelResult,
     RankedFuelStop,
     StationCandidate,
+    build_toll_notices,
 )
 
 _LITERS_QUANT = Decimal("0.001")
@@ -406,6 +407,10 @@ def optimize_fuel_multistop(
     brand_discounts_applied: dict[str, str] | None = None,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
+    has_toll: bool | None = None,
+    toll_km: Decimal | None = None,
+    toll_roads: Sequence[str] = (),
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -444,8 +449,15 @@ def optimize_fuel_multistop(
         )
     if max_stops is not None:
         assumptions.append(f"Límite máximo de paradas aplicado: {max_stops}.")
+    toll_assumptions, toll_warnings = build_toll_notices(
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=toll_roads,
+    )
+    assumptions.extend(toll_assumptions)
     assumptions.extend(extra_assumptions)
-    warnings = list(extra_warnings)
+    warnings = [*toll_warnings, *extra_warnings]
 
     avg_price = (
         corridor_avg_price_eur_l.quantize(_PRICE_QUANT, rounding=ROUND_HALF_UP)
@@ -533,6 +545,10 @@ def optimize_fuel_multistop(
             stations_excluded_by_brand=stations_excluded_by_brand,
             brand_discounts_applied=dict(brand_discounts_applied or {}),
             round_trip=round_trip,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=list(toll_roads),
             corridor_avg_price_eur_l=avg_price,
             candidate_count=len(candidates),
             best_stop=optional_stops[0] if optional_stops else None,
@@ -935,6 +951,10 @@ def optimize_fuel_multistop(
         stations_excluded_by_brand=stations_excluded_by_brand,
         brand_discounts_applied=dict(brand_discounts_applied or {}),
         round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=list(toll_roads),
         corridor_avg_price_eur_l=avg_price,
         candidate_count=len(candidates),
         best_stop=plan_stops[0] if plan_stops else None,
@@ -976,6 +996,10 @@ def optimize_fuel_stops(
     brand_discounts_applied: dict[str, str] | None = None,
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
+    has_toll: bool | None = None,
+    toll_km: Decimal | None = None,
+    toll_roads: Sequence[str] = (),
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -1014,15 +1038,26 @@ def optimize_fuel_stops(
             brand_discounts_applied=brand_discounts_applied,
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=toll_roads,
             extra_assumptions=extra_assumptions,
             extra_warnings=extra_warnings,
         )
 
+    toll_assumptions, toll_warnings = build_toll_notices(
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=toll_roads,
+    )
     assumptions = [
         f"Valor del tiempo aplicado en el desvío: {time_value_eur_h:.2f} EUR/h.",
+        *toll_assumptions,
         *extra_assumptions,
     ]
-    warnings = list(extra_warnings)
+    warnings = [*toll_warnings, *extra_warnings]
 
     if not candidates:
         warnings.append("No se encontraron gasolineras candidatas en el corredor de la ruta.")
@@ -1039,6 +1074,10 @@ def optimize_fuel_stops(
             stops_required=0,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=list(toll_roads),
             corridor_avg_price_eur_l=Decimal("0.0000"),
             candidate_count=0,
             best_stop=None,
@@ -1088,6 +1127,10 @@ def optimize_fuel_stops(
             stops_required=0,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=list(toll_roads),
             corridor_avg_price_eur_l=avg_price,
             candidate_count=len(candidates),
             best_stop=None,
@@ -1169,6 +1212,10 @@ def optimize_fuel_stops(
         stations_excluded_by_brand=stations_excluded_by_brand,
         brand_discounts_applied=dict(brand_discounts_applied or {}),
         round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=list(toll_roads),
         corridor_avg_price_eur_l=avg_price,
         candidate_count=len(candidates),
         best_stop=best,

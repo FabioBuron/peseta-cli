@@ -122,6 +122,7 @@ class EvRouteRequest(BaseModel):
     margen_llegada_pct: Decimal = Field(default=Decimal("15"), ge=Decimal("5"), le=Decimal("50"))
     valor_tiempo_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
     round_trip: bool = False
+    avoid_tolls: bool = False
     corridor_radius_m: int = Field(default=5000, ge=500, le=20000)
 
     @model_validator(mode="after")
@@ -235,6 +236,10 @@ class EvRouteOptimizationResult(BaseModel):
     margen_llegada_pct: Decimal
     valor_tiempo_eur_h: Decimal
     round_trip: bool = False
+    avoid_tolls: bool = False
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: list[str] = Field(default_factory=list)
     stops_required: int = Field(ge=0)
     arrival_soc_without_stop_pct: Decimal
     total_trip_duration_min: Decimal

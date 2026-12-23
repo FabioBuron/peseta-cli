@@ -294,6 +294,11 @@
       "title": "Assumptions",
       "type": "array"
     },
+    "avoid_tolls": {
+      "default": false,
+      "title": "Avoid Tolls",
+      "type": "boolean"
+    },
     "base_distance_km": {
       "title": "Base Distance Km",
       "type": "string"
@@ -400,6 +405,18 @@
       "default": null,
       "title": "Google Maps Itinerary Url"
     },
+    "has_toll": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Has Toll"
+    },
     "initial_fuel_pct": {
       "anyOf": [
         {
@@ -485,6 +502,25 @@
       ],
       "default": null,
       "title": "Tank Capacity L"
+    },
+    "toll_km": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Toll Km"
+    },
+    "toll_roads": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Toll Roads",
+      "type": "array"
     },
     "total_estimated_savings_eur": {
       "default": "0.00",

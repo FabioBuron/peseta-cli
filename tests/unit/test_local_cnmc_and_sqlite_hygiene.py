@@ -177,7 +177,7 @@ def test_cnmc_public_client_populates_both_caches_and_degrades_gracefully(
         db=db,
         http_client=httpx.Client(transport=httpx.MockTransport(down_handler)),
     )
-    future = now + timedelta(hours=30)
+    future = max(now, datetime.now(UTC)) + timedelta(hours=30)
     stale_e, stale_warns, stale_deg = down_client.fetch_electricity_tariffs(now_utc=future)
     assert stale_deg is True
     assert stale_e is not None and stale_e.source.startswith("sqlite_stale:")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import math
@@ -10,9 +11,10 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
-from typing import TYPE_CHECKING
+from decimal import ROUND_HALF_UP, Decimal
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from pydantic import BaseModel
@@ -254,18 +256,75 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
         raise FuelError(f"Error geocodificando {cleaned!r} con Photon: {exc}") from exc
 
 
-def _valhalla_public_route(
+@dataclass(frozen=True, slots=True)
+class ValhallaTollMetadata:
+    """Metadatos de peaje extraídos de una única respuesta POST /route de Valhalla."""
+
+    has_toll: bool
+    toll_km: Decimal
+    toll_roads: list[str]
+
+
+def _extract_valhalla_toll_metadata(trip: dict[str, Any]) -> ValhallaTollMetadata:
+    """Extrae has_toll, km de peaje (Decimal) y nombres únicos de vías desde maniobras Valhalla."""
+    summary = trip.get("summary")
+    has_toll = bool(summary.get("has_toll")) if isinstance(summary, dict) else False
+    toll_km = Decimal("0")
+    roads: set[str] = set()
+    legs = trip.get("legs")
+    if isinstance(legs, list):
+        for leg in legs:
+            if not isinstance(leg, dict):
+                continue
+            leg_summary = leg.get("summary")
+            if isinstance(leg_summary, dict) and leg_summary.get("has_toll"):
+                has_toll = True
+            maneuvers = leg.get("maneuvers")
+            if not isinstance(maneuvers, list):
+                continue
+            for man in maneuvers:
+                if not isinstance(man, dict) or not man.get("toll"):
+                    continue
+                has_toll = True
+                raw_len = man.get("length")
+                if raw_len is not None:
+                    with contextlib.suppress(ValueError, TypeError, ArithmeticError):
+                        toll_km += Decimal(str(raw_len))
+                street_names = man.get("street_names")
+                if isinstance(street_names, list):
+                    for name in street_names:
+                        cleaned = str(name).strip()
+                        if cleaned:
+                            roads.add(cleaned)
+    return ValhallaTollMetadata(
+        has_toll=has_toll,
+        toll_km=toll_km.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        toll_roads=sorted(roads),
+    )
+
+
+def _valhalla_public_route_with_tolls(
     points: list[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
-) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
-    """Ejecuta estrictamente una única llamada POST /route contra Valhalla."""
+    *,
+    avoid_tolls: bool = False,
+) -> tuple[Decimal, Decimal, list[tuple[float, float]], ValhallaTollMetadata]:
+    """Ejecuta una única llamada POST /route contra Valhalla extrayendo metadatos de peaje."""
     import httpx
 
     impossible_msg = (
         "No existe una ruta continua por carretera entre el origen y el destino "
         "(requiere ferry o no es alcanzable por carretera)."
     )
+    body: dict[str, object] = {
+        "locations": [{"lat": p.lat, "lon": p.lon} for p in points],
+        "costing": "auto",
+        "units": "kilometers",
+        "directions_options": {"units": "kilometers", "directions_type": "maneuvers"},
+    }
+    if avoid_tolls:
+        body["costing_options"] = {"auto": {"use_tolls": 0}}
     try:
         resp = client.post(
             f"{valhalla_base_url}/route",
@@ -274,13 +333,10 @@ def _valhalla_public_route(
                 "X-Client-Id": "peseta-cli",
                 "Content-Type": "application/json",
             },
-            json={
-                "locations": [{"lat": p.lat, "lon": p.lon} for p in points],
-                "costing": "auto",
-                "units": "kilometers",
-                "directions_options": {"units": "kilometers"},
-            },
+            json=body,
         )
+        if resp.status_code == 429:
+            raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
         if resp.status_code == 400:
             raise FuelError(impossible_msg)
         resp.raise_for_status()
@@ -327,11 +383,26 @@ def _valhalla_public_route(
 
         dist_km = Decimal(str(summary["length"])).quantize(Decimal("0.01"))
         dur_min = (Decimal(str(summary["time"])) / Decimal("60")).quantize(Decimal("0.1"))
-        return dist_km, dur_min, polyline
+        toll_meta = _extract_valhalla_toll_metadata(trip)
+        return dist_km, dur_min, polyline, toll_meta
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
         raise FuelError(f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}") from exc
+
+
+def _valhalla_public_route(
+    points: list[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
+) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
+    """Ejecuta estrictamente una única llamada POST /route contra Valhalla."""
+    dist_km, dur_min, polyline, _ = _valhalla_public_route_with_tolls(
+        points, valhalla_base_url, client, avoid_tolls=avoid_tolls
+    )
+    return dist_km, dur_min, polyline
 
 
 def _valhalla_route_with_stops(
@@ -341,6 +412,8 @@ def _valhalla_route_with_stops(
     waypoints: list[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
 ) -> tuple[Decimal, Decimal]:
     """Ejecuta POST /route con 1..N paradas 'break' y preferred_side='same'."""
     import httpx
@@ -369,6 +442,14 @@ def _valhalla_route_with_stops(
         *mid_locs,
         {"lat": dest.lat, "lon": dest.lon},
     ]
+    body: dict[str, object] = {
+        "locations": locations,
+        "costing": "auto",
+        "units": "kilometers",
+        "directions_options": {"units": "kilometers"},
+    }
+    if avoid_tolls:
+        body["costing_options"] = {"auto": {"use_tolls": 0}}
     try:
         resp = client.post(
             f"{valhalla_base_url}/route",
@@ -377,12 +458,7 @@ def _valhalla_route_with_stops(
                 "X-Client-Id": "peseta-cli",
                 "Content-Type": "application/json",
             },
-            json={
-                "locations": locations,
-                "costing": "auto",
-                "units": "kilometers",
-                "directions_options": {"units": "kilometers"},
-            },
+            json=body,
         )
         if resp.status_code == 429:
             raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
@@ -424,9 +500,19 @@ def _valhalla_route_with_stop(
     waypoints: list[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
 ) -> tuple[Decimal, Decimal]:
     """Ejecuta POST /route con parada tipo 'break' y preferred_side='same'."""
-    return _valhalla_route_with_stops(origin, (stop,), dest, waypoints, valhalla_base_url, client)
+    return _valhalla_route_with_stops(
+        origin,
+        (stop,),
+        dest,
+        waypoints,
+        valhalla_base_url,
+        client,
+        avoid_tolls=avoid_tolls,
+    )
 
 
 def _verify_top_candidates_with_valhalla(
@@ -468,6 +554,7 @@ def _verify_top_candidates_with_valhalla(
     )
     by_id = {c.station_id: c for c in all_candidates}
     wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
 
     if request.tank_capacity_l is not None:
         if pre_res.stops_required == 0:
@@ -477,7 +564,7 @@ def _verify_top_candidates_with_valhalla(
             if len(planned_cands) != len(pre_res.stops):
                 return all_candidates, 0, False, []
             multi_key = (
-                f"fuel_detour_multi:{safe_valhalla_url}:"
+                f"fuel_detour_multi:{safe_valhalla_url}:{tolls_tag}:"
                 f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
                 f"{','.join(c.station_id for c in planned_cands)}|"
                 f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
@@ -496,6 +583,7 @@ def _verify_top_candidates_with_valhalla(
                         wp_pts,
                         safe_valhalla_url,
                         client,
+                        avoid_tolls=request.avoid_tolls,
                     )
                     db.save_route_cache(multi_key, tot_km, tot_min, [])
                 except _ValhallaRateLimitedError:
@@ -572,7 +660,7 @@ def _verify_top_candidates_with_valhalla(
     try:
         for idx, cand in enumerate(all_reachable[:max_calls]):
             detour_key = (
-                f"detour:{safe_valhalla_url}:"
+                f"detour:{safe_valhalla_url}:{tolls_tag}:"
                 f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
                 f"{cand.station_id}|"
                 f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
@@ -591,6 +679,7 @@ def _verify_top_candidates_with_valhalla(
                         wp_pts,
                         safe_valhalla_url,
                         client,
+                        avoid_tolls=request.avoid_tolls,
                     )
                     live_calls += 1
                     db.save_route_cache(detour_key, tot_km, tot_min, [])
@@ -1255,6 +1344,7 @@ def _run_ors_miteco_fallback(
         brand_discounts_applied=request.brand_discounts,
         round_trip=request.round_trip,
         round_trip_turnaround=dest_pt if request.round_trip else None,
+        avoid_tolls=request.avoid_tolls,
         extra_assumptions=[
             "Desvío estimado linealmente (2x distancia al corredor ORS) sin grafo Valhalla.",
             *brand_assumptions,
@@ -1338,25 +1428,43 @@ def _run_valhalla_direct_fallback(
     wp_pts = [resolved_pts[wp.strip()] for wp in waypoints_str]
     all_pts = [origin_pt, *wp_pts, dest_pt]
 
-    route_key = f"valhalla:{safe_valhalla_url}:" + "|".join(
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
+    route_key = f"valhalla:{safe_valhalla_url}:{tolls_tag}:" + "|".join(
         f"{p.lat:.5f},{p.lon:.5f}" for p in all_pts
     )
-    cached_route = db.get_cached_route(route_key)
+    cached_route = db.get_cached_route_with_meta(route_key)
     if cached_route is not None:
-        dist_km, dur_min, polyline = cached_route
+        dist_km = cached_route.dist_km
+        dur_min = cached_route.dur_min
+        polyline = cached_route.polyline
+        has_toll = cached_route.has_toll
+        toll_km = cached_route.toll_km
+        toll_roads = list(cached_route.toll_roads)
     else:
         owns_val = valhalla_http_client is None
         val_client = valhalla_http_client or httpx.Client(timeout=20.0)
         try:
             from peseta_cli.storage.db import compact_route_polyline
 
-            dist_km, dur_min, raw_polyline = _valhalla_public_route(
+            dist_km, dur_min, raw_polyline, toll_meta = _valhalla_public_route_with_tolls(
                 all_pts,
                 safe_valhalla_url,
                 val_client,
+                avoid_tolls=request.avoid_tolls,
             )
             polyline = compact_route_polyline(raw_polyline)
-            db.save_route_cache(route_key, dist_km, dur_min, polyline)
+            has_toll = toll_meta.has_toll
+            toll_km = toll_meta.toll_km
+            toll_roads = toll_meta.toll_roads
+            db.save_route_cache(
+                route_key,
+                dist_km,
+                dur_min,
+                polyline,
+                has_toll=has_toll,
+                toll_km=toll_km,
+                toll_roads=toll_roads,
+            )
         finally:
             if owns_val:
                 val_client.close()
@@ -1512,6 +1620,11 @@ def _run_valhalla_direct_fallback(
         if request.round_trip
         else []
     )
+    eff_toll_km = (
+        (toll_km * Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if (request.round_trip and toll_km is not None)
+        else toll_km
+    )
     result = optimize_fuel_stops(
         origin=origin_pt,
         destination=dest_pt,
@@ -1538,6 +1651,10 @@ def _run_valhalla_direct_fallback(
         brand_discounts_applied=request.brand_discounts,
         round_trip=request.round_trip,
         round_trip_turnaround=dest_pt if request.round_trip else None,
+        avoid_tolls=request.avoid_tolls,
+        has_toll=has_toll,
+        toll_km=eff_toll_km,
+        toll_roads=toll_roads,
         extra_assumptions=[
             osm_attribution,
             detour_assumption,
@@ -1572,6 +1689,7 @@ def run_fuel_optimization(
     brand_discounts: Sequence[str] | Mapping[str, str] | None = None,
     ignore_discounts: bool = False,
     round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
     max_stops: int | None = None,
     stop_penalty_eur: Decimal = Decimal("2.00"),
@@ -1642,6 +1760,7 @@ def run_fuel_optimization(
             brand_discounts_applied=demo_discounts,
             round_trip=round_trip,
             round_trip_turnaround=scen.destination if round_trip else None,
+            avoid_tolls=bool(avoid_tolls),
             extra_assumptions=[
                 "Escenario --demo 100% offline con estación en sentido contrario "
                 "y otra fuera de autonomía.",
@@ -1741,6 +1860,9 @@ def run_fuel_optimization(
         # Validar tempranamente que no sea consent.google.com ni carezca de origen
         parse_maps_url(effective_url)
 
+    resolved_avoid_tolls = (
+        avoid_tolls if avoid_tolls is not None else (prof.evitar_peajes if use_profile else False)
+    )
     request = FuelRouteRequest(
         origin=origin,
         destination=destination,
@@ -1760,6 +1882,7 @@ def run_fuel_optimization(
         exclude_brands=brand_filter.exclude_brands,
         brand_discounts=resolved_discounts,
         round_trip=round_trip,
+        avoid_tolls=resolved_avoid_tolls,
         time_value_eur_h=time_value_eur_h,
         max_stops=max_stops,
         stop_penalty_eur=stop_penalty_eur,

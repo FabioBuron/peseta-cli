@@ -71,6 +71,7 @@ def configure_profile(
     limpiar_marcas: bool = False,
     descuentos_marca: dict[str, str] | None = None,
     limpiar_descuentos: bool = False,
+    evitar_peajes: bool | None = None,
     mcp_profile_policy: str | None = None,
     db: LocalDatabase | None = None,
 ) -> ProfileSnapshot:
@@ -121,6 +122,8 @@ def configure_profile(
         updates["marcas_excluidas"] = parse_brand_inputs(marcas_excluidas)
     if descuentos_marca is not None:
         updates["descuentos_marca"] = parse_brand_discounts(descuentos_marca)
+    if evitar_peajes is not None:
+        updates["evitar_peajes"] = evitar_peajes
 
     normalized_policy = (
         normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
@@ -132,7 +135,7 @@ def configure_profile(
             "(--territorio, --bono-social, --carburante, --consumo, --litros, "
             "--deposito-litros, --margen-reserva-pct, --sin-low-cost, "
             "--solo-primeras-marcas, --marca, --excluir-marca, --limpiar-marcas, "
-            "--descuento, --limpiar-descuentos, "
+            "--descuento, --limpiar-descuentos, --sin-peajes, --con-peajes, "
             "--potencia-p1, --potencia-p2, --bateria-kwh, --consumo-ev, --potencia-dc, "
             "--margen-llegada o --politica-mcp)."
         )

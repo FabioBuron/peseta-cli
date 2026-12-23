@@ -41,6 +41,7 @@ from peseta_core.fuel.models import (
     NearbyFuelResult,
     RankedFuelStop,
     StationCandidate,
+    build_toll_notices,
     normalize_fuel_type,
 )
 from peseta_core.fuel.optimizer import (
@@ -77,6 +78,7 @@ __all__ = [
     "build_apple_maps_multistop_url",
     "build_google_maps_dir_url",
     "build_google_maps_multistop_url",
+    "build_toll_notices",
     "canonicalize_brand_name",
     "classify_rotulo",
     "compile_brand_discounts",
