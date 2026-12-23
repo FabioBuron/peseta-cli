@@ -75,6 +75,14 @@ class FuelRouteRequest(BaseModel):
     liters_to_refuel: Decimal = Field(default=Decimal("40"), gt=Decimal("0"))
     consumption_l_per_100km: Decimal = Field(default=Decimal("6.5"), gt=Decimal("0"))
     remaining_range_km: Decimal | None = Field(default=None, gt=Decimal("0"))
+    tank_capacity_l: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("250"))
+    initial_fuel_pct: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("100"))
+    reserve_margin_pct: int | None = Field(default=None, ge=5, le=40)
+    arrival_fuel_pct: int | None = Field(default=None, ge=5, le=50)
+    exclude_low_cost: bool = False
+    major_brands_only: bool = False
+    include_brands: list[str] = Field(default_factory=list)
+    exclude_brands: list[str] = Field(default_factory=list)
     corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
     time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
 
@@ -130,6 +138,10 @@ class RankedFuelStop(BaseModel):
     time_penalty_eur: Decimal
     net_cost_eur: Decimal
     estimated_savings_eur: Decimal
+    liters_filled: Decimal | None = None
+    arrival_fuel_pct: Decimal | None = None
+    departure_fuel_pct: Decimal | None = None
+    refuel_time_min: Decimal | None = None
     google_maps_url: str
     apple_maps_url: str
 
@@ -145,6 +157,21 @@ class FuelRouteOptimizationResult(BaseModel):
     liters_to_refuel: Decimal
     consumption_l_per_100km: Decimal
     remaining_range_km: Decimal | None = None
+    tank_capacity_l: Decimal | None = None
+    initial_fuel_pct: Decimal | None = None
+    reserve_margin_pct: int | None = None
+    arrival_fuel_pct: int | None = None
+    final_fuel_pct: Decimal | None = None
+    is_multistop: bool = False
+    stops_required: int = 1
+    total_liters_filled: Decimal = Decimal("0.000")
+    total_trip_fuel_cost_eur: Decimal = Decimal("0.00")
+    total_trip_net_cost_eur: Decimal = Decimal("0.00")
+    total_estimated_savings_eur: Decimal = Decimal("0.00")
+    google_maps_itinerary_url: str | None = None
+    apple_maps_itinerary_url: str | None = None
+    brand_filter_applied: str | None = None
+    stations_excluded_by_brand: int = 0
     corridor_avg_price_eur_l: Decimal
     candidate_count: int
     best_stop: RankedFuelStop | None = None

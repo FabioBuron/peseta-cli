@@ -1,5 +1,19 @@
 """Cálculo de coste neto real en ruta y generación de deep links de mapas."""
 
+from peseta_core.fuel.brands import (
+    BRAND_FILTER_ASSUMPTION,
+    LOW_COST_BRANDS,
+    MAJOR_BRANDS,
+    BrandFilterResult,
+    FuelBrandConflictError,
+    FuelBrandFilter,
+    apply_brand_filter,
+    canonicalize_brand_name,
+    classify_rotulo,
+    normalize_rotulo,
+    parse_brand_inputs,
+    validate_brand_filter,
+)
 from peseta_core.fuel.maps import (
     APPLE_MAPS_MULTISTOP_WARNING,
     ParsedMapRoute,
@@ -21,11 +35,17 @@ from peseta_core.fuel.models import (
     StationCandidate,
     normalize_fuel_type,
 )
-from peseta_core.fuel.optimizer import optimize_fuel_stops
+from peseta_core.fuel.optimizer import optimize_fuel_multistop, optimize_fuel_stops
 
 __all__ = [
     "APPLE_MAPS_MULTISTOP_WARNING",
+    "BRAND_FILTER_ASSUMPTION",
+    "LOW_COST_BRANDS",
+    "MAJOR_BRANDS",
+    "BrandFilterResult",
     "DemoFuelScenario",
+    "FuelBrandConflictError",
+    "FuelBrandFilter",
     "FuelError",
     "FuelRouteOptimizationResult",
     "FuelRouteRequest",
@@ -35,11 +55,18 @@ __all__ = [
     "ParsedMapRoute",
     "RankedFuelStop",
     "StationCandidate",
+    "apply_brand_filter",
     "build_apple_maps_dir_url",
     "build_apple_maps_multistop_url",
     "build_google_maps_dir_url",
     "build_google_maps_multistop_url",
+    "canonicalize_brand_name",
+    "classify_rotulo",
     "normalize_fuel_type",
+    "normalize_rotulo",
+    "optimize_fuel_multistop",
     "optimize_fuel_stops",
+    "parse_brand_inputs",
     "parse_maps_url",
+    "validate_brand_filter",
 ]

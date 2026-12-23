@@ -7,9 +7,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from peseta_core.fiscal.rules import Territory
+from peseta_core.fuel.brands import (
+    FuelBrandFilter,
+    parse_brand_inputs,
+    validate_brand_filter,
+)
 from peseta_core.fuel.models import FuelType, normalize_fuel_type
 
 ProfileTerritory = Literal["peninsula", "baleares", "canarias", "ceuta", "melilla"]
@@ -30,6 +35,12 @@ PROFILE_FIELDS: tuple[str, ...] = (
     "consumo_ev_kwh_100km",
     "potencia_max_dc_kw",
     "margen_llegada_pct",
+    "deposito_litros",
+    "margen_reserva_pct",
+    "excluir_low_cost",
+    "solo_primeras_marcas",
+    "marcas_preferidas",
+    "marcas_excluidas",
 )
 
 _TERRITORY_ALIASES: dict[str, ProfileTerritory] = {
@@ -179,6 +190,28 @@ class UserProfile(BaseModel):
     consumo_ev_kwh_100km: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("60"))
     potencia_max_dc_kw: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("500"))
     margen_llegada_pct: int = Field(default=15, ge=5, le=50)
+    deposito_litros: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("250"))
+    margen_reserva_pct: int | None = Field(default=None, ge=5, le=40)
+    excluir_low_cost: bool = False
+    solo_primeras_marcas: bool = False
+    marcas_preferidas: list[str] = Field(default_factory=list)
+    marcas_excluidas: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_brands(self) -> UserProfile:
+        inc = parse_brand_inputs(self.marcas_preferidas)
+        exc = parse_brand_inputs(self.marcas_excluidas)
+        validated = validate_brand_filter(
+            FuelBrandFilter(
+                exclude_low_cost=self.excluir_low_cost,
+                major_brands_only=self.solo_primeras_marcas,
+                include_brands=inc,
+                exclude_brands=exc,
+            )
+        )
+        self.marcas_preferidas = validated.include_brands
+        self.marcas_excluidas = validated.exclude_brands
+        return self
 
 
 def _default_factory_sources() -> dict[str, ProfileFieldSource]:

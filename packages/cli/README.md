@@ -99,7 +99,7 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout` valid
 | :--- | :--- |
 | `peseta luz` | Compara PVPC horario y mercado libre 2.0TD (`cnmc_live`) al céntimo, 4 territorios fiscales, bono social, autoconsumo RD 244/2019 + `--bateria-virtual`, recarga EV doméstica (`--km-mensuales-ev`) y potencia óptima. |
 | `peseta gas` | QR oficial CNMC de gas, conversión `m³ → kWh`, TUR BOE (`RL.1`/`RL.2`/`RL.3`), IEH, contador e impuestos frente a mercado libre (`cnmc_live`). |
-| `peseta ruta` | Optimiza repostaje en ruta (MITECO provincial + `--verificar-desvio`) o ruta **EV multi-parada `0..N`** (`--ev`, REVE vivo, curva DC por tramos, comparativa vs combustión y QR/Maps multi-parada). |
+| `peseta ruta` | Optimiza repostaje en ruta (1 parada o **multi-parada DP** por depósito + filtros de marca `--sin-low-cost` / `--solo-primeras-marcas` / `--marca` / `--excluir-marca` + `--verificar-desvio`) o ruta **EV multi-parada `0..N`** (`--ev`, REVE vivo paralelo). |
 | `peseta telco` | Optimizador combinatorio exacto (DP memoizado) entre **17 operadores (106 ofertas)** con filtrado de red dual, `--streaming`, `--incluir-historicas` y `--solo-un-operador`. |
 | `peseta seguros` | Auditoría PDF con citas por página, `comparar` multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE`), `directorio` verificado de 14 aseguradoras y cartas (`baja`, `oposicion-subida` art. 22.3 LCS, `reclamacion-dgsfp`). |
 | `peseta hipoteca` | Subcomandos `bonificaciones` (`2^k` exacto + `switch_off_after_year`), `amortizar` (cuota vs plazo + IRPF ahorro 5 tramos + LCCI) y `cambiar` (Euríbor 12M Banco de España + sensibilidad ±1 pp). |

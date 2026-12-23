@@ -54,10 +54,41 @@
           "title": "Consumo L 100Km",
           "type": "string"
         },
+        "deposito_litros": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deposito Litros"
+        },
+        "excluir_low_cost": {
+          "default": false,
+          "title": "Excluir Low Cost",
+          "type": "boolean"
+        },
         "litros_repostaje": {
           "default": "40",
           "title": "Litros Repostaje",
           "type": "string"
+        },
+        "marcas_excluidas": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Marcas Excluidas",
+          "type": "array"
+        },
+        "marcas_preferidas": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Marcas Preferidas",
+          "type": "array"
         },
         "margen_llegada_pct": {
           "default": 15,
@@ -65,6 +96,20 @@
           "minimum": 5,
           "title": "Margen Llegada Pct",
           "type": "integer"
+        },
+        "margen_reserva_pct": {
+          "anyOf": [
+            {
+              "maximum": 40,
+              "minimum": 5,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Margen Reserva Pct"
         },
         "potencia_max_dc_kw": {
           "anyOf": [
@@ -87,6 +132,11 @@
           "default": "4.6",
           "title": "Potencia P2 Kw",
           "type": "string"
+        },
+        "solo_primeras_marcas": {
+          "default": false,
+          "title": "Solo Primeras Marcas",
+          "type": "boolean"
         },
         "territorio": {
           "default": "peninsula",

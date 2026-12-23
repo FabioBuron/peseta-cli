@@ -143,7 +143,7 @@ def _day_range_utc(start_date: date, end_date: date) -> tuple[datetime, datetime
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 8
+    SCHEMA_VERSION = 9
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -461,6 +461,25 @@ class LocalDatabase:
                     )
                     conn.execute("DROP TABLE recent_analyses")
                     conn.execute("ALTER TABLE recent_analyses_v8 RENAME TO recent_analyses")
+
+            if current_version < 9:
+                profile_cols_v9 = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+                }
+                if profile_cols_v9:
+                    for col_name, col_def in (
+                        ("deposito_litros", "TEXT"),
+                        ("margen_reserva_pct", "INTEGER"),
+                        ("excluir_low_cost", "INTEGER"),
+                        ("solo_primeras_marcas", "INTEGER"),
+                        ("marcas_preferidas", "TEXT"),
+                        ("marcas_excluidas", "TEXT"),
+                    ):
+                        if col_name not in profile_cols_v9:
+                            conn.execute(
+                                f"ALTER TABLE user_profile ADD COLUMN {col_name} {col_def}"
+                            )
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -1547,7 +1566,10 @@ class LocalDatabase:
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
                        litros_repostaje, potencia_p1_kw, potencia_p2_kw,
                        bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
-                       margen_llegada_pct, mcp_profile_policy, updated_at
+                       margen_llegada_pct, deposito_litros, margen_reserva_pct,
+                       excluir_low_cost, solo_primeras_marcas,
+                       marcas_preferidas, marcas_excluidas,
+                       mcp_profile_policy, updated_at
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1555,12 +1577,26 @@ class LocalDatabase:
         if row is None:
             return factory_profile_snapshot()
 
+        int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
+        bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
+        list_fields = {"marcas_preferidas", "marcas_excluidas"}
         raw_values: dict[str, Any] = {}
         sources: dict[str, ProfileFieldSource] = {}
         for field in PROFILE_FIELDS:
             val = row[field]
             if val is not None:
-                raw_values[field] = int(val) if field == "margen_llegada_pct" else str(val)
+                if field in int_fields:
+                    raw_values[field] = int(val)
+                elif field in bool_fields:
+                    raw_values[field] = bool(int(val))
+                elif field in list_fields:
+                    try:
+                        parsed_list = json.loads(str(val))
+                        raw_values[field] = parsed_list if isinstance(parsed_list, list) else []
+                    except json.JSONDecodeError:
+                        raw_values[field] = []
+                else:
+                    raw_values[field] = str(val)
                 sources[field] = "perfil"
             else:
                 sources[field] = "fabrica"
@@ -1585,11 +1621,16 @@ class LocalDatabase:
         updates: dict[str, Any],
         *,
         mcp_profile_policy: McpProfilePolicy | None = None,
+        clear_fields: set[str] | None = None,
     ) -> ProfileSnapshot:
         """Valida y persiste parcialmente campos en el perfil singleton (id = 1)."""
-        unknown = set(updates) - set(PROFILE_FIELDS)
+        unknown = (set(updates) | (clear_fields or set())) - set(PROFILE_FIELDS)
         if unknown:
             raise ProfileValidationError(f"Campos de perfil desconocidos: {sorted(unknown)}")
+
+        int_fields = {"margen_llegada_pct", "margen_reserva_pct"}
+        bool_fields = {"excluir_low_cost", "solo_primeras_marcas"}
+        list_fields = {"marcas_preferidas", "marcas_excluidas"}
 
         with self._connection() as conn:
             existing = conn.execute(
@@ -1597,7 +1638,10 @@ class LocalDatabase:
                 SELECT territorio, bono_social, carburante, consumo_l_100km,
                        litros_repostaje, potencia_p1_kw, potencia_p2_kw,
                        bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
-                       margen_llegada_pct, mcp_profile_policy
+                       margen_llegada_pct, deposito_litros, margen_reserva_pct,
+                       excluir_low_cost, solo_primeras_marcas,
+                       marcas_preferidas, marcas_excluidas,
+                       mcp_profile_policy
                 FROM user_profile
                 WHERE id = 1
                 """
@@ -1607,15 +1651,25 @@ class LocalDatabase:
             if existing is not None:
                 for field in PROFILE_FIELDS:
                     if existing[field] is not None:
-                        merged[field] = (
-                            int(existing[field])
-                            if field == "margen_llegada_pct"
-                            else str(existing[field])
-                        )
+                        if field in int_fields:
+                            merged[field] = int(existing[field])
+                        elif field in bool_fields:
+                            merged[field] = bool(int(existing[field]))
+                        elif field in list_fields:
+                            try:
+                                parsed_list = json.loads(str(existing[field]))
+                                merged[field] = parsed_list if isinstance(parsed_list, list) else []
+                            except json.JSONDecodeError:
+                                merged[field] = []
+                        else:
+                            merged[field] = str(existing[field])
                 if existing["mcp_profile_policy"] is not None:
                     existing_policy = normalize_mcp_profile_policy(
                         str(existing["mcp_profile_policy"])
                     )
+
+            for field in clear_fields or set():
+                merged.pop(field, None)
 
             for field, val in updates.items():
                 if val is not None:
@@ -1627,18 +1681,27 @@ class LocalDatabase:
 
             try:
                 validated = UserProfile(**merged)
-            except ValidationError as exc:
-                raise ProfileValidationError(
-                    f"Valores de perfil inválidos: {exc.errors()[0]['msg']}"
-                ) from exc
+            except (ValidationError, ValueError) as exc:
+                msg = (
+                    exc.errors()[0]["msg"]
+                    if isinstance(exc, ValidationError) and exc.errors()
+                    else str(exc)
+                )
+                raise ProfileValidationError(f"Valores de perfil inválidos: {msg}") from exc
 
             validated_dump = validated.model_dump()
             stored_cols: dict[str, str | int | None] = {}
             for field in PROFILE_FIELDS:
                 if field not in merged or validated_dump[field] is None:
                     stored_cols[field] = None
-                elif field == "margen_llegada_pct":
+                elif field in int_fields:
                     stored_cols[field] = int(validated_dump[field])
+                elif field in bool_fields:
+                    stored_cols[field] = 1 if validated_dump[field] else 0
+                elif field in list_fields:
+                    stored_cols[field] = json.dumps(
+                        list(validated_dump[field]), separators=(",", ":"), ensure_ascii=False
+                    )
                 else:
                     stored_cols[field] = str(validated_dump[field])
             now_iso = datetime.now(UTC).isoformat()
@@ -1648,9 +1711,12 @@ class LocalDatabase:
                     id, territorio, bono_social, carburante, consumo_l_100km,
                     litros_repostaje, potencia_p1_kw, potencia_p2_kw,
                     bateria_kwh, consumo_ev_kwh_100km, potencia_max_dc_kw,
-                    margen_llegada_pct, mcp_profile_policy, updated_at
+                    margen_llegada_pct, deposito_litros, margen_reserva_pct,
+                    excluir_low_cost, solo_primeras_marcas,
+                    marcas_preferidas, marcas_excluidas,
+                    mcp_profile_policy, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     territorio = excluded.territorio,
                     bono_social = excluded.bono_social,
@@ -1663,6 +1729,12 @@ class LocalDatabase:
                     consumo_ev_kwh_100km = excluded.consumo_ev_kwh_100km,
                     potencia_max_dc_kw = excluded.potencia_max_dc_kw,
                     margen_llegada_pct = excluded.margen_llegada_pct,
+                    deposito_litros = excluded.deposito_litros,
+                    margen_reserva_pct = excluded.margen_reserva_pct,
+                    excluir_low_cost = excluded.excluir_low_cost,
+                    solo_primeras_marcas = excluded.solo_primeras_marcas,
+                    marcas_preferidas = excluded.marcas_preferidas,
+                    marcas_excluidas = excluded.marcas_excluidas,
                     mcp_profile_policy = excluded.mcp_profile_policy,
                     updated_at = excluded.updated_at
                 """,
@@ -1678,6 +1750,12 @@ class LocalDatabase:
                     stored_cols["consumo_ev_kwh_100km"],
                     stored_cols["potencia_max_dc_kw"],
                     stored_cols["margen_llegada_pct"],
+                    stored_cols["deposito_litros"],
+                    stored_cols["margen_reserva_pct"],
+                    stored_cols["excluir_low_cost"],
+                    stored_cols["solo_primeras_marcas"],
+                    stored_cols["marcas_preferidas"],
+                    stored_cols["marcas_excluidas"],
                     resolved_policy,
                     now_iso,
                 ),

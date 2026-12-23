@@ -379,7 +379,7 @@ def test_sqlite_v7_to_v8_migration_preserves_recent_analyses_and_accepts_hipotec
     conn.close()
 
     db = LocalDatabase(db_path)
-    assert db.get_schema_version() == 8
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert "cache_euribor" in db.list_tables()
     db.save_recent_analysis(
         "hipoteca",

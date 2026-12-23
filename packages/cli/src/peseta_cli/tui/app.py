@@ -341,6 +341,11 @@ class PesetaApp(App[None]):
         margin-top: 1;
     }
 
+    #profile-fuel-row {
+        height: auto;
+        margin-top: 1;
+    }
+
     .profile-col {
         width: 1fr;
         height: auto;
@@ -633,6 +638,58 @@ class PesetaApp(App[None]):
                                     value="15",
                                     placeholder="ej. 15",
                                     id="profile-ev-margen",
+                                    classes="profile-control",
+                                )
+                    with Horizontal(id="profile-fuel-row"):
+                        with Vertical(classes="profile-col"):
+                            yield Static(
+                                "Depósito y reserva (multi-parada)", classes="profile-col-title"
+                            )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Depósito (L)", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. 45",
+                                    id="profile-deposito",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Reserva (%)", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. 15",
+                                    id="profile-reserva",
+                                    classes="profile-control",
+                                )
+                        with Vertical(classes="profile-col"):
+                            yield Static("Filtros de marca (ruta)", classes="profile-col-title")
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Modo marcas", classes="profile-label")
+                                yield Select(
+                                    [
+                                        ("Todas las marcas", "all"),
+                                        ("Sin low-cost", "no_low_cost"),
+                                        ("Solo primeras marcas", "major_only"),
+                                    ],
+                                    value="all",
+                                    allow_blank=False,
+                                    id="profile-brand-mode",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Preferidas", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. repsol,moeve",
+                                    id="profile-marcas-pref",
+                                    classes="profile-control",
+                                )
+                            with Horizontal(classes="profile-field-row"):
+                                yield Label("Excluidas", classes="profile-label")
+                                yield Input(
+                                    value="",
+                                    placeholder="ej. petroprix",
+                                    id="profile-marcas-excl",
                                     classes="profile-control",
                                 )
                 with Horizontal(id="profile-actions"):
@@ -939,13 +996,51 @@ class PesetaApp(App[None]):
             return
 
         res = self._fuel_bundle.result
+        brand_tag = f" · {res.brand_filter_applied}" if res.brand_filter_applied else ""
+        if res.tank_capacity_l is not None:
+            meta_line = (
+                f"{res.base_distance_km} km · Dep. {res.tank_capacity_l:.0f} L "
+                f"({res.stops_required} par.){brand_tag}"
+            )
+        else:
+            meta_line = f"{res.base_distance_km} km · {res.liters_to_refuel} L{brand_tag}"
         self.query_one("#fuel-kpi-route", Static).update(
             f"[bold #38bdf8]Ruta ({res.fuel_type})[/bold #38bdf8]\n"
             f"[bold]{self._fuel_bundle.scenario_label}[/bold]\n"
-            f"[dim]{res.base_distance_km} km · {res.liters_to_refuel} L[/dim]"
+            f"[dim]{meta_line}[/dim]"
         )
 
-        if res.best_stop is not None:
+        if res.is_multistop:
+            self.query_one("#fuel-kpi-cost", Static).update(
+                f"[bold #38bdf8]Itinerario ({res.stops_required} paradas)[/bold #38bdf8]\n"
+                f"[bold]{res.total_trip_net_cost_eur:.2f} EUR[/bold]\n"
+                f"[dim]{res.total_liters_filled:.1f} L · lleg. ~{res.final_fuel_pct:.0f}%[/dim]"
+            )
+            self.query_one("#fuel-kpi-savings", Static).update(
+                f"[bold #4ade80]Ahorro vs media ruta[/bold #4ade80]\n"
+                f"[bold #4ade80]{res.total_estimated_savings_eur:+.2f} EUR[/bold #4ade80]\n"
+                f"[dim]Media corredor: {res.corridor_avg_price_eur_l:.3f} €/L[/dim]"
+            )
+            total_ext_km = sum((s.extra_km for s in res.stops), Decimal("0"))
+            total_ext_min = sum((s.extra_min for s in res.stops), Decimal("0"))
+            self.query_one("#fuel-kpi-detour", Static).update(
+                f"[bold #38bdf8]Desvío total[/bold #38bdf8]\n"
+                f"[bold]+{total_ext_km:.1f} km / +{total_ext_min:.1f} min[/bold]\n"
+                f"[dim]Comb. desvío incl. en L[/dim]"
+            )
+        elif res.stops_required == 0 and res.tank_capacity_l is not None:
+            self.query_one("#fuel-kpi-cost", Static).update(
+                "[bold #4ade80]0 paradas necesarias[/bold #4ade80]\n"
+                f"Llegada ~{res.final_fuel_pct:.1f}%\n"
+                "[dim]Opciones abajo si quieres echar[/dim]"
+            )
+            self.query_one("#fuel-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro[/bold #4ade80]\n0.00 EUR"
+            )
+            self.query_one("#fuel-kpi-detour", Static).update(
+                "[bold #38bdf8]Desvío[/bold #38bdf8]\n0.0 km"
+            )
+        elif res.best_stop is not None:
             best = res.best_stop
             self.query_one("#fuel-kpi-cost", Static).update(
                 f"[bold #38bdf8]Coste neto óptimo[/bold #38bdf8]\n"
@@ -975,7 +1070,9 @@ class PesetaApp(App[None]):
 
         ranked_ids = {stop.station_id for stop in res.stops}
         for stop in res.stops:
-            if stop.rank == 1:
+            if res.is_multistop:
+                status = f"P{stop.rank} ({stop.liters_filled:.0f}L)"
+            elif stop.rank == 1:
                 status = "#1 ÓPT."
             elif stop.extra_km >= Decimal("5.0"):
                 status = f"#{stop.rank} PENAL."
@@ -1022,23 +1119,58 @@ class PesetaApp(App[None]):
         qr_widget = self.query_one("#fuel-qr-panel", Static)
 
         if stop is not None:
+            fill_line = (
+                f"Repostaje: {stop.liters_filled:.1f} L "
+                f"({stop.arrival_fuel_pct:.0f}%->{stop.departure_fuel_pct:.0f}%) · "
+                if stop.liters_filled is not None and stop.arrival_fuel_pct is not None
+                else ""
+            )
+            qr_url = (
+                res.google_maps_itinerary_url
+                if res.is_multistop and res.google_maps_itinerary_url
+                else stop.google_maps_url
+            )
+            apple_url = (
+                res.apple_maps_itinerary_url
+                if res.is_multistop and res.apple_maps_itinerary_url
+                else stop.apple_maps_url
+            )
+            if res.is_multistop:
+                cost_line = (
+                    f"{fill_line}Combustible (incl. desvío {stop.detour_fuel_l:.3f} L): "
+                    f"{stop.refuel_cost_eur:.2f} EUR"
+                    + (
+                        f" + Tiempo: {stop.time_penalty_eur:.2f} EUR"
+                        if stop.time_penalty_eur > Decimal("0")
+                        else ""
+                    )
+                    + f" = [bold]{stop.net_cost_eur:.2f} EUR[/bold]"
+                )
+            else:
+                cost_line = (
+                    f"{fill_line}Combustible: {stop.refuel_cost_eur:.2f} EUR + Desvío "
+                    f"({stop.detour_fuel_l:.3f} L): {stop.detour_fuel_cost_eur:.2f} EUR = "
+                    f"[bold]{stop.net_cost_eur:.2f} EUR[/bold]"
+                )
             detail_lines = [
                 f"[bold #38bdf8]{stop.rotulo}[/bold #38bdf8] ({status})",
                 f"{stop.address} · {stop.municipality} ({stop.province}) · {stop.schedule}",
-                f"Repostaje: {stop.refuel_cost_eur:.2f} EUR + Desvío "
-                f"({stop.detour_fuel_l:.3f} L): {stop.detour_fuel_cost_eur:.2f} EUR = "
-                f"[bold]{stop.net_cost_eur:.2f} EUR[/bold]",
+                cost_line,
                 f"Ahorro estimado frente a media: "
                 f"[bold]{stop.estimated_savings_eur:+.2f} EUR[/bold]",
-                f"Google Maps: {stop.google_maps_url}",
-                f"Apple Maps:  {stop.apple_maps_url}",
+                f"Google Maps: {qr_url}",
+                f"Apple Maps:  {apple_url}",
             ]
             for warn in res.warnings:
                 detail_lines.append(f"[yellow]• {warn}[/yellow]")
             detail_widget.update("\n".join(detail_lines))
 
-            qr_text = render_qr_unicode(stop.google_maps_url)
-            self._active_qr_title = f"QR Maps — {stop.rotulo}"
+            qr_text = render_qr_unicode(qr_url)
+            self._active_qr_title = (
+                f"QR Maps — Itinerario ({res.stops_required} paradas)"
+                if res.is_multistop
+                else f"QR Maps — {stop.rotulo}"
+            )
             self._active_qr_text = qr_text
             qr_widget.update(
                 f"[bold #38bdf8]QR Maps[/bold #38bdf8] [dim](tecla 'm' = QR completo)[/dim]\n"
@@ -1706,6 +1838,20 @@ class PesetaApp(App[None]):
             "" if prof.potencia_max_dc_kw is None else str(prof.potencia_max_dc_kw)
         )
         self.query_one("#profile-ev-margen", Input).value = str(prof.margen_llegada_pct)
+        self.query_one("#profile-deposito", Input).value = (
+            "" if prof.deposito_litros is None else str(prof.deposito_litros)
+        )
+        self.query_one("#profile-reserva", Input).value = (
+            "" if prof.margen_reserva_pct is None else str(prof.margen_reserva_pct)
+        )
+        brand_mode = (
+            "major_only"
+            if prof.solo_primeras_marcas
+            else ("no_low_cost" if prof.excluir_low_cost else "all")
+        )
+        self.query_one("#profile-brand-mode", Select).value = brand_mode
+        self.query_one("#profile-marcas-pref", Input).value = ",".join(prof.marcas_preferidas)
+        self.query_one("#profile-marcas-excl", Input).value = ",".join(prof.marcas_excluidas)
         self._update_profile_banner(active)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -1741,10 +1887,19 @@ class PesetaApp(App[None]):
                 raw_ev_cons = self.query_one("#profile-ev-consumo", Input).value.strip()
                 raw_ev_dc = self.query_one("#profile-ev-dc", Input).value.strip()
                 raw_ev_margin = self.query_one("#profile-ev-margen", Input).value.strip()
+                raw_dep = self.query_one("#profile-deposito", Input).value.strip()
+                raw_res = self.query_one("#profile-reserva", Input).value.strip()
+                brand_mode_val = str(self.query_one("#profile-brand-mode", Select).value)
+                raw_pref = self.query_one("#profile-marcas-pref", Input).value.strip()
+                raw_excl = self.query_one("#profile-marcas-excl", Input).value.strip()
                 bat = Decimal(raw_bat.replace(",", ".")) if raw_bat else None
                 ev_cons = Decimal(raw_ev_cons.replace(",", ".")) if raw_ev_cons else None
                 ev_dc = Decimal(raw_ev_dc.replace(",", ".")) if raw_ev_dc else None
                 ev_margin = int(raw_ev_margin) if raw_ev_margin else None
+                dep_l = Decimal(raw_dep.replace(",", ".")) if raw_dep else None
+                res_pct = int(raw_res) if raw_res else None
+                excl_low = brand_mode_val == "no_low_cost"
+                major_only = brand_mode_val == "major_only"
                 snap = configure_profile(
                     territorio=str(self.query_one("#profile-territorio", Select).value),
                     bono_social=str(self.query_one("#profile-bono-social", Select).value),
@@ -1757,6 +1912,12 @@ class PesetaApp(App[None]):
                     consumo_ev_kwh_100km=ev_cons,
                     potencia_max_dc_kw=ev_dc,
                     margen_llegada_pct=ev_margin,
+                    deposito_litros=dep_l,
+                    margen_reserva_pct=res_pct,
+                    excluir_low_cost=excl_low,
+                    solo_primeras_marcas=major_only,
+                    marcas_preferidas=[raw_pref] if raw_pref else [],
+                    marcas_excluidas=[raw_excl] if raw_excl else [],
                     mcp_profile_policy=str(self.query_one("#profile-mcp-policy", Select).value),
                 )
             except (InvalidOperation, ValueError, ProfileValidationError, OSError) as exc:
