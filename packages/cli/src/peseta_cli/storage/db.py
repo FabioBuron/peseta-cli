@@ -44,7 +44,8 @@ logger = logging.getLogger("peseta_cli.storage.db")
 
 _MAX_GEOCODE_CACHE_ROWS = 200
 _MAX_ROUTE_CACHE_ROWS = 100
-_MAX_EV_CHARGER_CACHE_ROWS = 50
+_MAX_EV_CHARGER_CACHE_ROWS = 20
+_MAX_STORED_POLYLINE_POINTS = 250
 _PVPC_RETENTION_DAYS = 90
 _MITECO_RETENTION_HOURS = 24
 _MITECO_ALL_STATIONS_MAX_MINUTES = 60
@@ -52,6 +53,21 @@ _GEOCODE_RETENTION_DAYS = 30
 _ROUTE_RETENTION_DAYS = 7
 _EV_CHARGER_RETENTION_DAYS = 7
 _VALID_ANALYSIS_VERTICALS = frozenset({"luz", "gas", "ruta", "telco", "seguros"})
+
+
+def _downsample_polyline(
+    polyline: Sequence[tuple[float, float]],
+    max_points: int = _MAX_STORED_POLYLINE_POINTS,
+) -> list[tuple[float, float]]:
+    """Reduce la polilínea preservando inicio y fin exactos para mantener SQLite compacto."""
+    n = len(polyline)
+    if n <= max_points:
+        return list(polyline)
+    last_idx = n - 1
+    indices = [round(i * last_idx / (max_points - 1)) for i in range(max_points)]
+    indices[0] = 0
+    indices[-1] = last_idx
+    return [polyline[idx] for idx in indices]
 
 
 def _compact_json_str(raw: str) -> str:
@@ -942,8 +958,9 @@ class LocalDatabase:
         now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         ts_fetched = now_dt.isoformat()
         cutoff = (now_dt - timedelta(days=_ROUTE_RETENTION_DAYS)).isoformat()
+        sampled = _downsample_polyline(polyline)
         poly_json = json.dumps(
-            [[round(lat, 5), round(lon, 5)] for lat, lon in polyline],
+            [[round(lat, 5), round(lon, 5)] for lat, lon in sampled],
             separators=(",", ":"),
         )
         with self._connection() as conn:

@@ -2588,13 +2588,18 @@ def _print_telco_summary(out: Any) -> None:
         lines_table.add_column("Operador / Oferta")
         lines_table.add_column("Tipo")
         lines_table.add_column("€/mes", justify="right")
+        allocation_labels = {
+            "included_in_bundle": "Incluida en pack",
+            "convergent_extra_line": "Adicional pack",
+            "standalone_mobile": "Móvil independiente",
+        }
         for item in best.line_assignments:
             gb_txt = "Ilim." if item.required_gb >= 1000 else str(item.required_gb)
             lines_table.add_row(
                 str(item.line_index + 1),
                 gb_txt,
                 f"{item.operator} — {item.tariff_name}",
-                item.allocation_kind,
+                allocation_labels.get(item.allocation_kind, item.allocation_kind),
                 f"{item.monthly_eur:.2f}",
             )
         console.print(lines_table)
@@ -2632,8 +2637,8 @@ def telco_command(
         typer.Option(
             "--red",
             help=(
-                "Filtrar por red física preferida: movistar, orange, vodafone, masorange o digi "
-                "(repetible o separado por comas)."
+                "Filtrar por red física preferida: movistar, orange, vodafone, masorange, digi, "
+                "adamo o avatel (repetible o separado por comas)."
             ),
         ),
     ] = None,
@@ -2642,8 +2647,8 @@ def telco_command(
         typer.Option(
             "--excluir-red",
             help=(
-                "Excluir redes físicas (fibra o móvil): movistar, orange, vodafone, masorange "
-                "o digi (repetible o separado por comas)."
+                "Excluir redes físicas (fibra o móvil): movistar, orange, vodafone, masorange, "
+                "digi, adamo o avatel (repetible o separado por comas)."
             ),
         ),
     ] = None,
@@ -3460,7 +3465,7 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
 def informe_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 4 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 5 verticales del perfil demo en Markdown."),
     ] = False,
     salida: Annotated[
         Path | None,
@@ -3477,7 +3482,7 @@ def informe_command(
         typer.Option("--json", help="Devuelve el informe y totales envueltos en JSON estricto."),
     ] = False,
 ) -> None:
-    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta y Seguros."""
+    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco y Seguros."""
     _execute_report(demo=demo, output=salida, json_output=json_output)
 
 
@@ -3485,7 +3490,7 @@ def informe_command(
 def report_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 4 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 5 verticales del perfil demo en Markdown."),
     ] = False,
     output: Annotated[
         Path | None,

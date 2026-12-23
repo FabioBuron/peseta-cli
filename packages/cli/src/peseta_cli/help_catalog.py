@@ -1543,11 +1543,11 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "informe": CommandHelpSpec(
         name="informe",
         panel="Perfil e Informes",
-        summary="Genera el informe ejecutivo consolidado (Luz, Gas, Ruta y Seguros).",
+        summary="Genera el informe ejecutivo consolidado (Luz, Gas, Ruta, Telco y Seguros).",
         description=(
             "Consolida en un informe Markdown determinista el ahorro anual desglosado "
-            "(tarifa eléctrica, ajuste de potencia, gas, seguros) junto con ahorro puntual en "
-            "carburantes y metadatos de fuentes y supuestos."
+            "(tarifa eléctrica, ajuste de potencia, gas, telco y seguros) junto con ahorro "
+            "puntual en ruta y metadatos de fuentes y supuestos."
         ),
         legacy_aliases=("report",),
         autodetected_formats=(
@@ -1583,7 +1583,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Consolida las 4 verticales del perfil demo.",
+                description="Consolida las 5 verticales del perfil demo.",
             ),
             ParamHelpSpec(
                 name="salida",

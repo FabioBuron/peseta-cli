@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -25,6 +26,9 @@ OVERPASS_INTERPRETER_URL = "https://overpass-api.de/api/interpreter"
 _CCS2_STANDARD = "IEC_62196_T2_COMBO"
 _HUMAN_PRICE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:EUR|€)\s*/\s*kWh", re.IGNORECASE)
 _KW_NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:k\s*w)?", re.IGNORECASE)
+_SERIAL_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{9,}$")
+_MIN_DC_FAST_PRICE_EUR_KWH = Decimal("0.20")
+_MAX_CACHED_CORRIDOR_CHARGERS = 150
 _DEFAULT_TTL_HOURS = 24
 _MAX_CORRIDOR_TILES = 6
 _MAX_PAGES_PER_TILE = 2
@@ -131,6 +135,93 @@ def _build_corridor_tiles(
     return tiles
 
 
+def _format_charger_display_name(
+    raw_name: str,
+    *,
+    operator_name: str,
+    address: str,
+    municipality: str,
+) -> str:
+    """Reemplaza números de serie crudos (ej. C6E15BCC22HVGXBEFR) por una etiqueta legible."""
+    cleaned = raw_name.strip()
+    is_serial = bool(
+        cleaned
+        and " " not in cleaned
+        and _SERIAL_NAME_RE.fullmatch(cleaned)
+        and sum(ch.isdigit() for ch in cleaned) >= 2
+    )
+    if not is_serial and cleaned:
+        return cleaned
+    location = address or municipality
+    if location:
+        return f"{operator_name} — {location}"
+    return operator_name
+
+
+def _point_to_segment_dist_m(
+    lat: float,
+    lon: float,
+    a_lat: float,
+    a_lon: float,
+    b_lat: float,
+    b_lon: float,
+) -> float:
+    """Distancia aproximada en metros desde un punto al segmento A-B (proyección local)."""
+    cos_lat = max(0.2, math.cos(math.radians(lat)))
+    ax = (a_lon - lon) * 111_000.0 * cos_lat
+    ay = (a_lat - lat) * 111_000.0
+    bx = (b_lon - lon) * 111_000.0 * cos_lat
+    by = (b_lat - lat) * 111_000.0
+    dx = bx - ax
+    dy = by - ay
+    seg_len_sq = dx * dx + dy * dy
+    if seg_len_sq <= 1e-6:
+        return math.hypot(ax, ay)
+    t = max(0.0, min(1.0, -(ax * dx + ay * dy) / seg_len_sq))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def _filter_corridor_chargers(
+    chargers: Sequence[RawEvCharger],
+    polyline: Sequence[tuple[float, float]],
+    *,
+    corridor_radius_m: int,
+    max_count: int = _MAX_CACHED_CORRIDOR_CHARGERS,
+) -> list[RawEvCharger]:
+    """Filtra cargadores lejanos al corredor y limita el total para mantener SQLite compacto."""
+    if not chargers or not polyline:
+        return list(chargers[:max_count])
+    step = max(1, len(polyline) // 120)
+    sampled = list(polyline[::step])
+    if sampled[-1] != polyline[-1]:
+        sampled.append(polyline[-1])
+    max_dist_m = float(max(corridor_radius_m * 3, 25_000))
+    scored: list[tuple[float, Decimal, RawEvCharger]] = []
+    for chg in chargers:
+        if len(sampled) == 1:
+            dist_m = _point_to_segment_dist_m(
+                chg.lat, chg.lon, sampled[0][0], sampled[0][1], sampled[0][0], sampled[0][1]
+            )
+        else:
+            dist_m = min(
+                _point_to_segment_dist_m(
+                    chg.lat,
+                    chg.lon,
+                    sampled[i][0],
+                    sampled[i][1],
+                    sampled[i + 1][0],
+                    sampled[i + 1][1],
+                )
+                for i in range(len(sampled) - 1)
+            )
+        if dist_m <= max_dist_m:
+            scored.append((dist_m, -chg.max_power_kw, chg))
+    if not scored:
+        return list(chargers[:max_count])
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored[:max_count]]
+
+
 def _extract_reve_connector_price(
     tariffs: Any,
     *,
@@ -154,7 +245,7 @@ def _extract_reve_connector_price(
                         val = Decimal(match.group(1).replace(",", "."))
                     except InvalidOperation:
                         continue
-                    if Decimal("0.05") <= val <= Decimal("3.00"):
+                    if _MIN_DC_FAST_PRICE_EUR_KWH <= val <= Decimal("3.00"):
                         return val.quantize(Decimal("0.01"))
 
     # 2) Parsear elementos OCPI `ENERGY` filtrando por `max_power` y horario diurno si aplica
@@ -200,7 +291,7 @@ def _extract_reve_connector_price(
                     price_val = Decimal(str(raw_price))
                 except InvalidOperation:
                     continue
-                if Decimal("0.05") <= price_val <= Decimal("3.00"):
+                if _MIN_DC_FAST_PRICE_EUR_KWH <= price_val <= Decimal("3.00"):
                     if is_night_only:
                         fallback_prices.append(price_val)
                     else:
@@ -289,9 +380,15 @@ def parse_reve_locations_payload(
         raw_owner = loc.get("owner")
         owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
         operator_name = str(owner.get("name") or "Operador desconocido").strip()
-        name = str(loc.get("name") or operator_name).strip()
+        raw_name = str(loc.get("name") or operator_name).strip()
         address = str(loc.get("address") or "").strip()
         municipality = str(loc.get("city") or "").strip()
+        name = _format_charger_display_name(
+            raw_name,
+            operator_name=operator_name,
+            address=address,
+            municipality=municipality,
+        )
         province = str(loc.get("state") or "").strip()
         status = str(loc.get("status") or "").strip() or None
 
@@ -436,7 +533,7 @@ def parse_overpass_payload(
 
 def _serialize_chargers(chargers: Sequence[RawEvCharger]) -> str:
     return json.dumps(
-        [c.model_dump(mode="json") for c in chargers],
+        [c.model_dump(mode="json", exclude_none=True, exclude_defaults=True) for c in chargers],
         separators=(",", ":"),
         ensure_ascii=False,
     )
@@ -628,15 +725,20 @@ class EvChargersClient:
                     client=client,
                 )
                 if reve_chargers:
+                    compact_chargers = _filter_corridor_chargers(
+                        reve_chargers,
+                        polyline,
+                        corridor_radius_m=corridor_radius_m,
+                    )
                     if self._db is not None:
                         self._db.save_ev_chargers_cache(
                             cache_key,
                             source="reve_live",
-                            payload_json=_serialize_chargers(reve_chargers),
+                            payload_json=_serialize_chargers(compact_chargers),
                             fetched_at=now_dt,
                         )
                     return EvChargersFetchResult(
-                        chargers=reve_chargers,
+                        chargers=compact_chargers,
                         source="reve_live",
                         data_freshness=now_dt,
                         degraded_mode=False,
@@ -658,15 +760,20 @@ class EvChargersClient:
                     min_power_kw=min_power_kw,
                     client=client,
                 )
-                if self._db is not None and overpass_chargers:
+                compact_overpass = _filter_corridor_chargers(
+                    overpass_chargers,
+                    polyline,
+                    corridor_radius_m=corridor_radius_m,
+                )
+                if self._db is not None and compact_overpass:
                     self._db.save_ev_chargers_cache(
                         cache_key,
                         source="overpass_live",
-                        payload_json=_serialize_chargers(overpass_chargers),
+                        payload_json=_serialize_chargers(compact_overpass),
                         fetched_at=now_dt,
                     )
                 return EvChargersFetchResult(
-                    chargers=overpass_chargers,
+                    chargers=compact_overpass,
                     source="overpass_live",
                     data_freshness=now_dt,
                     degraded_mode=True,

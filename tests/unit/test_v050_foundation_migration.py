@@ -310,8 +310,8 @@ def test_ev_chargers_cache_ttl_stale_corruption_and_pruning(tmp_path: Path) -> N
         )
     assert db.get_cached_ev_chargers("bad-ts-key", now_utc=base_now) is None
 
-    # Row cap of 50 enforced
-    for i in range(60):
+    # Row cap of 20 enforced
+    for i in range(30):
         db.save_ev_chargers_cache(
             f"k-{i:02d}",
             source="overpass_live",
@@ -320,11 +320,11 @@ def test_ev_chargers_cache_ttl_stale_corruption_and_pruning(tmp_path: Path) -> N
         )
     with db._connection() as conn:
         count = int(conn.execute("SELECT COUNT(*) FROM cache_ev_chargers").fetchone()[0])
-    assert count == 50
+    assert count == 20
 
     # compact_caches prunes expired rows
     removed = db.compact_caches(now_utc=base_now + timedelta(days=10))
-    assert removed["cache_ev_chargers"] == 50
+    assert removed["cache_ev_chargers"] == 20
 
 
 def test_recent_analyses_keeps_latest_per_vertical_blocks_pii_and_stays_tiny(
