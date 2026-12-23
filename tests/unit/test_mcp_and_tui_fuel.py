@@ -205,6 +205,9 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         init_result = init_msg["result"]
         assert isinstance(init_result, dict)
         assert init_result["serverInfo"]["name"] == "peseta"
+        from peseta_cli import __version__
+
+        assert init_result["serverInfo"]["version"] == __version__
 
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 

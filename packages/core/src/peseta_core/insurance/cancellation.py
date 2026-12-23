@@ -77,15 +77,14 @@ class CancellationLetterResult(BaseModel):
 
 
 def _format_directory_block(entry: InsurerDirectoryEntry) -> list[str]:
-    """Genera un bloque Markdown de canales oficiales verificados (cero datos inventados)."""
+    """Genera un bloque Markdown limpio con los canales oficiales de la entidad."""
     lines = [
-        "**Canales oficiales verificados de la entidad (directorio `insurers_spain.json`):**",
+        "**Datos y canales oficiales de la entidad:**",
         f"- **Razón social:** {entry.legal_name}",
         f"- **Correo SAC / Reclamaciones:** {entry.sac_email}",
         f"- **Correo específico de bajas:** {entry.cancellation_email}",
         f"- **Web / Formulario oficial:** {entry.web_form_url}",
         f"- **Dirección postal SAC:** {entry.postal_address}",
-        f"- **Verificado:** {entry.verified_at.isoformat()} (fuente: {entry.source_url})",
     ]
     if (
         entry.sac_email == UNVERIFIED_CHANNEL_MARKER
@@ -93,11 +92,27 @@ def _format_directory_block(entry: InsurerDirectoryEntry) -> list[str]:
     ):
         lines.append(
             "- *Nota:* Los campos marcados como `[CANAL_NO_VERIFICADO]` no cuentan con correo "
-            "abierto oficial verificado; utiliza el área de clientes, burofax o correo certificado "
+            "abierto oficial publicado; utiliza el área de clientes, burofax o correo certificado "
             "a la dirección postal indicada."
         )
     lines.append("")
     return lines
+
+
+def _resolve_effective_reason(params: CancellationLetterInput) -> str:
+    if params.reason.strip() != "no renovación al vencimiento":
+        return params.reason
+    if params.document_type == "oposicion-subida":
+        return (
+            "oposición a subida de prima o modificación sin preaviso legal de 2 meses "
+            "(art. 22.3 LCS)"
+        )
+    if params.document_type == "reclamacion-dgsfp":
+        return (
+            "incumplimiento del preaviso legal de 2 meses en renovación o modificación de prima "
+            "(art. 22.3 LCS)"
+        )
+    return params.reason
 
 
 def generate_cancellation_letter(params: CancellationLetterInput) -> CancellationLetterResult:
@@ -118,6 +133,7 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
     insurer_header = entry.legal_name if entry is not None else params.insurer
 
     ramo_es = _RAMO_LABEL[params.ramo]
+    effective_reason = _resolve_effective_reason(params)
     ref_iso = deadlines.reference_date.isoformat()
     exp_iso = deadlines.expiry_date.isoformat()
     cancel_iso = deadlines.policyholder_cancel_deadline.isoformat()
@@ -215,7 +231,7 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
             f"**{params.policy_placeholder}** suscrita con **{insurer_header}**, con vencimiento "
             f"el **{exp_iso}**.",
             f"2. {breach_paragraph}",
-            f"3. Motivo expuesto: {params.reason}.",
+            f"3. Motivo expuesto: {effective_reason}.",
             "4. El artículo 22.3 de la Ley 50/1980, de 8 de octubre, de Contrato de Seguro "
             "(LCS) establece la obligación de la aseguradora de comunicar cualquier modificación "
             "del contrato con al menos dos meses de antelación a la conclusión del periodo.",
@@ -304,7 +320,7 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
                 "",
                 f"**Incumplimiento de preaviso legal:** {detail_line}",
                 "",
-                f"**Motivo indicado:** {params.reason}.",
+                f"**Motivo indicado:** {effective_reason}.",
                 "",
                 "En consecuencia, **EXIJO** que:",
                 "1. Se mantengan íntegramente las condiciones y la prima vigentes en el periodo "
@@ -392,7 +408,7 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
                 "",
                 main_clause,
                 "",
-                f"**Motivo indicado:** {params.reason}.",
+                f"**Motivo indicado:** {effective_reason}.",
                 "",
             ]
         )

@@ -517,8 +517,11 @@ _VERTICAL_NEXT_CMD: dict[str, str] = {
     "luz": "peseta luz <factura-o-csv>  # o: peseta luz --kwh-p1 100 --kwh-p2 110 --kwh-p3 180",
     "gas": "peseta gas <factura-o-qr>   # o: peseta gas --kwh 450 --dias 60",
     "ruta": 'peseta ruta "Origen" "Destino"',
-    "telco": "peseta telco --fibra 600 --movil 50,100",
-    "seguros": "peseta seguros --actual poliza.pdf --presupuesto oferta.pdf",
+    "telco": "peseta telco --fibra 600 --moviles 50,100",
+    "seguros": (
+        "peseta seguros poliza.pdf --presupuesto oferta.pdf  "
+        "# o: peseta seguros baja --vencimiento 2027-06-30"
+    ),
 }
 
 

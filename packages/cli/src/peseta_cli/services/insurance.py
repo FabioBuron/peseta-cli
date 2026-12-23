@@ -182,7 +182,9 @@ def run_insurance_audit(
         source=result.source,
         degraded_mode=result.degraded_mode,
         estimated_annual_savings_eur=result.best_annual_savings_eur,
-        summary_label=f"Auditoría {result.line_of_business} · {curr_pc.insurer}",
+        summary_label=(
+            f"Auditoría {_ramo_summary_label(result.line_of_business)} · {curr_pc.insurer}"
+        ),
         payload_json=json.dumps(
             {
                 "kind": "audit",
@@ -198,6 +200,18 @@ def run_insurance_audit(
 
     label = f"Auditoría {result.line_of_business} · {curr_pc.insurer}"
     return InsuranceAuditBundle(result=result, scenario_label=label)
+
+
+_RAMO_ES_SUMMARY: dict[str, str] = {
+    "AUTO": "Automóvil",
+    "HOME": "Hogar",
+    "HEALTH": "Salud",
+    "LIFE": "Vida",
+}
+
+
+def _ramo_summary_label(ramo: str) -> str:
+    return _RAMO_ES_SUMMARY.get(ramo, ramo)
 
 
 _FORBIDDEN_SYSTEM_PREFIXES = (
@@ -557,7 +571,7 @@ def run_insurance_renewal_comparison(
         source=res.source,
         degraded_mode=False,
         estimated_annual_savings_eur=renewal_savings,
-        summary_label=f"Renovación {res.line_of_business} · {res.insurer}",
+        summary_label=f"Renovación {_ramo_summary_label(res.line_of_business)} · {res.insurer}",
         payload_json=json.dumps(
             {
                 "kind": "renewal_comparison",
@@ -619,7 +633,10 @@ def run_insurance_cancellation_letter(
             source="local:art22_lcs",
             degraded_mode=False,
             estimated_annual_savings_eur=Decimal("0.00"),
-            summary_label=f"{doc_labels[document_type]} ({result.ramo}) · {result.insurer}",
+            summary_label=(
+                f"{doc_labels[document_type]} ({_ramo_summary_label(result.ramo)}) · "
+                f"{result.insurer}"
+            ),
             payload_json=json.dumps(
                 {
                     "kind": "legal_draft",

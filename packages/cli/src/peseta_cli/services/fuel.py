@@ -114,6 +114,63 @@ def _parse_direct_coords(query: str) -> GeoPoint | None:
     return None
 
 
+def _photon_norm_text(raw: str) -> str:
+    import unicodedata
+
+    nfkd = unicodedata.normalize("NFKD", raw.strip().lower())
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def _photon_feature_score(
+    feat: dict[str, object],
+    query_norm: str,
+    *,
+    prefers_admin: bool,
+    original_index: int,
+) -> tuple[int, int, int, int]:
+    """Puntúa candidatos de Photon priorizando núcleos urbanos sobre provincias."""
+    props = feat.get("properties")
+    props_dict = props if isinstance(props, dict) else {}
+    place_type = str(props_dict.get("type") or "").strip().lower()
+    osm_value = str(props_dict.get("osm_value") or "").strip().lower()
+    effective_type = place_type or osm_value
+
+    populated_rank = {
+        "city": 0,
+        "town": 1,
+        "municipality": 2,
+        "village": 3,
+        "locality": 4,
+        "suburb": 5,
+        "hamlet": 6,
+    }
+    admin_types = {"county", "state", "province", "region", "district"}
+
+    if prefers_admin:
+        kind_score = 0 if effective_type in admin_types else 1
+    elif effective_type in populated_rank:
+        kind_score = populated_rank[effective_type]
+    elif not effective_type:
+        kind_score = 10
+    elif effective_type in admin_types:
+        kind_score = 30
+    else:
+        kind_score = 15
+
+    name_norm = _photon_norm_text(str(props_dict.get("name") or ""))
+    # Soporta nombres bilingües de Photon como "València / Valencia"
+    name_parts = [p.strip() for p in name_norm.split("/") if p.strip()]
+    if query_norm and (name_norm == query_norm or query_norm in name_parts):
+        name_score = 0
+    elif query_norm and any(p.startswith(query_norm) for p in name_parts):
+        name_score = 1
+    else:
+        name_score = 2
+
+    is_city_boost = 0 if (not prefers_admin and effective_type == "city") else 1
+    return (is_city_boost if kind_score < 10 else 2, kind_score, name_score, original_index)
+
+
 def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) -> GeoPoint:
     import httpx
 
@@ -124,7 +181,7 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
     try:
         resp = client.get(
             geocoder_base_url,
-            params={"q": cleaned, "limit": "5", "bbox": _SPAIN_PHOTON_BBOX},
+            params={"q": cleaned, "limit": "10", "bbox": _SPAIN_PHOTON_BBOX},
             headers={"User-Agent": _public_user_agent()},
         )
         resp.raise_for_status()
@@ -133,30 +190,40 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
         if not isinstance(features, list) or not features:
             raise FuelError(f"Photon no encontró coordenadas en España para {cleaned!r}.")
 
-        chosen: dict[str, object] | None = None
-        for feat in features:
+        es_candidates: list[tuple[int, dict[str, object]]] = []
+        bbox_candidates: list[tuple[int, dict[str, object]]] = []
+        for idx, feat in enumerate(features):
             if not isinstance(feat, dict):
                 continue
             props = feat.get("properties")
             if isinstance(props, dict) and str(props.get("countrycode") or "").upper() == "ES":
-                chosen = feat
-                break
-        if chosen is None:
-            for feat in features:
-                if not isinstance(feat, dict):
-                    continue
-                geom = feat.get("geometry")
-                coords = geom.get("coordinates") if isinstance(geom, dict) else None
-                if isinstance(coords, list) and len(coords) >= 2:
-                    lon_cand = float(coords[0])
-                    lat_cand = float(coords[1])
-                    if -18.5 <= lon_cand <= 4.5 and 27.5 <= lat_cand <= 43.9:
-                        chosen = feat
-                        break
-        if chosen is None:
+                es_candidates.append((idx, feat))
+                continue
+            geom = feat.get("geometry")
+            coords = geom.get("coordinates") if isinstance(geom, dict) else None
+            if isinstance(coords, list) and len(coords) >= 2:
+                lon_cand = float(coords[0])
+                lat_cand = float(coords[1])
+                if -18.5 <= lon_cand <= 4.5 and 27.5 <= lat_cand <= 43.9:
+                    bbox_candidates.append((idx, feat))
+
+        pool = es_candidates or bbox_candidates
+        if not pool:
             raise FuelError(
                 f"No se encontró ninguna ubicación en España para {cleaned!r} con Photon."
             )
+
+        query_norm = _photon_norm_text(cleaned)
+        prefers_admin = query_norm.startswith(("provincia ", "comunidad ", "region "))
+        _, chosen = min(
+            pool,
+            key=lambda item: _photon_feature_score(
+                item[1],
+                query_norm,
+                prefers_admin=prefers_admin,
+                original_index=item[0],
+            ),
+        )
 
         geom = chosen["geometry"]
         assert isinstance(geom, dict)

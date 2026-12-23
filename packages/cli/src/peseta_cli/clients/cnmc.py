@@ -207,7 +207,9 @@ class CnmcPublicClient:
 
         if self.db is not None:
             if len(elec_tariffs) >= 5:
-                elec_json = _ELEC_ADAPTER.dump_json(elec_tariffs).decode("utf-8")
+                elec_json = _ELEC_ADAPTER.dump_json(
+                    elec_tariffs, exclude_none=True, exclude_defaults=True
+                ).decode("utf-8")
                 self.db.save_catalog_cache(
                     "electricity",
                     snapshot_id=snap_id,
@@ -216,7 +218,9 @@ class CnmcPublicClient:
                     fetched_at=now_utc,
                 )
             if len(gas_tariffs) >= 5:
-                gas_json = _GAS_ADAPTER.dump_json(gas_tariffs).decode("utf-8")
+                gas_json = _GAS_ADAPTER.dump_json(
+                    gas_tariffs, exclude_none=True, exclude_defaults=True
+                ).decode("utf-8")
                 self.db.save_catalog_cache(
                     "gas",
                     snapshot_id=snap_id,

@@ -719,7 +719,9 @@ def generate_executive_report(demo: bool = False) -> dict[str, Any]:
 
 def create_mcp_server() -> FastMCP:
     """Construye la instancia de FastMCP con todas las tools registradas."""
-    server = FastMCP("peseta", instructions=_MCP_INSTRUCTIONS)
+    from peseta_cli import __version__
+
+    server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
     server.tool()(optimize_fuel_route)
     server.tool()(optimize_ev_route)
