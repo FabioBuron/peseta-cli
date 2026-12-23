@@ -695,7 +695,7 @@ def test_recent_analyses_persistence_and_real_informe_states(
     assert partial.demo is False
     assert partial.is_partial is True
     assert partial.included_verticals == ["luz", "gas", "ruta"]
-    assert partial.missing_verticals == ["telco", "seguros"]
+    assert partial.missing_verticals == ["telco", "seguros", "hipoteca"]
     # Ruta NO debe sumarse al total anual recurrente
     assert partial.total_annual_savings_eur == (
         partial.electricity_savings_eur + partial.gas_savings_eur
@@ -721,15 +721,27 @@ def test_recent_analyses_persistence_and_real_informe_states(
         summary_label="Auto todo riesgo",
         payload_json='{"line":"AUTO"}',
     )
+    db.save_recent_analysis(
+        "hipoteca",
+        source="local:decimal_engine",
+        degraded_mode=False,
+        estimated_annual_savings_eur=Decimal("420.00"),
+        summary_label="Hipoteca bonificaciones",
+        payload_json='{"analysis_type":"bonificaciones"}',
+    )
     res_full = runner.invoke(app, ["informe", "--json"])
     assert res_full.exit_code == 0, res_full.output
     full = ReportJsonOutput.model_validate_json(res_full.stdout)
     assert full.demo is False
     assert full.is_partial is False
-    assert full.included_verticals == ["luz", "gas", "ruta", "telco", "seguros"]
+    assert full.included_verticals == ["luz", "gas", "ruta", "telco", "seguros", "hipoteca"]
     assert full.missing_verticals == []
     assert full.total_annual_savings_eur == (
-        full.electricity_savings_eur + full.gas_savings_eur + Decimal("180.00") + Decimal("95.50")
+        full.electricity_savings_eur
+        + full.gas_savings_eur
+        + Decimal("180.00")
+        + Decimal("95.50")
+        + Decimal("420.00")
     )
     assert_no_pii(full.model_dump_json(), context="full real informe json")
 
@@ -739,7 +751,7 @@ def test_recent_analyses_persistence_and_real_informe_states(
     demo_out = ReportJsonOutput.model_validate_json(res_demo.stdout)
     assert demo_out.demo is True
     assert demo_out.is_partial is False
-    assert demo_out.included_verticals == ["luz", "gas", "ruta", "telco", "seguros"]
+    assert demo_out.included_verticals == ["luz", "gas", "ruta", "telco", "seguros", "hipoteca"]
 
     # 6. CLI validación --excedentes-kwh negativo -> exit code 2
     res_neg = runner.invoke(

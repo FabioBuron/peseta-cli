@@ -19,6 +19,7 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.mortgage.models import MortgageOutputDocument
 from peseta_core.profile import ProfileSnapshot
 from peseta_core.reporting import ReportJsonOutput
 from peseta_core.telco import TelcoOptimizationOutput
@@ -35,6 +36,7 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("insurance.schema.json", InsuranceAuditResult),
     ("insurance_renewal.schema.json", InsuranceRenewalComparisonResult),
     ("cancellation.schema.json", CancellationLetterResult),
+    ("mortgage.schema.json", MortgageOutputDocument),
     ("report.schema.json", ReportJsonOutput),
     ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
     ("profile.schema.json", ProfileSnapshot),

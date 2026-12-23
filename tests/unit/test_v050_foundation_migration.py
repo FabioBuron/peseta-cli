@@ -157,13 +157,15 @@ def _create_legacy_v6_db(db_path: Path) -> None:
 
 
 def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path: Path) -> None:
-    """Una BD nueva nace en versión 7 con cache_ev_chargers, recent_analyses y columnas EV."""
-    db_path = tmp_path / "fresh_v7.db"
+    """Una BD nueva nace en versión 8 con cache_euribor, cache_ev_chargers y recent_analyses."""
+    db_path = tmp_path / "fresh_v8.db"
     db = LocalDatabase(db_path)
 
-    assert db.get_schema_version() == 7
-    assert LocalDatabase.SCHEMA_VERSION == 7
-    assert {"cache_ev_chargers", "recent_analyses", "user_profile"}.issubset(db.list_tables())
+    assert db.get_schema_version() == 8
+    assert LocalDatabase.SCHEMA_VERSION == 8
+    assert {"cache_euribor", "cache_ev_chargers", "recent_analyses", "user_profile"}.issubset(
+        db.list_tables()
+    )
 
     with db._connection() as conn:
         cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
@@ -187,8 +189,8 @@ def test_v6_snapshot_migrates_idempotently_to_v7_preserving_all_data(tmp_path: P
     _create_legacy_v6_db(db_path)
 
     db = LocalDatabase(db_path)
-    assert db.get_schema_version() == 7
-    assert {"cache_ev_chargers", "recent_analyses"}.issubset(db.list_tables())
+    assert db.get_schema_version() == 8
+    assert {"cache_euribor", "cache_ev_chargers", "recent_analyses"}.issubset(db.list_tables())
 
     snap = db.get_user_profile()
     assert snap.persisted is True
@@ -222,7 +224,7 @@ def test_v6_snapshot_migrates_idempotently_to_v7_preserving_all_data(tmp_path: P
     assert updated.sources["margen_llegada_pct"] == "perfil"
 
     reopened = LocalDatabase(db_path)
-    assert reopened.get_schema_version() == 7
+    assert reopened.get_schema_version() == 8
     reloaded = reopened.get_user_profile()
     assert reloaded.profile.territorio == "canarias"
     assert reloaded.profile.bateria_kwh == Decimal("60")
@@ -338,7 +340,7 @@ def test_recent_analyses_keeps_latest_per_vertical_blocks_pii_and_stays_tiny(
 
     with pytest.raises(ValueError, match="Vertical inválido"):
         db.save_recent_analysis(
-            "hipoteca",
+            "cripto",
             source="manual",
             degraded_mode=False,
             estimated_annual_savings_eur=Decimal("100.00"),

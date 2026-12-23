@@ -13,6 +13,7 @@ from peseta_core.reporting import (
     _fuel_savings,
     _gas_savings,
     _insurance_savings,
+    _mortgage_savings,
     _telco_savings,
     render_markdown_report,
     render_recent_analyses_report,
@@ -44,6 +45,7 @@ def generate_executive_report(
             run_insurance_audit,
             run_insurance_renewal_comparison,
         )
+        from peseta_cli.services.mortgage import run_mortgage_bonuses
         from peseta_cli.services.telco import run_telco_optimization
 
         elec_bundle = run_electricity_simulation(demo=True)
@@ -52,12 +54,14 @@ def generate_executive_report(
         ins_bundle = run_insurance_audit(demo=True)
         ins_renewal = run_insurance_renewal_comparison(demo=True)
         telco_out = run_telco_optimization(demo=True)
+        mortgage_out = run_mortgage_bonuses(demo=True)
         markdown = render_markdown_report(
             electricity=elec_bundle.output,
             gas=gas_bundle.output,
             fuel=fuel_bundle.result,
             insurance=ins_bundle.result,
             telco=telco_out,
+            mortgage=mortgage_out,
             insurance_renewal=ins_renewal,
             generated_at=generated_at,
         )
@@ -65,6 +69,7 @@ def generate_executive_report(
         gas_sav = _gas_savings(gas_bundle.output)
         ins_sav = _insurance_savings(ins_bundle.result)
         telco_sav = _telco_savings(telco_out)
+        mortgage_sav = _mortgage_savings(mortgage_out)
         fuel_sav = _fuel_savings(fuel_bundle.result)
         payload = ReportJsonOutput(
             demo=True,
@@ -72,11 +77,12 @@ def generate_executive_report(
             included_verticals=list(ALL_REPORT_VERTICALS),
             missing_verticals=[],
             saved_to=str(output) if output is not None else None,
-            total_annual_savings_eur=elec_sav + gas_sav + ins_sav + telco_sav,
+            total_annual_savings_eur=elec_sav + gas_sav + ins_sav + telco_sav + mortgage_sav,
             electricity_savings_eur=elec_sav,
             gas_savings_eur=gas_sav,
             insurance_savings_eur=ins_sav,
             telco_savings_eur=telco_sav,
+            mortgage_savings_eur=mortgage_sav,
             fuel_route_savings_eur=fuel_sav,
             markdown=markdown,
         )
@@ -90,7 +96,7 @@ def generate_executive_report(
     if not analyses:
         raise EmptyReportError(
             "No hay análisis recientes guardados en SQLite. Ejecuta al menos una vertical "
-            "(`peseta luz`, `gas`, `ruta`, `telco` o `seguros`) o usa `--demo`."
+            "(`peseta luz`, `gas`, `ruta`, `telco`, `seguros` o `hipoteca`) o usa `--demo`."
         )
 
     _, payload = render_recent_analyses_report(analyses, generated_at=generated_at)

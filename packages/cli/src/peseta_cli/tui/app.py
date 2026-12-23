@@ -31,6 +31,7 @@ from peseta_cli.services.fuel import (
 )
 from peseta_cli.services.gas import GasSimulationBundle, run_gas_simulation
 from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_audit
+from peseta_cli.services.mortgage import run_mortgage_bonuses
 from peseta_cli.services.profile import configure_profile, load_profile_readonly, reset_profile
 from peseta_cli.services.telco import run_telco_optimization
 from peseta_core.fuel import RankedFuelStop, StationCandidate
@@ -38,6 +39,12 @@ from peseta_core.insurance import (
     CancellationLetterResult,
     InsuranceRenewalComparisonResult,
     PolicyComparisonItem,
+)
+from peseta_core.mortgage import (
+    MortgageBonusAnalysisResult,
+    MortgageOutputPayload,
+    MortgagePrepaymentResult,
+    MortgageSwitchResult,
 )
 from peseta_core.profile import ProfileSnapshot, ProfileValidationError
 from peseta_core.telco import TelcoCombination, TelcoOptimizationOutput
@@ -232,6 +239,7 @@ class PesetaApp(App[None]):
         Binding("4", "show_tab('tab-gas')", "Gas"),
         Binding("5", "show_tab('tab-telco')", "Telco"),
         Binding("6", "show_tab('tab-profile')", "Perfil"),
+        Binding("7", "show_tab('tab-mortgage')", "Hipoteca"),
     ]
 
     DEFAULT_CSS: ClassVar[str] = """
@@ -248,7 +256,7 @@ class PesetaApp(App[None]):
         margin: 0 1;
     }
 
-    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row, #telco-kpi-row {
+    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row, #telco-kpi-row, #mortgage-kpi-row {
         height: 5;
         margin: 0 1;
     }
@@ -271,7 +279,7 @@ class PesetaApp(App[None]):
         margin: 0 1;
     }
 
-    #tariffs-table, #fuel-table, #insurance-table, #gas-table, #telco-table {
+    #tariffs-table, #fuel-table, #insurance-table, #gas-table, #telco-table, #mortgage-table {
         height: 9;
         min-height: 6;
         border: round #475569;
@@ -283,7 +291,8 @@ class PesetaApp(App[None]):
         min-height: 5;
     }
 
-    #details-row, #fuel-details-row, #insurance-details-row, #gas-details-row, #telco-details-row {
+    #details-row, #fuel-details-row, #insurance-details-row,
+    #gas-details-row, #telco-details-row, #mortgage-details-row {
         height: 1fr;
         min-height: 6;
         margin-top: 1;
@@ -394,6 +403,7 @@ class PesetaApp(App[None]):
         cancellation_result: CancellationLetterResult | None = None,
         gas_bundle: GasSimulationBundle | None = None,
         telco_output: TelcoOptimizationOutput | None = None,
+        mortgage_result: MortgageOutputPayload | None = None,
         initial_tab: str = "tab-electricity",
     ) -> None:
         super().__init__()
@@ -405,6 +415,7 @@ class PesetaApp(App[None]):
         self._cancellation_result = cancellation_result
         self._gas_bundle = gas_bundle
         self._telco_output = telco_output
+        self._mortgage_result = mortgage_result
         self._initial_tab = initial_tab
         self._detailed_breakdown = False
         self._row_offer_ids: list[str] = []
@@ -479,6 +490,17 @@ class PesetaApp(App[None]):
                 with Horizontal(id="telco-details-row"):
                     yield Static("", id="telco-detail-panel", classes="detail-box")
                     yield Static("", id="telco-warnings-panel", classes="detail-box")
+
+            with TabPane("Hipoteca", id="tab-mortgage"):
+                with Horizontal(id="mortgage-kpi-row"):
+                    yield Static("", id="mortgage-kpi-type", classes="kpi-card")
+                    yield Static("", id="mortgage-kpi-rate", classes="kpi-card")
+                    yield Static("", id="mortgage-kpi-savings", classes="kpi-card")
+                    yield Static("", id="mortgage-kpi-payment", classes="kpi-card")
+                yield DataTable(id="mortgage-table", cursor_type="row")
+                with Horizontal(id="mortgage-details-row"):
+                    yield Static("", id="mortgage-detail-panel", classes="detail-box")
+                    yield Static("", id="mortgage-warnings-panel", classes="detail-box")
 
             with TabPane("Perfil", id="tab-profile"):
                 yield Static("", id="profile-status-banner")
@@ -636,6 +658,8 @@ class PesetaApp(App[None]):
             self._gas_bundle = run_gas_simulation(demo=True)
         if self._telco_output is None and self._demo:
             self._telco_output = run_telco_optimization(demo=True)
+        if self._mortgage_result is None and self._demo:
+            self._mortgage_result = run_mortgage_bonuses(demo=True)
 
         if self._bundle is not None:
             profile = self._bundle.profile_label
@@ -654,6 +678,8 @@ class PesetaApp(App[None]):
             profile = f"Baja art. 22 LCS: {self._cancellation_result.insurer}"
         elif self._initial_tab == "tab-profile":
             profile = "Perfil de preferencias local"
+        elif self._mortgage_result is not None:
+            profile = f"Hipoteca: {self._mortgage_result.analysis_type}"
         else:
             profile = "Sesión vacía"
         if self._demo:
@@ -674,6 +700,7 @@ class PesetaApp(App[None]):
         self._render_insurance_view()
         self._render_gas_view()
         self._render_telco_view()
+        self._render_mortgage_view()
         self._load_profile_into_form()
 
         focus_map = {
@@ -682,6 +709,7 @@ class PesetaApp(App[None]):
             "tab-insurance": "#insurance-table",
             "tab-gas": "#gas-table",
             "tab-telco": "#telco-table",
+            "tab-mortgage": "#mortgage-table",
             "tab-profile": "#profile-territorio",
         }
         target_selector = focus_map.get(self._initial_tab, "#tariffs-table")
@@ -717,12 +745,16 @@ class PesetaApp(App[None]):
         if self._telco_output is not None:
             telco_sav = max(Decimal("0.00"), self._telco_output.annual_savings_eur)
 
-        combined = elec_sav + gas_sav + ins_sav + telco_sav
+        mortgage_sav = Decimal("0.00")
+        if self._mortgage_result is not None:
+            mortgage_sav = max(Decimal("0.00"), self._mortgage_result.estimated_annual_savings_eur)
+
+        combined = elec_sav + gas_sav + ins_sav + telco_sav + mortgage_sav
         badge = "DEMO OFFLINE" if self._demo else "LIVE"
         self.query_one("#global-summary-bar", Static).update(
             f"[bold #4ade80]Ahorro anual: {combined:.2f}€[/bold #4ade80] "
-            f"[dim](Luz {elec_sav:.2f}·Gas {gas_sav:.2f}·Seg {ins_sav:.2f}·"
-            f"Telco {telco_sav:.2f}|Ruta +{fuel_sav:.2f}€)[/dim] · "
+            f"[dim](Luz {elec_sav:.0f}·Gas {gas_sav:.0f}·Seg {ins_sav:.0f}·"
+            f"Tel {telco_sav:.0f}·Hip {mortgage_sav:.0f}|Ruta +{fuel_sav:.2f}€)[/dim] · "
             f"[bold #38bdf8]\\[{badge}][/bold #38bdf8] · [dim]? Ayuda[/dim]"
         )
 
@@ -1735,6 +1767,120 @@ class PesetaApp(App[None]):
             self._load_profile_into_form(snap)
             feedback.update("[#4ade80]Perfil guardado localmente en SQLite (sin PII).[/]")
 
+    def _render_mortgage_view(self) -> None:
+        table = self.query_one("#mortgage-table", DataTable)
+        table.clear(columns=True)
+        res = self._mortgage_result
+        if res is None:
+            self.query_one("#mortgage-kpi-type", Static).update(
+                "[bold #38bdf8]Hipoteca[/bold #38bdf8]\nEjecuta 'peseta hipoteca' o '--demo'"
+            )
+            self.query_one("#mortgage-kpi-rate", Static).update(
+                "[bold #38bdf8]Tipo / Referencia[/bold #38bdf8]\n—"
+            )
+            self.query_one("#mortgage-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro anual[/bold #4ade80]\n—"
+            )
+            self.query_one("#mortgage-kpi-payment", Static).update(
+                "[bold #38bdf8]Cuota mensual[/bold #38bdf8]\n—"
+            )
+            self.query_one("#mortgage-detail-panel", Static).update("Sin análisis hipotecario.")
+            self.query_one("#mortgage-warnings-panel", Static).update("Sin avisos.")
+            return
+
+        if isinstance(res, MortgageBonusAnalysisResult):
+            self.query_one("#mortgage-kpi-type", Static).update(
+                "[bold #38bdf8]Hipoteca · Bonificaciones[/bold #38bdf8]\n"
+                f"{res.capital_eur:.0f}€ · {res.plazo_meses} m"
+            )
+            self.query_one("#mortgage-kpi-rate", Static).update(
+                "[bold #38bdf8]TIN / TAE óptima[/bold #38bdf8]\n"
+                f"{res.tin_optimal_pct:.2f}% / {res.tae_optimal_pct:.2f}%"
+            )
+            self.query_one("#mortgage-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro estimado[/bold #4ade80]\n"
+                f"{res.estimated_annual_savings_eur:.2f}€/año"
+            )
+            self.query_one("#mortgage-kpi-payment", Static).update(
+                "[bold #38bdf8]Cuota óptima[/bold #38bdf8]\n"
+                f"{res.monthly_payment_optimal_eur:.2f}€/mes"
+            )
+            table.add_columns(
+                "Producto", "Banco/año", "Sobrecoste", "Dto. TIN", "Neto vida", "Acción"
+            )
+            for p in res.products:
+                table.add_row(
+                    p.name,
+                    f"{p.bank_annual_cost_eur:.2f}€",
+                    f"{p.annual_overcost_eur:+.2f}€",
+                    f"-{p.tin_discount_pct:.2f}%",
+                    f"{p.lifetime_net_benefit_eur:+.2f}€",
+                    "MANTENER" if p.recommended_keep else "QUITAR",
+                )
+        elif isinstance(res, MortgagePrepaymentResult):
+            self.query_one("#mortgage-kpi-type", Static).update(
+                "[bold #38bdf8]Hipoteca · Amortizar[/bold #38bdf8]\n"
+                f"{res.importe_amortizar_eur:.0f}€ ({res.tipo_hipoteca})"
+            )
+            self.query_one("#mortgage-kpi-rate", Static).update(
+                "[bold #38bdf8]TIN / Comisión[/bold #38bdf8]\n"
+                f"{res.tin_pct:.2f}% / {res.applied_fee_pct:.2f}%"
+            )
+            self.query_one("#mortgage-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro neto (plazo)[/bold #4ade80]\n"
+                f"{res.reduce_term.net_savings_eur:.2f}€"
+            )
+            self.query_one("#mortgage-kpi-payment", Static).update(
+                f"[bold #38bdf8]Meses ahorrados[/bold #38bdf8]\n{res.reduce_term.months_saved} m"
+            )
+            table.add_columns("Estrategia", "Cuota", "Alivio/mes", "Meses -", "Neto")
+            for s in (res.reduce_payment, res.reduce_term):
+                table.add_row(
+                    "Reducir cuota" if s.strategy == "cuota" else "Reducir plazo",
+                    f"{s.new_monthly_payment_eur:.2f}€",
+                    f"{s.monthly_relief_eur:.2f}€",
+                    str(s.months_saved),
+                    f"{s.net_savings_eur:.2f}€",
+                )
+        elif isinstance(res, MortgageSwitchResult):
+            self.query_one("#mortgage-kpi-type", Static).update(
+                "[bold #38bdf8]Hipoteca · Cambio[/bold #38bdf8]\n"
+                f"{res.current_modality} -> {res.new_modality}"
+            )
+            eu_txt = f"Eur {res.euribor.rate_pct:.3f}%" if res.euribor else "Sin Euríbor"
+            self.query_one("#mortgage-kpi-rate", Static).update(
+                f"[bold #38bdf8]TIN {res.new_initial_tin_pct:.2f}%[/bold #38bdf8]\n{eu_txt}"
+            )
+            self.query_one("#mortgage-kpi-savings", Static).update(
+                "[bold #4ade80]Ahorro neto vida[/bold #4ade80]\n"
+                f"{res.net_lifetime_savings_eur:+.2f}€"
+            )
+            be = f"{res.break_even_months} m" if res.break_even_months is not None else "n/d"
+            self.query_one("#mortgage-kpi-payment", Static).update(
+                f"[bold #38bdf8]Break-even[/bold #38bdf8]\n{be}"
+            )
+            table.add_columns("Euríbor", "Cuota actual", "Cuota nueva", "Ahorro neto")
+            for row in res.sensitivity:
+                table.add_row(
+                    f"{row.euribor_pct:.2f}%",
+                    f"{row.current_monthly_payment_eur:.2f}€",
+                    f"{row.new_monthly_payment_eur:.2f}€",
+                    f"{row.net_lifetime_savings_eur:+.2f}€",
+                )
+
+        self.query_one("#mortgage-detail-panel", Static).update(
+            f"[bold #38bdf8]Recomendación[/bold #38bdf8]\n{_escape_markup(res.recommendation)}\n"
+            f"[dim]Fuente: {_escape_markup(res.source)}[/dim]"
+        )
+        warn_text = (
+            "\n".join(f"• {_escape_markup(w)}" for w in res.warnings)
+            if res.warnings
+            else "Sin avisos."
+        )
+        self.query_one("#mortgage-warnings-panel", Static).update(
+            f"[bold #fbbf24]Avisos y normativa[/bold #fbbf24]\n{warn_text}"
+        )
+
     def action_toggle_breakdown_mode(self) -> None:
         """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
         self._detailed_breakdown = not self._detailed_breakdown
@@ -1757,6 +1903,8 @@ class PesetaApp(App[None]):
             self.query_one("#gas-table", DataTable).focus()
         elif tab_id == "tab-telco":
             self.query_one("#telco-table", DataTable).focus()
+        elif tab_id == "tab-mortgage":
+            self.query_one("#mortgage-table", DataTable).focus()
         elif tab_id == "tab-profile":
             self.query_one("#profile-territorio", Select).focus()
 
@@ -1778,6 +1926,7 @@ class PesetaApp(App[None]):
             or (self._fuel_bundle is not None and self._fuel_bundle.result.degraded_mode)
             or (self._gas_bundle is not None and self._gas_bundle.output.degraded_mode)
             or (self._telco_output is not None and self._telco_output.degraded_mode)
+            or (self._mortgage_result is not None and self._mortgage_result.degraded_mode)
         )
         mode_label, vps_status, ai_status = _runtime_environment_status(
             demo=self._demo,

@@ -54,6 +54,10 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.insurance.models import InsuranceAuditResult
 
         model = InsuranceAuditResult
+    elif canonical == "hipoteca":
+        from peseta_core.mortgage.models import MortgageOutputDocument
+
+        model = MortgageOutputDocument
     elif canonical == "perfil":
         from peseta_core.profile import ProfileSnapshot
 
