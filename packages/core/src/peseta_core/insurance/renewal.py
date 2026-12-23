@@ -100,6 +100,7 @@ class InsuranceRenewalComparisonResult(BaseModel):
     notice_date: date | None = None
     insurer_notice_violation: bool = False
     insurer_notice_alert: str | None = None
+    branch_trap_alerts: list[str] = Field(default_factory=list)
     action_recommendation: RenewalActionRecommendation
     recommendation_reason: str
     source: str = "manual"
@@ -264,6 +265,82 @@ def _diff_exclusions(
     return changes
 
 
+def _detect_branch_specific_traps(
+    line_of_business: PolicyLineOfBusiness,
+    cov_changes: list[CoverageChange],
+    sub_changes: list[SublimitChange],
+    excl_changes: list[ExclusionChange],
+    ded_delta: Decimal | None,
+) -> list[str]:
+    """Detecta recortes y trampas típicas según ramo (`AUTO`, `HOME`, `HEALTH`, `LIFE`)."""
+    alerts: list[str] = []
+    if line_of_business == "AUTO":
+        if ded_delta is not None and ded_delta > _ZERO:
+            alerts.append(f"Trampa AUTO: la franquicia general sube +{ded_delta:.2f} EUR.")
+        for cov in cov_changes:
+            hay = f"{cov.coverage_key} {cov.name}".lower()
+            if cov.change_kind in {"removed", "limit_decreased"} and any(
+                k in hay for k in ("asistencia", "luna", "sustituc", "defensa", "robo", "incend")
+            ):
+                alerts.append(f"Trampa AUTO: {cov.details}")
+    elif line_of_business == "HOME":
+        for sub in sub_changes:
+            sub_k = sub.key.lower()
+            if (
+                sub.delta_eur is not None
+                and sub.delta_eur < _ZERO
+                and any(k in sub_k for k in ("continente", "contenido"))
+            ):
+                alerts.append(
+                    f"Trampa HOME (riesgo de infraseguro, art. 30 LCS): baja capital de "
+                    f"'{sub.key}' en {sub.delta_eur:.2f} EUR."
+                )
+        for cov in cov_changes:
+            hay = f"{cov.coverage_key} {cov.name}".lower()
+            if cov.change_kind in {"removed", "limit_decreased"} and any(
+                k in hay for k in ("agua", "tuberia", "tubería", "robo", "responsabilidad", "rc")
+            ):
+                alerts.append(f"Trampa HOME: {cov.details}")
+    elif line_of_business == "HEALTH":
+        if ded_delta is not None and ded_delta > _ZERO:
+            alerts.append(
+                f"Trampa HEALTH: sube el copago/franquicia general en +{ded_delta:.2f} EUR."
+            )
+        for cov in cov_changes:
+            hay = f"{cov.coverage_key} {cov.name}".lower()
+            if cov.change_kind in {"removed", "limit_decreased", "deductible_changed"} and any(
+                k in hay for k in ("hospital", "cirug", "urgenc", "copago", "oncolog", "parto")
+            ):
+                alerts.append(f"Trampa HEALTH: {cov.details}")
+        for exc in excl_changes:
+            hay = f"{exc.category} {exc.summary}".lower()
+            if exc.change_kind == "added" and any(
+                k in hay for k in ("carencia", "preexist", "copago")
+            ):
+                alerts.append(f"Trampa HEALTH (nueva exclusión): {exc.summary}")
+    elif line_of_business == "LIFE":
+        for sub in sub_changes:
+            sub_k = sub.key.lower()
+            if (
+                sub.delta_eur is not None
+                and sub.delta_eur < _ZERO
+                and any(k in sub_k for k in ("fallec", "muerte", "invalidez", "ipa", "vida"))
+            ):
+                alerts.append(
+                    f"Trampa LIFE: se reduce el capital de '{sub.key}' en {sub.delta_eur:.2f} EUR."
+                )
+        for cov in cov_changes:
+            hay = f"{cov.coverage_key} {cov.name}".lower()
+            if cov.change_kind in {"removed", "limit_decreased"} and any(
+                k in hay for k in ("fallec", "muerte", "invalidez", "ipa", "enfermedad")
+            ):
+                alerts.append(f"Trampa LIFE: {cov.details}")
+        for exc in excl_changes:
+            if exc.change_kind == "added":
+                alerts.append(f"Trampa LIFE (nueva exclusión): {exc.summary}")
+    return alerts
+
+
 def compare_insurance_renewals(
     previous: InsurancePolicyExtracted,
     current: InsurancePolicyExtracted,
@@ -380,6 +457,14 @@ def compare_insurance_renewals(
         action = "renovar"
         reason = "La prima se mantiene o baja sin recortes detectados en coberturas ni exclusiones."
 
+    branch_traps = _detect_branch_specific_traps(
+        curr_pc.line_of_business,
+        cov_changes,
+        sub_changes,
+        excl_changes,
+        ded_delta,
+    )
+    merged_warnings.extend(branch_traps)
     return InsuranceRenewalComparisonResult(
         line_of_business=curr_pc.line_of_business,
         insurer=curr_pc.insurer,
@@ -403,6 +488,7 @@ def compare_insurance_renewals(
         notice_date=notice_date,
         insurer_notice_violation=insurer_notice_violation,
         insurer_notice_alert=insurer_notice_alert,
+        branch_trap_alerts=branch_traps,
         action_recommendation=action,
         recommendation_reason=reason,
         source=source,
@@ -410,5 +496,5 @@ def compare_insurance_renewals(
             "Preaviso legal calculado por meses naturales (art. 22 Ley 50/1980, LCS).",
             "Comparación estricta en Decimal (ROUND_HALF_UP).",
         ],
-        warnings=merged_warnings,
+        warnings=list(dict.fromkeys(merged_warnings)),
     )

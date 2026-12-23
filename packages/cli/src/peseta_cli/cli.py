@@ -623,10 +623,22 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
     )
     if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
         sim_best = out.best_simulation
+        vb_extra = ""
+        if out.virtual_battery_enabled and sim_best.mode != "pvpc":
+            vb_extra = (
+                f" · Batería virtual: -{sim_best.virtual_battery_applied_eur:.2f} EUR "
+                f"(cuota {sim_best.virtual_battery_fee_eur:.2f} EUR, "
+                f"hucha {sim_best.virtual_battery_wallet_credit_eur:.2f} EUR)"
+            )
         console.print(
             f"Excedentes solares (RD 244/2019): {sim_best.surplus_kwh:.2f} kWh · "
             f"Compensación aplicada: [bold green]-{sim_best.surplus_compensation_eur:.2f} EUR"
-            "[/bold green]"
+            f"[/bold green]{vb_extra}"
+        )
+    if out.ev_home_charging_kwh > Decimal("0"):
+        console.print(
+            f"Recarga EV doméstica añadida en P3 valle: "
+            f"[bold]+{out.ev_home_charging_kwh:.2f} kWh[/bold]"
         )
     if out.catalog_source == "cnmc_live":
         console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
@@ -661,6 +673,10 @@ def _execute_electricity(
     solo_regulada: bool = False,
     incluir_locales: bool = False,
     excedentes_kwh: Decimal = Decimal("0"),
+    bateria_virtual: bool = False,
+    cuota_bateria_virtual: Decimal = Decimal("0.00"),
+    km_mensuales_ev: Decimal = Decimal("0"),
+    consumo_ev: Decimal | None = None,
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
@@ -694,7 +710,12 @@ def _execute_electricity(
         datadis_maximeter=datadis_maximeter,
         json_output=json_output,
     )
-    has_manual = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    has_manual = (
+        kwh_p1 is not None
+        or kwh_p2 is not None
+        or kwh_p3 is not None
+        or km_mensuales_ev > Decimal("0")
+    )
     if not demo and qr is None and pdf is None and datadis_hourly is None and not has_manual:
         _fail(
             "Debes indicar entrada (QR CNMC, PDF, CSV Datadis), --kwh-p1/--kwh-p2/--kwh-p3 "
@@ -722,16 +743,35 @@ def _execute_electricity(
             hint="Indica enteros positivos (ej. --dias 30 --top 10).",
             json_output=json_output,
         )
-    for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual, excedentes_kwh):
+    for val in (
+        kwh_p1,
+        kwh_p2,
+        kwh_p3,
+        importe_actual,
+        excedentes_kwh,
+        cuota_bateria_virtual,
+        km_mensuales_ev,
+    ):
         if val is not None and val < Decimal("0"):
             _fail(
-                "Los consumos en kWh, excedentes solares y el importe actual no pueden ser "
-                "negativos.",
+                "Los consumos en kWh, excedentes solares, cuota de batería virtual, km EV y el "
+                "importe actual no pueden ser negativos.",
                 code=2,
                 error_code="INVALID_PARAMETER",
-                hint="Revisa --kwh-p1/--kwh-p2/--kwh-p3, --excedentes-kwh y --importe-actual.",
+                hint=(
+                    "Revisa --kwh-p1/--kwh-p2/--kwh-p3, --excedentes-kwh, "
+                    "--cuota-bateria-virtual, --km-mensuales-ev y --importe-actual."
+                ),
                 json_output=json_output,
             )
+    if consumo_ev is not None and consumo_ev <= Decimal("0"):
+        _fail(
+            "El consumo EV (--consumo-ev) debe ser mayor que 0 kWh/100km.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--consumo-ev 17.0'.",
+            json_output=json_output,
+        )
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.clients.vps import VpsRateLimitedError
@@ -763,6 +803,10 @@ def _execute_electricity(
             solo_regulada=solo_regulada,
             incluir_locales=incluir_locales,
             excedentes_kwh=excedentes_kwh,
+            bateria_virtual=bateria_virtual,
+            cuota_bateria_virtual_eur_mes=cuota_bateria_virtual,
+            km_mensuales_ev=km_mensuales_ev,
+            consumo_ev_kwh_100km=consumo_ev,
             ai_provider=provider,
             ai_model=model,
         )
@@ -933,6 +977,34 @@ def luz_command(
             help="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
         ),
     ] = Decimal("0"),
+    bateria_virtual: Annotated[
+        bool,
+        typer.Option(
+            "--bateria-virtual",
+            help="Modela batería virtual comercial para excedentes solares (solo mercado libre).",
+        ),
+    ] = False,
+    cuota_bateria_virtual: Annotated[
+        Decimal,
+        typer.Option(
+            "--cuota-bateria-virtual",
+            help="Cuota mensual sin IVA de la batería virtual en EUR/mes.",
+        ),
+    ] = Decimal("0.00"),
+    km_mensuales_ev: Annotated[
+        Decimal,
+        typer.Option(
+            "--km-mensuales-ev",
+            help="Km/mes estimados de recarga doméstica EV en horario valle P3.",
+        ),
+    ] = Decimal("0"),
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--consumo-ev",
+            help="Consumo EV en kWh/100km para recarga doméstica (defecto perfil o 17.0).",
+        ),
+    ] = None,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
@@ -987,6 +1059,10 @@ def luz_command(
         solo_regulada=solo_regulada,
         incluir_locales=incluir_locales,
         excedentes_kwh=excedentes_kwh,
+        bateria_virtual=bateria_virtual,
+        cuota_bateria_virtual=cuota_bateria_virtual,
+        km_mensuales_ev=km_mensuales_ev,
+        consumo_ev=consumo_ev,
         demo=demo,
         json_output=json_output,
         offline=offline,
@@ -3284,6 +3360,86 @@ def seguros_comparar_command(
         if res.insurer_notice_alert is not None and w == res.insurer_notice_alert:
             continue
         console.print(f"[yellow]Aviso:[/yellow] {w}")
+
+
+@seguros_app.command("directorio", cls=_PesetaHelpCommand)
+def seguros_directorio_command(
+    buscar: Annotated[
+        str | None,
+        typer.Option("--buscar", help="Filtra aseguradoras por nombre o alias."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el directorio verificado y DGSFP en JSON estricto."),
+    ] = False,
+) -> None:
+    """Lista las 14 aseguradoras verificadas y los datos oficiales de la DGSFP."""
+    import json
+
+    from peseta_core.insurance.directory import load_insurers_directory
+    from peseta_core.privacy import assert_no_pii
+
+    directory = load_insurers_directory()
+    entries = list(directory.insurers)
+    if buscar and buscar.strip():
+        q = buscar.strip().lower()
+        entries = [
+            item
+            for item in entries
+            if q in item.display_name.lower()
+            or q in item.legal_name.lower()
+            or q in item.insurer_id.lower()
+            or any(q in alias.lower() for alias in item.aliases)
+        ]
+
+    payload = {
+        "version": directory.version,
+        "updated_at": directory.updated_at.isoformat(),
+        "count": len(entries),
+        "dgsfp": directory.dgsfp.model_dump(mode="json"),
+        "insurers": [item.model_dump(mode="json") for item in entries],
+    }
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+    assert_no_pii(serialized, context="seguros directorio")
+
+    if json_output:
+        sys.stdout.write(serialized + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    table = Table(
+        title=(
+            f"Directorio verificado de aseguradoras en España "
+            f"({len(entries)}/{len(directory.insurers)})"
+        )
+    )
+    table.add_column("Aseguradora")
+    table.add_column("SAC / Baja")
+    table.add_column("Formulario web")
+    table.add_column("Dirección postal")
+    table.add_column("Verificado")
+    for item in entries:
+        canal = (
+            item.cancellation_email
+            if item.cancellation_email != "[CANAL_NO_VERIFICADO]"
+            else item.sac_email
+        )
+        table.add_row(
+            item.display_name,
+            canal,
+            item.web_form_url,
+            item.postal_address,
+            item.verified_at.isoformat(),
+        )
+    console.print(table)
+    dgsfp = directory.dgsfp
+    console.print(
+        f"[bold cyan]DGSFP:[/bold cyan] {dgsfp.name} · {dgsfp.postal_address} · "
+        f"Sede: {dgsfp.electronic_office_url} · Base: {dgsfp.legal_basis}"
+    )
 
 
 @seguros_app.command("baja")
