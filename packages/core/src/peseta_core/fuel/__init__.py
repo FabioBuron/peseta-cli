@@ -30,6 +30,14 @@ from peseta_core.fuel.maps import (
     build_google_maps_multistop_url,
     parse_maps_url,
 )
+from peseta_core.fuel.maps_url import (
+    ParsedMapsUrl,
+    is_google_maps_url,
+    is_street_address_like,
+    parse_google_maps_url,
+    sanitize_maps_location_label,
+    unwrap_google_consent_url,
+)
 from peseta_core.fuel.models import (
     DemoFuelScenario,
     FuelError,
@@ -70,6 +78,7 @@ __all__ = [
     "MapUrlParseError",
     "NearbyFuelResult",
     "ParsedMapRoute",
+    "ParsedMapsUrl",
     "RankedFuelStop",
     "StationCandidate",
     "apply_brand_filter",
@@ -83,6 +92,8 @@ __all__ = [
     "classify_rotulo",
     "compile_brand_discounts",
     "compute_effective_price",
+    "is_google_maps_url",
+    "is_street_address_like",
     "normalize_fuel_type",
     "normalize_rotulo",
     "optimize_fuel_multistop",
@@ -90,6 +101,9 @@ __all__ = [
     "optimize_nearby_fuel",
     "parse_brand_discounts",
     "parse_brand_inputs",
+    "parse_google_maps_url",
     "parse_maps_url",
+    "sanitize_maps_location_label",
+    "unwrap_google_consent_url",
     "validate_brand_filter",
 ]

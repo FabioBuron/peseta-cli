@@ -29,19 +29,25 @@ from peseta_core.fuel import (
     FuelRouteOptimizationResult,
     FuelRouteRequest,
     GeoPoint,
+    MapUrlParseError,
     NearbyFuelResult,
     StationCandidate,
     apply_brand_filter,
     apply_discounts_to_candidates,
+    is_street_address_like,
     normalize_fuel_type,
     optimize_fuel_stops,
     optimize_nearby_fuel,
     parse_brand_discounts,
     parse_brand_inputs,
+    parse_google_maps_url,
     parse_maps_url,
+    sanitize_maps_location_label,
     validate_brand_filter,
 )
+from peseta_core.maps_url import looks_like_maps_url, validate_maps_url_security
 from peseta_core.privacy import assert_no_pii
+from peseta_core.privacy.redactor import contains_pii
 from peseta_core.profile import profile_fuel_to_core
 
 if TYPE_CHECKING:
@@ -1036,6 +1042,184 @@ def _build_round_trip_fuel_candidates(
     return combined
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedEndpoint:
+    """Extremo de ruta ya validado y sanitizado contra PII/URLs crudas."""
+
+    query: str
+    coords: tuple[float, float] | None
+    safe_label: str = ""
+    skip_geocode_cache: bool = False
+
+
+def _endpoint_from_maps_place(
+    raw_place: str | None,
+    coords: tuple[float, float] | None,
+    *,
+    fallback: str,
+) -> _ResolvedEndpoint:
+    safe_lbl = sanitize_maps_location_label(raw_place, fallback=fallback)
+    if coords is not None:
+        return _ResolvedEndpoint(
+            query=f"{coords[0]:.6f},{coords[1]:.6f}",
+            coords=coords,
+            safe_label=safe_lbl,
+            skip_geocode_cache=True,
+        )
+    if not raw_place or not raw_place.strip():
+        raise MapUrlParseError(
+            "La URL de Maps no contiene coordenadas ni nombre de lugar reconocible."
+        )
+    cleaned = raw_place.strip()
+    skip_cache = is_street_address_like(cleaned) or contains_pii(cleaned)
+    return _ResolvedEndpoint(
+        query=cleaned,
+        coords=None,
+        safe_label=safe_lbl,
+        skip_geocode_cache=skip_cache,
+    )
+
+
+def _expand_and_parse_maps_input(
+    raw_url: str,
+    *,
+    expand_http_client: httpx.Client | None,
+) -> Any:
+    """Valida seguridad anti-SSRF, expande acortadores y parsea ruta o pin Maps."""
+    expanded = expand_maps_short_url(raw_url, http_client=expand_http_client)
+    return parse_google_maps_url(expanded)
+
+
+def _resolve_maps_route_inputs(
+    *,
+    origin: str | None,
+    destination: str | None,
+    waypoints: Sequence[str],
+    maps_url: str | None,
+    profile: object | None,
+    expand_http_client: httpx.Client | None,
+) -> tuple[
+    _ResolvedEndpoint,
+    _ResolvedEndpoint,
+    list[_ResolvedEndpoint],
+    bool | None,
+    list[str],
+    list[str],
+]:
+    """Resuelve 1-arg URL ruta, 2-arg con pins o ruta móvil sin origen, o texto normal."""
+    warnings: list[str] = []
+    assumptions: list[str] = []
+    url_avoid_tolls: bool | None = None
+    extra_wp_eps = [_ResolvedEndpoint(query=w, coords=None) for w in waypoints]
+
+    if maps_url is not None and not (origin and destination):
+        parsed = _expand_and_parse_maps_input(maps_url, expand_http_client=expand_http_client)
+        warnings.extend(parsed.warnings)
+        if parsed.kind == "place":
+            raise MapUrlParseError(
+                "El enlace de Maps corresponde a un lugar o pin, no a una ruta. "
+                'Usa \'peseta ruta "Origen" "<url>"\' o \'peseta ruta cerca "<url>"\'.'
+            )
+        if parsed.origin is None and parsed.origin_coords is None:
+            cp = getattr(profile, "codigo_postal", None) if profile is not None else None
+            if cp:
+                cp_str = str(cp).strip()
+                origin_ep = _ResolvedEndpoint(
+                    query=cp_str,
+                    coords=None,
+                    safe_label=f"CP {cp_str}",
+                    skip_geocode_cache=True,
+                )
+                assumptions.append(
+                    f"Origen deducido desde el código postal del perfil ({cp_str}) "
+                    "porque el enlace de Maps usa 'Mi ubicación'."
+                )
+            else:
+                raise MapUrlParseError(
+                    "El enlace de Google Maps usa 'Mi ubicación' y no incluye origen. "
+                    'Indica tu punto de salida: peseta ruta "Tu ciudad" "<url>".'
+                )
+        else:
+            origin_ep = _endpoint_from_maps_place(
+                parsed.origin,
+                parsed.origin_coords,
+                fallback="Origen (Maps)",
+            )
+        dest_ep = _endpoint_from_maps_place(
+            parsed.destination,
+            parsed.destination_coords,
+            fallback="Destino (Maps)",
+        )
+        wp_eps = [
+            _endpoint_from_maps_place(
+                wp,
+                parsed.waypoint_coords[i] if i < len(parsed.waypoint_coords) else None,
+                fallback=f"Parada {i + 1}",
+            )
+            for i, wp in enumerate(parsed.waypoints)
+        ]
+        wp_eps.extend(extra_wp_eps)
+        url_avoid_tolls = parsed.avoid_tolls
+        return origin_ep, dest_ep, wp_eps, url_avoid_tolls, assumptions, warnings
+
+    if not (origin and destination):
+        raise MapUrlParseError(
+            "Debes indicar origen y destino, o bien una URL oficial de Google/Apple Maps."
+        )
+
+    if looks_like_maps_url(origin):
+        parsed_o = _expand_and_parse_maps_input(origin, expand_http_client=expand_http_client)
+        warnings.extend(parsed_o.warnings)
+        if parsed_o.kind != "place":
+            raise MapUrlParseError(
+                "El argumento ORIGEN contiene una ruta completa de Maps. "
+                'Pásala como único argumento: peseta ruta "<url>".'
+            )
+        origin_ep = _endpoint_from_maps_place(
+            parsed_o.place,
+            parsed_o.place_coords,
+            fallback="Origen (Maps)",
+        )
+    else:
+        origin_ep = _ResolvedEndpoint(query=origin, coords=None)
+
+    wp_eps = []
+    if looks_like_maps_url(destination):
+        parsed_d = _expand_and_parse_maps_input(destination, expand_http_client=expand_http_client)
+        warnings.extend(parsed_d.warnings)
+        if parsed_d.kind == "place":
+            dest_ep = _endpoint_from_maps_place(
+                parsed_d.place,
+                parsed_d.place_coords,
+                fallback="Destino (Maps)",
+            )
+        elif parsed_d.origin is None and parsed_d.origin_coords is None:
+            dest_ep = _endpoint_from_maps_place(
+                parsed_d.destination,
+                parsed_d.destination_coords,
+                fallback="Destino (Maps)",
+            )
+            wp_eps.extend(
+                _endpoint_from_maps_place(
+                    wp,
+                    parsed_d.waypoint_coords[i] if i < len(parsed_d.waypoint_coords) else None,
+                    fallback=f"Parada {i + 1}",
+                )
+                for i, wp in enumerate(parsed_d.waypoints)
+            )
+            url_avoid_tolls = parsed_d.avoid_tolls
+        else:
+            raise MapUrlParseError(
+                "El argumento DESTINO contiene una ruta completa con origen y destino. "
+                'Pásala como único argumento: peseta ruta "<url>".'
+            )
+    else:
+        dest_ep = _ResolvedEndpoint(query=destination, coords=None)
+
+    wp_eps.extend(extra_wp_eps)
+    return origin_ep, dest_ep, wp_eps, url_avoid_tolls, assumptions, warnings
+
+
 def _resolve_route_endpoints(
     *,
     request: FuelRouteRequest,
@@ -1256,23 +1440,47 @@ def _run_ors_miteco_fallback(
     initial_warnings: list[str],
     brand_filter: FuelBrandFilter | None = None,
     vps_fallback: bool = False,
+    resolved_origin_ep: _ResolvedEndpoint | None = None,
+    resolved_dest_ep: _ResolvedEndpoint | None = None,
+    resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
+    initial_assumptions: Sequence[str] = (),
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
     from peseta_cli.clients.miteco import MitecoClient
 
-    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
-        request=request,
-        expand_http_client=expand_http_client,
-        initial_warnings=initial_warnings,
-    )
+    if resolved_origin_ep is not None and resolved_dest_ep is not None:
+        origin_ep = resolved_origin_ep
+        dest_ep = resolved_dest_ep
+        wp_eps = list(resolved_wp_eps or ())
+    else:
+        origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+            request=request,
+            expand_http_client=expand_http_client,
+            initial_warnings=initial_warnings,
+        )
+        origin_ep = _ResolvedEndpoint(query=origin_str, coords=None)
+        dest_ep = _ResolvedEndpoint(query=dest_str, coords=None)
+        wp_eps = [_ResolvedEndpoint(query=wp, coords=None) for wp in waypoints_str]
+
+    def _resolve_ors_ep(ep: _ResolvedEndpoint, client: httpx.Client) -> GeoPoint:
+        if ep.coords is not None:
+            return GeoPoint(
+                lat=ep.coords[0],
+                lon=ep.coords[1],
+                label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
+            )
+        pt = _ors_geocode(ep.query, ors_api_key, client)
+        if ep.safe_label:
+            return GeoPoint(lat=pt.lat, lon=pt.lon, label=ep.safe_label)
+        return pt
 
     owns_ors = ors_http_client is None
     client = ors_http_client or httpx.Client(timeout=15.0)
     try:
-        origin_pt = _ors_geocode(origin_str, ors_api_key, client)
-        dest_pt = _ors_geocode(dest_str, ors_api_key, client)
-        wp_pts = [_ors_geocode(wp, ors_api_key, client) for wp in waypoints_str]
+        origin_pt = _resolve_ors_ep(origin_ep, client)
+        dest_pt = _resolve_ors_ep(dest_ep, client)
+        wp_pts = [_resolve_ors_ep(wp, client) for wp in wp_eps]
         dist_km, dur_min, polyline = _ors_route([origin_pt, *wp_pts, dest_pt], ors_api_key, client)
     finally:
         if owns_ors:
@@ -1346,6 +1554,7 @@ def _run_ors_miteco_fallback(
         round_trip_turnaround=dest_pt if request.round_trip else None,
         avoid_tolls=request.avoid_tolls,
         extra_assumptions=[
+            *initial_assumptions,
             "Desvío estimado linealmente (2x distancia al corredor ORS) sin grafo Valhalla.",
             *brand_assumptions,
             *discount_assumptions,
@@ -1369,6 +1578,10 @@ def _run_valhalla_direct_fallback(
     brand_filter: FuelBrandFilter | None = None,
     vps_fallback: bool = False,
     verify_detour: bool = False,
+    resolved_origin_ep: _ResolvedEndpoint | None = None,
+    resolved_dest_ep: _ResolvedEndpoint | None = None,
+    resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
+    initial_assumptions: Sequence[str] = (),
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
@@ -1377,55 +1590,95 @@ def _run_valhalla_direct_fallback(
     safe_valhalla_url = _validate_http_base_url(valhalla_base_url, "PESETA_VALHALLA_URL")
     safe_geocoder_url = _validate_http_base_url(geocoder_base_url, "PESETA_GEOCODER_URL")
 
-    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
-        request=request,
-        expand_http_client=expand_http_client,
-        initial_warnings=initial_warnings,
-    )
+    if resolved_origin_ep is not None and resolved_dest_ep is not None:
+        origin_ep = resolved_origin_ep
+        dest_ep = resolved_dest_ep
+        wp_eps = list(resolved_wp_eps or ())
+    else:
+        origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+            request=request,
+            expand_http_client=expand_http_client,
+            initial_warnings=initial_warnings,
+        )
+        origin_ep = _ResolvedEndpoint(query=origin_str, coords=None)
+        dest_ep = _ResolvedEndpoint(query=dest_str, coords=None)
+        wp_eps = [_ResolvedEndpoint(query=wp, coords=None) for wp in waypoints_str]
 
-    all_queries = [origin_str, *waypoints_str, dest_str]
+    all_eps = [origin_ep, *wp_eps, dest_ep]
     resolved_pts: dict[str, GeoPoint] = {}
-    uncached_queries: list[str] = []
-    for q in all_queries:
-        cleaned_q = q.strip()
+    uncached_eps: list[_ResolvedEndpoint] = []
+    for ep in all_eps:
+        cleaned_q = ep.query.strip()
+        if ep.coords is not None:
+            resolved_pts[cleaned_q] = GeoPoint(
+                lat=ep.coords[0],
+                lon=ep.coords[1],
+                label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
+            )
+            continue
         if cleaned_q in resolved_pts:
             continue
         if direct := _parse_direct_coords(cleaned_q):
-            resolved_pts[cleaned_q] = direct
+            resolved_pts[cleaned_q] = (
+                GeoPoint(lat=direct.lat, lon=direct.lon, label=ep.safe_label)
+                if ep.safe_label
+                else direct
+            )
             continue
-        cached_pt = db.get_cached_geocode(cleaned_q)
-        if cached_pt is not None:
-            resolved_pts[cleaned_q] = cached_pt
-            continue
-        if cleaned_q not in uncached_queries:
-            uncached_queries.append(cleaned_q)
+        if not ep.skip_geocode_cache:
+            cached_pt = db.get_cached_geocode(cleaned_q)
+            if cached_pt is not None:
+                resolved_pts[cleaned_q] = (
+                    GeoPoint(lat=cached_pt.lat, lon=cached_pt.lon, label=ep.safe_label)
+                    if ep.safe_label
+                    else cached_pt
+                )
+                continue
+        if all(u.query.strip() != cleaned_q for u in uncached_eps):
+            uncached_eps.append(ep)
 
-    if uncached_queries:
+    if uncached_eps:
         owns_geo = geocoder_http_client is None
-        if owns_geo and len(uncached_queries) > 1:
+        if owns_geo and len(uncached_eps) > 1:
 
-            def _fetch_one(raw_q: str) -> tuple[str, GeoPoint]:
+            def _fetch_one(ep_item: _ResolvedEndpoint) -> tuple[_ResolvedEndpoint, GeoPoint]:
                 with httpx.Client(timeout=15.0) as worker_client:
-                    return raw_q, _photon_geocode(raw_q, safe_geocoder_url, worker_client)
+                    return ep_item, _photon_geocode(
+                        ep_item.query.strip(), safe_geocoder_url, worker_client
+                    )
 
-            with ThreadPoolExecutor(max_workers=min(4, len(uncached_queries))) as pool:
-                for raw_q, pt in pool.map(_fetch_one, uncached_queries):
-                    resolved_pts[raw_q] = pt
-                    db.save_geocode_cache(raw_q, pt)
+            with ThreadPoolExecutor(max_workers=min(4, len(uncached_eps))) as pool:
+                for ep_item, pt in pool.map(_fetch_one, uncached_eps):
+                    raw_q = ep_item.query.strip()
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        db.save_geocode_cache(raw_q, pt)
         else:
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
-                for raw_q in uncached_queries:
+                for ep_item in uncached_eps:
+                    raw_q = ep_item.query.strip()
                     pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
-                    resolved_pts[raw_q] = pt
-                    db.save_geocode_cache(raw_q, pt)
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        db.save_geocode_cache(raw_q, pt)
             finally:
                 if owns_geo:
                     geo_client.close()
 
-    origin_pt = resolved_pts[origin_str.strip()]
-    dest_pt = resolved_pts[dest_str.strip()]
-    wp_pts = [resolved_pts[wp.strip()] for wp in waypoints_str]
+    origin_pt = resolved_pts[origin_ep.query.strip()]
+    dest_pt = resolved_pts[dest_ep.query.strip()]
+    wp_pts = [resolved_pts[wp.query.strip()] for wp in wp_eps]
     all_pts = [origin_pt, *wp_pts, dest_pt]
 
     tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
@@ -1656,6 +1909,7 @@ def _run_valhalla_direct_fallback(
         toll_km=eff_toll_km,
         toll_roads=toll_roads,
         extra_assumptions=[
+            *initial_assumptions,
             osm_attribution,
             detour_assumption,
             *rt_assumptions,
@@ -1854,20 +2108,39 @@ def run_fuel_optimization(
         if brand_discounts:
             resolved_discounts.update(parse_brand_discounts(brand_discounts))
 
-    effective_url = maps_url
-    if effective_url is not None:
-        effective_url = expand_maps_short_url(effective_url, http_client=expand_http_client)
-        # Validar tempranamente que no sea consent.google.com ni carezca de origen
-        parse_maps_url(effective_url)
+    if offline:
+        # Validar seguridad anti-SSRF antes de rechazar modo offline
+        for maybe_url in (maps_url, origin, destination):
+            if maybe_url and looks_like_maps_url(maybe_url):
+                validate_maps_url_security(maybe_url, allow_shorteners=True, allow_consent=True)
+        raise FuelError(
+            "El cálculo real de rutas requiere conexión a internet; usa --demo para probar offline."
+        )
 
-    resolved_avoid_tolls = (
-        avoid_tolls if avoid_tolls is not None else (prof.evitar_peajes if use_profile else False)
+    origin_ep, dest_ep, wp_eps, url_avoid_tolls, maps_assumptions, maps_warnings = (
+        _resolve_maps_route_inputs(
+            origin=origin,
+            destination=destination,
+            waypoints=waypoints or [],
+            maps_url=maps_url,
+            profile=prof,
+            expand_http_client=expand_http_client,
+        )
     )
+
+    if avoid_tolls is not None:
+        resolved_avoid_tolls = avoid_tolls
+    elif url_avoid_tolls is True:
+        resolved_avoid_tolls = True
+        maps_assumptions.append("Evitación de peajes heredada del enlace de Maps.")
+    else:
+        resolved_avoid_tolls = prof.evitar_peajes if use_profile else False
+
     request = FuelRouteRequest(
-        origin=origin,
-        destination=destination,
-        waypoints=waypoints or [],
-        maps_url=effective_url,
+        origin=origin_ep.query,
+        destination=dest_ep.query,
+        waypoints=[wp.query for wp in wp_eps],
+        maps_url=None,
         fuel_type=resolved_fuel,
         liters_to_refuel=resolved_liters,
         consumption_l_per_100km=resolved_consumption,
@@ -1888,15 +2161,10 @@ def run_fuel_optimization(
         stop_penalty_eur=stop_penalty_eur,
     )
 
-    if offline:
-        raise FuelError(
-            "El cálculo real de rutas requiere conexión a internet; usa --demo para probar offline."
-        )
-
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.storage.db import LocalDatabase
 
-    warnings: list[str] = []
+    warnings: list[str] = list(maps_warnings)
     vps_failed = False
     active_vps = vps_client if vps_client is not None else VpsClient.from_env()
     if active_vps is not None:
@@ -1910,8 +2178,12 @@ def run_fuel_optimization(
                 if (include_qr and vps_result.best_stop is not None)
                 else None
             )
-            orig_lbl = vps_result.origin.label or origin or "Origen"
-            dest_lbl = vps_result.destination.label or destination or "Destino"
+            orig_lbl = sanitize_maps_location_label(
+                vps_result.origin.label or origin_ep.safe_label, fallback="Origen"
+            )
+            dest_lbl = sanitize_maps_location_label(
+                vps_result.destination.label or dest_ep.safe_label, fallback="Destino"
+            )
             label = f"{orig_lbl} → {dest_lbl}"
             return FuelOptimizationBundle(
                 result=vps_result,
@@ -1944,6 +2216,10 @@ def run_fuel_optimization(
             initial_warnings=warnings,
             brand_filter=brand_filter,
             vps_fallback=vps_failed,
+            resolved_origin_ep=origin_ep,
+            resolved_dest_ep=dest_ep,
+            resolved_wp_eps=wp_eps,
+            initial_assumptions=maps_assumptions,
         )
     else:
         raw_valhalla = (
@@ -1976,6 +2252,10 @@ def run_fuel_optimization(
             brand_filter=brand_filter,
             vps_fallback=vps_failed,
             verify_detour=verify_detour,
+            resolved_origin_ep=origin_ep,
+            resolved_dest_ep=dest_ep,
+            resolved_wp_eps=wp_eps,
+            initial_assumptions=maps_assumptions,
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
@@ -2150,6 +2430,7 @@ def run_nearby_fuel(
     geocoder_http_client: httpx.Client | None = None,
     valhalla_url: str | None = None,
     valhalla_http_client: httpx.Client | None = None,
+    expand_http_client: httpx.Client | None = None,
 ) -> NearbyFuelBundle:
     """Busca y ordena gasolineras cercanas (`peseta ruta cerca`) con descuentos y desvío."""
     import httpx
@@ -2253,16 +2534,48 @@ def run_nearby_fuel(
     if not location_query or not location_query.strip():
         raise FuelError("Debes indicar una ubicación para 'peseta ruta cerca' (o usar --demo).")
     if offline:
+        if location_query and looks_like_maps_url(location_query):
+            validate_maps_url_security(location_query, allow_shorteners=True, allow_consent=True)
         raise FuelError("La búsqueda local real requiere conexión; usa --demo para probar offline.")
 
     database = db or LocalDatabase()
     raw_query = location_query.strip()
-    if direct := _parse_direct_coords(raw_query):
-        loc_pt = direct
+    maps_ep: _ResolvedEndpoint | None = None
+    if looks_like_maps_url(raw_query):
+        parsed_loc = _expand_and_parse_maps_input(raw_query, expand_http_client=expand_http_client)
+        if parsed_loc.kind == "route":
+            raise MapUrlParseError(
+                "El enlace de Maps corresponde a una ruta completa, no a un pin. "
+                "Usa 'peseta ruta \"<url>\"' o indica un enlace de lugar para 'ruta cerca'."
+            )
+        maps_ep = _endpoint_from_maps_place(
+            parsed_loc.place,
+            parsed_loc.place_coords,
+            fallback="Ubicación (Maps)",
+        )
+        raw_query = maps_ep.query
+
+    if maps_ep is not None and maps_ep.coords is not None:
+        loc_pt = GeoPoint(
+            lat=maps_ep.coords[0],
+            lon=maps_ep.coords[1],
+            label=maps_ep.safe_label or "Ubicación (Maps)",
+        )
+    elif direct := _parse_direct_coords(raw_query):
+        loc_pt = (
+            GeoPoint(lat=direct.lat, lon=direct.lon, label=maps_ep.safe_label)
+            if (maps_ep is not None and maps_ep.safe_label)
+            else direct
+        )
     else:
-        cached_pt = database.get_cached_geocode(raw_query)
+        skip_cache = maps_ep.skip_geocode_cache if maps_ep is not None else False
+        cached_pt = None if skip_cache else database.get_cached_geocode(raw_query)
         if cached_pt is not None:
-            loc_pt = cached_pt
+            loc_pt = (
+                GeoPoint(lat=cached_pt.lat, lon=cached_pt.lon, label=maps_ep.safe_label)
+                if (maps_ep is not None and maps_ep.safe_label)
+                else cached_pt
+            )
         else:
             eff_geo = (
                 geocoder_url
@@ -2273,8 +2586,14 @@ def run_nearby_fuel(
             owns_geo = geocoder_http_client is None
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
-                loc_pt = _photon_geocode(raw_query, safe_geo, geo_client)
-                database.save_geocode_cache(raw_query, loc_pt)
+                geocoded = _photon_geocode(raw_query, safe_geo, geo_client)
+                loc_pt = (
+                    GeoPoint(lat=geocoded.lat, lon=geocoded.lon, label=maps_ep.safe_label)
+                    if (maps_ep is not None and maps_ep.safe_label)
+                    else geocoded
+                )
+                if not skip_cache:
+                    database.save_geocode_cache(raw_query, geocoded)
             finally:
                 if owns_geo:
                     geo_client.close()

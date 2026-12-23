@@ -48,6 +48,8 @@ uvx peseta luz --kwh-p1 85 --kwh-p2 95 --kwh-p3 140 --dias 30 --excedentes-kwh 3
 uvx peseta luz --kwh-p1 85 --kwh-p2 95 --kwh-p3 140 --km-mensuales-ev 1000
 uvx peseta gas --kwh 460 --dias 60
 uvx peseta ruta "Palencia" "Madrid" --carburante G95E5 --litros 45 --verificar-desvio
+uvx peseta ruta "https://maps.app.goo.gl/ejemploRuta" --sin-peajes
+uvx peseta ruta cerca "https://maps.app.goo.gl/ejemploPin" --carburante G95E5
 uvx peseta ruta "A Coruña" "Cádiz" --ev --bateria-kwh 77 --consumo-ev 18.5 --potencia-dc 170
 uvx peseta telco --fibra 600 --moviles 50,25,10 --streaming netflix,prime --sin-fijo
 uvx peseta seguros directorio --buscar Mapfre
@@ -99,7 +101,7 @@ Todos los comandos analíticos aceptan `--json` (JSON estricto en `stdout` valid
 | :--- | :--- |
 | `peseta luz` | Compara PVPC horario y mercado libre 2.0TD (`cnmc_live`) al céntimo, CSV multi-distribuidora sin `CUPS`/PII (`Datadis`/`i-DE`/`e-distribución`/`UFD`/`E-REDES`), optimización P1/P2 (`--margen-potencia-pct`, RD 1955/2000), solar RD 244/2019 + `--bateria-virtual` y recarga EV doméstica (`--km-mensuales-ev`). |
 | `peseta gas` | QR oficial CNMC de gas, conversión `m³ → kWh`, TUR BOE (`RL.1`/`RL.2`/`RL.3`), IEH, contador e impuestos frente a mercado libre (`cnmc_live`). |
-| `peseta ruta` | Repostaje en ruta (1 parada o **multi-parada DP**), `ruta cerca UBICACIÓN` (ida/vuelta 2x), descuentos de fidelización (`--descuento waylet:0.10`, `--sin-descuentos`), `--ida-y-vuelta`, detección de peajes y `--sin-peajes` / `--con-peajes`, filtros de marca (`--sin-low-cost`, `--solo-primeras-marcas`, `--marca`, `--excluir-marca`), `--verificar-desvio` y **EV multi-parada `0..N`** (`--ev`). |
+| `peseta ruta` | Repostaje en ruta (1 parada o **multi-parada DP**), enlaces Google/Apple Maps cortos y largos (rutas, pins y móvil sin origen, con anti-SSRF y cero PII), `ruta cerca UBICACIÓN` (ciudad, coords o pin Maps, ida/vuelta 2x), descuentos de fidelización (`--descuento waylet:0.10`, `--sin-descuentos`), `--ida-y-vuelta`, detección de peajes y `--sin-peajes` / `--con-peajes` (`&avoid=tolls` en salida Maps), filtros de marca (`--sin-low-cost`, `--solo-primeras-marcas`, `--marca`, `--excluir-marca`), `--verificar-desvio` y **EV multi-parada `0..N`** (`--ev`). |
 | `peseta telco` | Optimizador combinatorio exacto (DP memoizado) entre **17 operadores (106 ofertas)** con filtrado de red dual, `--streaming`, `--incluir-historicas`, `--solo-un-operador` y simulador de permanencia (`--penalizacion-baja`, `--meses-permanencia`, `--penalizacion-fija`). |
 | `peseta seguros` | Auditoría PDF con citas por página, `comparar` multirramo (`AUTO`/`HOME`/`HEALTH`/`LIFE`), `directorio` verificado de 14 aseguradoras y cartas (`baja`, `oposicion-subida` art. 22.3 LCS, `reclamacion-dgsfp`). |
 | `peseta hipoteca` | Subcomandos `bonificaciones` (`2^k` exacto + `switch_off_after_year`), `amortizar` (cuota vs plazo + IRPF ahorro 5 tramos + LCCI) y `cambiar` (Euríbor 12M Banco de España + sensibilidad ±1 pp). |

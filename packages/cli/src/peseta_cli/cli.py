@@ -1303,8 +1303,7 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         console.print(f"[dim]Descuentos fidelización: {disc_txt}[/dim]")
     if res.avoid_tolls and res.has_toll is False:
         console.print(
-            "[dim]Peajes: evitados (use_tolls=0) · "
-            "En Google/Apple Maps activa 'Evitar peajes'.[/dim]"
+            "[dim]Peajes: evitados (use_tolls=0) · Enlaces Maps incluyen avoid=tolls.[/dim]"
         )
     elif res.avoid_tolls and res.has_toll is True:
         console.print(
@@ -1632,7 +1631,7 @@ def _execute_fuel(
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_core.fuel import FuelBrandConflictError, FuelError
+    from peseta_core.fuel import FuelBrandConflictError, FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
 
     try:
@@ -1703,6 +1702,18 @@ def _execute_fuel(
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(fuel=bundle.result))
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de Google Maps o Apple Maps, "
+                "o indica 'ORIGEN DESTINO'."
+            ),
+            json_output=json_output,
+            cause=exc,
+        )
     except FuelBrandConflictError as exc:
         _fail(
             str(exc),
@@ -1799,8 +1810,7 @@ def _print_ev_summary(
     )
     if res.avoid_tolls and res.has_toll is False:
         console.print(
-            "[dim]Peajes: evitados (use_tolls=0) · "
-            "En Google/Apple Maps activa 'Evitar peajes'.[/dim]"
+            "[dim]Peajes: evitados (use_tolls=0) · Enlaces Maps incluyen avoid=tolls.[/dim]"
         )
     elif res.avoid_tolls and res.has_toll is True:
         console.print(
@@ -2018,7 +2028,7 @@ def _execute_ev_route(
 
     from peseta_cli.services.ev_route import run_ev_route_optimization
     from peseta_core.ev import EvRouteError
-    from peseta_core.fuel import FuelError
+    from peseta_core.fuel import FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
 
     try:
@@ -2039,6 +2049,18 @@ def _execute_ev_route(
             include_qr=not no_qr and not json_output,
             offline=offline,
             verify_detour=verify_detour,
+        )
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de Google Maps o Apple Maps, "
+                "o indica 'ORIGEN DESTINO'."
+            ),
+            json_output=json_output,
+            cause=exc,
         )
     except EvRouteError as exc:
         err_code = exc.code
@@ -2471,7 +2493,11 @@ def ruta_command(
 def ruta_cerca_command(
     ubicacion: Annotated[
         str | None,
-        typer.Argument(help="Ciudad, dirección o 'lat,lon' para buscar gasolineras cercanas."),
+        typer.Argument(
+            help=(
+                "Ciudad, dirección, 'lat,lon' o URL de lugar/pin de Google Maps (corta o larga)."
+            ),
+        ),
     ] = None,
     carburante: Annotated[
         str | None,
@@ -2574,7 +2600,7 @@ def ruta_cerca_command(
         )
 
     from peseta_cli.services.fuel import run_nearby_fuel
-    from peseta_core.fuel import FuelBrandConflictError, FuelError
+    from peseta_core.fuel import FuelBrandConflictError, FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
 
     try:
@@ -2596,6 +2622,18 @@ def ruta_cerca_command(
             verify_detour=verificar_desvio,
             top_n=top,
             include_qr=not sin_qr and not json_output,
+        )
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de lugar/pin de Google Maps o indica "
+                "una ciudad/coordenadas."
+            ),
+            json_output=json_output,
+            cause=exc,
         )
     except FuelBrandConflictError as exc:
         _fail(

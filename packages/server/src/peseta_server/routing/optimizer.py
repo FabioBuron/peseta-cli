@@ -47,37 +47,89 @@ class FuelRouteOrchestrator:
         self._http_client = http_client
 
     async def _resolve_maps_url(self, raw_url: str) -> ParsedMapRoute:
-        """Sigue redirects HTTP de acortadores con validación anti-SSRF en cada salto."""
+        """Sigue redirects HTTP (HEAD + fallback stream GET) validando anti-SSRF en cada salto."""
+        from urllib.parse import parse_qs
+
+        from peseta_core.fuel.maps_url import unwrap_google_consent_url
+
         parsed = validate_maps_url_security(raw_url, allow_shorteners=True, allow_consent=True)
         host = (parsed.hostname or "").lower().rstrip(".")
         current_url = raw_url.strip()
+
+        def _maybe_unwrap(candidate: str) -> tuple[str, bool]:
+            cand_parsed = validate_maps_url_security(
+                candidate, allow_shorteners=True, allow_consent=True
+            )
+            cand_host = (cand_parsed.hostname or "").lower().rstrip(".")
+            if not is_consent_maps_host(cand_host):
+                return candidate, False
+            params = parse_qs(cand_parsed.query, keep_blank_values=True)
+            if not (params.get("continue") or [""])[0].strip():
+                return candidate, False
+            return unwrap_google_consent_url(candidate, max_depth=3)
+
+        if is_consent_maps_host(host):
+            current_url, did_unwrap = _maybe_unwrap(current_url)
+            if did_unwrap:
+                parsed = validate_maps_url_security(
+                    current_url, allow_shorteners=True, allow_consent=True
+                )
+                host = (parsed.hostname or "").lower().rstrip(".")
 
         if not (is_allowed_maps_host(host) or is_consent_maps_host(host)):
             owns_client = self._http_client is None
             client = self._http_client or httpx.AsyncClient(timeout=8.0)
             try:
                 for _ in range(5):
-                    resp = await client.get(current_url, follow_redirects=False)
-                    if not (resp.is_redirect and "location" in resp.headers):
+                    resp = await client.head(current_url, follow_redirects=False)
+                    if resp.status_code in {403, 405, 501}:
+                        async with client.stream(
+                            "GET", current_url, follow_redirects=False
+                        ) as get_resp:
+                            is_redir = get_resp.is_redirect
+                            raw_loc = (
+                                str(get_resp.headers["location"]).strip()
+                                if "location" in get_resp.headers
+                                else ""
+                            )
+                    else:
+                        is_redir = resp.is_redirect
+                        raw_loc = (
+                            str(resp.headers["location"]).strip()
+                            if "location" in resp.headers
+                            else ""
+                        )
+                    if not (is_redir and raw_loc):
                         break
-                    candidate = urljoin(current_url, str(resp.headers["location"]).strip())
+                    candidate = urljoin(current_url, raw_loc)
                     next_parsed = validate_maps_url_security(
                         candidate,
                         allow_shorteners=True,
                         allow_consent=True,
                     )
                     next_host = (next_parsed.hostname or "").lower().rstrip(".")
+                    if is_consent_maps_host(next_host):
+                        candidate, did_unwrap = _maybe_unwrap(candidate)
+                        if not did_unwrap:
+                            current_url = candidate
+                            break
+                        next_parsed = validate_maps_url_security(
+                            candidate,
+                            allow_shorteners=True,
+                            allow_consent=True,
+                        )
+                        next_host = (next_parsed.hostname or "").lower().rstrip(".")
                     current_url = candidate
-                    if is_consent_maps_host(next_host) or is_allowed_maps_host(next_host):
+                    if is_allowed_maps_host(next_host):
                         break
                 else:
                     raise MapUrlParseError(
-                        f"Demasiadas redirecciones al resolver {raw_url!r}; "
+                        "Demasiadas redirecciones al resolver el enlace de Maps; "
                         "indica la ruta manualmente con --from y --to."
                     )
             except httpx.HTTPError as exc:
                 raise MapUrlParseError(
-                    f"No se pudo resolver el enlace corto {raw_url!r}: {exc}. "
+                    f"No se pudo resolver el enlace corto de Maps: {exc}. "
                     "Indica la ruta manualmente con --from y --to."
                 ) from exc
             finally:

@@ -309,10 +309,30 @@ def analyze_electricity_csv(
 
 def optimize_fuel_route(
     demo: bool = False,
-    origin: str | None = None,
-    destination: str | None = None,
+    origin: Annotated[
+        str | None,
+        Field(
+            description=("Origen de la ruta (ciudad, 'lat,lon' o enlace de lugar/pin Google Maps).")
+        ),
+    ] = None,
+    destination: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Destino de la ruta (ciudad, 'lat,lon', pin Google Maps o ruta móvil sin origen)."
+            )
+        ),
+    ] = None,
     waypoints: list[str] | None = None,
-    maps_url: str | None = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Enlace oficial https:// corto o largo de Google Maps / Apple Maps "
+                "(con protección anti-SSRF y cero persistencia de la URL cruda)."
+            )
+        ),
+    ] = None,
     fuel_type: str | None = None,
     liters: float | None = None,
     consumption_l_per_100km: float | None = None,
@@ -417,7 +437,20 @@ def optimize_fuel_route(
 
 
 def find_nearby_fuel(
-    location: str | None = None,
+    location: Annotated[
+        str | None,
+        Field(
+            description=("Ciudad, 'lat,lon' o enlace oficial https:// de lugar/pin de Google Maps.")
+        ),
+    ] = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Alternativa explícita para pasar una URL corta/larga de lugar/pin Google Maps."
+            )
+        ),
+    ] = None,
     demo: bool = False,
     fuel_type: str | None = None,
     liters: float | None = None,
@@ -446,7 +479,13 @@ def find_nearby_fuel(
 ) -> dict[str, Any]:
     """Busca y rankea gasolineras cercanas con descuentos de fidelización y desvío 2x/1x."""
     from peseta_cli.services.fuel import run_nearby_fuel
-    from peseta_core.fuel import NearbyFuelResult
+    from peseta_core.fuel import MapUrlParseError, NearbyFuelResult
+
+    if location and maps_url and location.strip() != maps_url.strip():
+        raise MapUrlParseError(
+            "Los parámetros 'location' y 'maps_url' no pueden contener valores distintos."
+        )
+    effective_location = location or maps_url
 
     use_profile, prompt_env = _resolve_mcp_profile_decision(
         demo=demo,
@@ -456,7 +495,7 @@ def find_nearby_fuel(
         return prompt_env
     normalized_fuel = normalize_fuel_type(fuel_type) if fuel_type is not None else None
     bundle = run_nearby_fuel(
-        location_query=location,
+        location_query=effective_location,
         demo=demo,
         fuel_type=normalized_fuel,
         liters_to_refuel=Decimal(str(liters)) if liters is not None else None,
@@ -492,10 +531,30 @@ def find_nearby_fuel(
 
 def optimize_ev_route(
     demo: bool = False,
-    origin: str | None = None,
-    destination: str | None = None,
+    origin: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Origen de la ruta EV (ciudad, 'lat,lon' o enlace de lugar/pin Google Maps)."
+            )
+        ),
+    ] = None,
+    destination: Annotated[
+        str | None,
+        Field(
+            description=("Destino EV (ciudad, 'lat,lon', pin Google Maps o ruta móvil sin origen).")
+        ),
+    ] = None,
     waypoints: list[str] | None = None,
-    maps_url: str | None = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Enlace oficial https:// corto o largo de Google Maps / Apple Maps "
+                "(con protección anti-SSRF y cero persistencia de la URL cruda)."
+            )
+        ),
+    ] = None,
     bateria_kwh: float | None = None,
     consumo_ev_kwh_100km: float | None = None,
     potencia_max_dc_kw: float | None = None,
