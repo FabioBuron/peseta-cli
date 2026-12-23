@@ -3754,7 +3754,7 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
 def informe_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 5 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 6 verticales del perfil demo en Markdown."),
     ] = False,
     salida: Annotated[
         Path | None,
@@ -3779,7 +3779,7 @@ def informe_command(
 def report_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 5 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 6 verticales del perfil demo en Markdown."),
     ] = False,
     output: Annotated[
         Path | None,
