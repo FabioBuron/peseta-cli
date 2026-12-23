@@ -1622,7 +1622,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         profile_integration=(
             "Sin --demo consolida las últimas ejecuciones no-demo guardadas en SQLite "
-            "`recent_analyses` (luz, gas, ruta, telco, seguros)."
+            "`recent_analyses` (luz, gas, ruta, telco, seguros, hipoteca)."
         ),
         privacy_and_fallback=(
             "Verifica assert_no_pii antes de devolver o escribir en disco cualquier informe.",
@@ -1650,7 +1650,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Consolida las 5 verticales del perfil demo.",
+                description="Consolida las 6 verticales del perfil demo.",
             ),
             ParamHelpSpec(
                 name="salida",
