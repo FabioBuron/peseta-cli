@@ -173,7 +173,21 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=None,
                 profile_field=None,
-                description="CSV horario de consumo (kWh) exportado de Datadis.",
+                description=(
+                    "CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD, E-REDES; "
+                    "descarta CUPS/PII en lectura)."
+                ),
+            ),
+            ParamHelpSpec(
+                name="margen_potencia_pct",
+                kind="option",
+                flags=("--margen-potencia-pct",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Margen de seguridad P1/P2 en % (defecto: 15% horario, 5% 15m).",
             ),
             ParamHelpSpec(
                 name="maximetro",

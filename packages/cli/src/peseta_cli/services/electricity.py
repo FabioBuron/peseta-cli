@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -18,18 +19,24 @@ from peseta_core.electricity import (
     BillSimulationResult,
     CatalogSource,
     CnmcQrInvoice,
-    DatadisHourlyDataset,
     DatadisMaximeterDataset,
     ElectricityError,
     ElectricitySimulationOutput,
     ElectricityTariff,
+    HourlyConsumptionPoint,
     HourlyPricePoint,
     classify_energy_period,
     compare_tariffs,
     parse_cnmc_qr,
-    read_datadis_hourly_csv,
     read_datadis_maximeter_csv,
     simulate_bill,
+)
+from peseta_core.energy import (
+    CsvGranularity,
+    DistributorCsvDataset,
+    DistributorFormat,
+    optimize_contracted_power,
+    read_distributor_csv,
 )
 from peseta_core.fiscal import round_eur, territory_from_postal_code
 from peseta_core.privacy import assert_no_pii
@@ -209,7 +216,7 @@ def _persist_private_inputs(
     p1_kw: Decimal,
     p2_kw: Decimal,
     qr_invoice: CnmcQrInvoice | None,
-    hourly_ds: DatadisHourlyDataset | None,
+    hourly_points: Sequence[HourlyConsumptionPoint] | None,
     maximeter_ds: DatadisMaximeterDataset | None,
 ) -> None:
     """Guarda datos privados en SQLite local sin almacenar nunca CUPS en claro."""
@@ -222,8 +229,8 @@ def _persist_private_inputs(
         contracted_p1_kw=p1_kw,
         contracted_p2_kw=p2_kw,
     )
-    if hourly_ds is not None:
-        db.save_hourly_consumption(supply_id, hourly_ds.points)
+    if hourly_points is not None:
+        db.save_hourly_consumption(supply_id, list(hourly_points))
     if maximeter_ds is not None:
         db.save_maximeter_peaks(supply_id, maximeter_ds.peaks)
     if qr_invoice is not None:
@@ -252,6 +259,7 @@ def run_electricity_simulation(
     current_bill_eur: Decimal | None = None,
     power_p1_kw: Decimal | None = None,
     power_p2_kw: Decimal | None = None,
+    power_margin_pct: Decimal | None = None,
     postal_code: str | None = None,
     territorio: str | None = None,
     bono_social: str | None = None,
@@ -340,6 +348,12 @@ def run_electricity_simulation(
         raise ElectricityError("Los km mensuales EV (--km-mensuales-ev) no pueden ser negativos.")
     if consumo_ev_kwh_100km is not None and consumo_ev_kwh_100km <= Decimal("0"):
         raise ElectricityError("El consumo EV (--consumo-ev) debe ser mayor que 0 kWh/100km.")
+    if power_margin_pct is not None and (
+        power_margin_pct < Decimal("0") or power_margin_pct > Decimal("50")
+    ):
+        raise ElectricityError(
+            "El margen de potencia (--margen-potencia-pct) debe estar entre 0% y 50%."
+        )
 
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_core.profile import factory_profile_snapshot
@@ -386,8 +400,8 @@ def run_electricity_simulation(
             "Se aportaron --qr y --pdf; se prioriza el QR oficial CNMC determinista (0 EUR)."
         )
 
-    hourly_ds = (
-        read_datadis_hourly_csv(datadis_hourly_path) if datadis_hourly_path is not None else None
+    hourly_ds: DistributorCsvDataset | None = (
+        read_distributor_csv(datadis_hourly_path) if datadis_hourly_path is not None else None
     )
     maximeter_ds = (
         read_datadis_maximeter_csv(datadis_maximeter_path)
@@ -445,11 +459,8 @@ def run_electricity_simulation(
                 f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
             )
 
-    resolved_cups = (
-        qr_invoice.cups
-        if qr_invoice is not None
-        else (hourly_ds.cups if hourly_ds and hourly_ds.cups else None)
-    )
+    # Cero PII desde --csv: nunca se extrae ni persiste CUPS procedente del CSV de distribuidora.
+    resolved_cups = qr_invoice.cups if qr_invoice is not None else None
     if resolved_cups is None and maximeter_ds is not None:
         resolved_cups = maximeter_ds.cups
     from peseta_cli.storage.db import LocalDatabase, mask_cups
@@ -559,13 +570,27 @@ def run_electricity_simulation(
         start_date = hourly_ds.start_date
         end_date = hourly_ds.end_date
         warnings.extend(hourly_ds.warnings)
+        if hourly_ds.pii_columns_discarded:
+            assumptions.append(
+                "Columnas PII descartadas en lectura local sin persistir: "
+                f"{', '.join(hourly_ds.pii_columns_discarded)}."
+            )
+        assumptions.append(
+            f"CSV distribuidora ({hourly_ds.distributor}, {hourly_ds.granularity}): "
+            f"P1={hourly_ds.kwh_p1:.2f} kWh, P2={hourly_ds.kwh_p2:.2f} kWh, "
+            f"P3={hourly_ds.kwh_p3:.2f} kWh (calendario 2.0TD con fines de semana y "
+            "festivos nacionales fijos en P3)."
+        )
+        if hourly_ds.dst_days_handled:
+            dst_list = ", ".join(hourly_ds.dst_days_handled)
+            assumptions.append(f"Días con cambio horario DST normalizados: {dst_list}.")
         if (
             invoice_start is not None
             and invoice_end is not None
             and (start_date, end_date) != (invoice_start, invoice_end)
         ):
             warnings.append(
-                "El periodo del CSV horario Datadis difiere de la factura; se simula sobre "
+                "El periodo del CSV horario difiere de la factura; se simula sobre "
                 "las fechas del CSV horario."
             )
     elif invoice_start is not None and invoice_end is not None:
@@ -648,7 +673,7 @@ def run_electricity_simulation(
         p1_kw=p1_kw,
         p2_kw=p2_kw,
         qr_invoice=qr_invoice,
-        hourly_ds=hourly_ds,
+        hourly_points=hourly_ds.points if hourly_ds is not None else None,
         maximeter_ds=maximeter_ds,
     )
 
@@ -968,6 +993,13 @@ def run_electricity_simulation(
             "(--sin-permanencia / --solo-regulada)."
         )
 
+    effective_maximeter_peaks = (
+        maximeter_ds.peaks
+        if maximeter_ds is not None
+        else (
+            hourly_ds.quarter_hourly_peaks if hourly_ds and hourly_ds.quarter_hourly_peaks else None
+        )
+    )
     report = compare_tariffs(
         baseline_total_eur=baseline_total,
         tariffs=tariffs_to_compare,
@@ -981,7 +1013,7 @@ def run_electricity_simulation(
         consumption_p3_kwh=(invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None),
         hourly_consumption=effective_hourly_points,
         hourly_prices=hourly_prices,
-        maximeter_peaks=maximeter_ds.peaks if maximeter_ds else None,
+        maximeter_peaks=effective_maximeter_peaks,
         meter_rental_eur=invoice_meter_rental,
         bono_social_active=invoice_bs_active,
         bono_social_discount_rate=invoice_bs_discount,
@@ -992,6 +1024,56 @@ def run_electricity_simulation(
     )
     if len(report.comparisons) > top_n:
         report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
+
+    power_optimization = None
+    if hourly_ds is not None or maximeter_ds is not None:
+        ref_power_tariff = next(
+            (
+                t
+                for t in tariffs_to_compare
+                if report.best_offer is not None and t.offer_id == report.best_offer.offer_id
+            ),
+            tariffs_to_compare[0],
+        )
+        opt_granularity: CsvGranularity
+        opt_distributor: DistributorFormat
+        if maximeter_ds is not None:
+            opt_granularity = "quarter_hourly"
+            opt_distributor = "datadis"
+            opt_obs_p1 = maximeter_ds.max_p1_kw
+            opt_obs_p2 = maximeter_ds.max_p2_kw
+        else:
+            assert hourly_ds is not None
+            opt_granularity = hourly_ds.granularity
+            opt_distributor = hourly_ds.distributor
+            opt_obs_p1 = hourly_ds.observed_max_p1_kw
+            opt_obs_p2 = hourly_ds.observed_max_p2_kw
+        power_optimization = optimize_contracted_power(
+            current_p1_kw=p1_kw,
+            current_p2_kw=p2_kw,
+            observed_max_p1_kw=opt_obs_p1,
+            observed_max_p2_kw=opt_obs_p2,
+            power_p1_eur_kw_year=ref_power_tariff.power_p1_eur_kw_year,
+            power_p2_eur_kw_year=ref_power_tariff.power_p2_eur_kw_year,
+            granularity=opt_granularity,
+            distributor=opt_distributor,
+            territory=territory,
+            reference_date=end_date,
+            safety_margin_pct=power_margin_pct,
+        )
+        synced_power_rec = report.power_recommendation.model_copy(
+            update={
+                "recommended_p1_kw": power_optimization.recommended_p1_kw,
+                "recommended_p2_kw": power_optimization.recommended_p2_kw,
+                "observed_max_p1_kw": power_optimization.observed_max_p1_kw,
+                "observed_max_p2_kw": power_optimization.observed_max_p2_kw,
+                "confidence": power_optimization.confidence,
+                "estimated_annual_savings_eur": power_optimization.annual_savings_eur,
+                "warnings": list(power_optimization.warnings),
+            }
+        )
+        report = report.model_copy(update={"power_recommendation": synced_power_rec})
+        assumptions.extend(power_optimization.assumptions)
 
     simulations_by_offer: dict[str, BillSimulationResult] = {}
     for tariff in tariffs_to_compare:
@@ -1082,10 +1164,15 @@ def run_electricity_simulation(
     _pvpc_generic_warning = (
         "PVPC simulado con precios medios por periodo al no disponer de curva horaria."
     )
+    _old_hourly_warn = (
+        "Recomendación de potencia ORIENTATIVA (solo consumo horario en kWh, sin CSV de "
+        "maxímetro): los picos cuartohorarios ocultos pueden provocar el disparo del ICP."
+    )
     filtered_report_warnings = [
         w
         for w in report.warnings
         if not (_pvpc_detailed_warning in warnings and w == _pvpc_generic_warning)
+        and not (power_optimization is not None and w == _old_hourly_warn)
     ]
     all_warnings = list(dict.fromkeys([*warnings, *filtered_report_warnings]))
     data_freshness = pvpc_fetch.data_freshness or datetime(
@@ -1123,6 +1210,7 @@ def run_electricity_simulation(
         baseline_simulation=baseline_sim,
         best_simulation=best_sim,
         report=report,
+        power_optimization=power_optimization,
         assumptions=assumptions,
         warnings=all_warnings,
     )
