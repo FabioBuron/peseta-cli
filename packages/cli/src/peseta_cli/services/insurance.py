@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 
 from peseta_core.data import load_demo_profile
 from peseta_core.insurance import (
+    CancellationDocumentType,
     CancellationLetterInput,
     CancellationLetterResult,
     CoverageItem,
@@ -174,6 +176,24 @@ def run_insurance_audit(
         expiry_date=curr_pc.expiry_date.value,
         cancellation_deadline=result.legal_deadlines.policyholder_cancel_deadline,
         audit_json=serialized,
+    )
+    database.save_recent_analysis(
+        "seguros",
+        source=result.source,
+        degraded_mode=result.degraded_mode,
+        estimated_annual_savings_eur=result.best_annual_savings_eur,
+        summary_label=f"Auditoría {result.line_of_business} · {curr_pc.insurer}",
+        payload_json=json.dumps(
+            {
+                "kind": "audit",
+                "line_of_business": result.line_of_business,
+                "insurer": curr_pc.insurer,
+                "best_annual_savings_eur": str(result.best_annual_savings_eur),
+                "cancel_deadline": result.legal_deadlines.policyholder_cancel_deadline.isoformat(),
+                "window_status": result.legal_deadlines.status,
+            },
+            ensure_ascii=False,
+        ),
     )
 
     label = f"Auditoría {result.line_of_business} · {curr_pc.insurer}"
@@ -452,6 +472,7 @@ def run_insurance_renewal_comparison(
     model: str | None = None,
     redactor: LocalNerRedactor | None = None,
     llm_client: StructuredLlmClient | None = None,
+    db: LocalDatabase | None = None,
 ) -> InsuranceRenewalComparisonResult:
     """Compara la renovación interanual en modo --demo o desde 2 PDFs/JSON."""
     if demo:
@@ -527,6 +548,28 @@ def run_insurance_renewal_comparison(
         source=source_label,
     )
     assert_no_pii(res.model_dump_json(), context="insurance renewal comparison")
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    renewal_savings = max(Decimal("0.00"), -res.premium_delta.delta_eur)
+    database.save_recent_analysis(
+        "seguros",
+        source=res.source,
+        degraded_mode=False,
+        estimated_annual_savings_eur=renewal_savings,
+        summary_label=f"Renovación {res.line_of_business} · {res.insurer}",
+        payload_json=json.dumps(
+            {
+                "kind": "renewal_comparison",
+                "line_of_business": res.line_of_business,
+                "insurer": res.insurer,
+                "premium_delta_eur": str(res.premium_delta.delta_eur),
+                "action_recommendation": res.action_recommendation,
+                "insurer_notice_breach": res.insurer_notice_alert is not None,
+            },
+            ensure_ascii=False,
+        ),
+    )
     return res
 
 
@@ -534,14 +577,16 @@ def run_insurance_cancellation_letter(
     *,
     insurer: str,
     ramo: str = "auto",
+    document_type: CancellationDocumentType = "baja",
     expiry_date: date,
     reference_date: date | None = None,
     notice_date: date | None = None,
     reason: str | None = None,
     delivery_channel: DeliveryChannel = "burofax",
     save_to: Path | None = None,
+    db: LocalDatabase | None = None,
 ) -> tuple[CancellationLetterResult, Path | None]:
-    """Genera carta art. 22 LCS y opcionalmente la guarda en una ruta validada segura."""
+    """Genera borrador art. 22 LCS / DGSFP y opcionalmente lo guarda en una ruta segura."""
     safe_target: Path | None = None
     if save_to is not None:
         safe_target = validate_safe_output_path(save_to)
@@ -550,6 +595,7 @@ def run_insurance_cancellation_letter(
     params = CancellationLetterInput(
         insurer=insurer.strip(),
         ramo=norm_ramo,
+        document_type=document_type,
         expiry_date=expiry_date,
         reference_date=reference_date,
         notice_date=notice_date,
@@ -558,6 +604,36 @@ def run_insurance_cancellation_letter(
     )
     result = generate_cancellation_letter(params)
     assert_no_pii(result.model_dump_json(), context="insurance cancellation letter")
+
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    if "seguros" not in database.get_recent_analyses():
+        doc_labels = {
+            "baja": "Borrador de baja art. 22 LCS",
+            "oposicion-subida": "Oposición a subida art. 22.3 LCS",
+            "reclamacion-dgsfp": "Reclamación DGSFP (Orden ECO/734/2004)",
+        }
+        database.save_recent_analysis(
+            "seguros",
+            source="local:art22_lcs",
+            degraded_mode=False,
+            estimated_annual_savings_eur=Decimal("0.00"),
+            summary_label=f"{doc_labels[document_type]} ({result.ramo}) · {result.insurer}",
+            payload_json=json.dumps(
+                {
+                    "kind": "legal_draft",
+                    "document_type": document_type,
+                    "line_of_business": result.ramo,
+                    "insurer": result.insurer,
+                    "insurer_directory_matched": result.insurer_directory_matched,
+                    "window_status": result.window_status,
+                    "insurer_notice_breach": result.insurer_notice_breach,
+                    "note": "Borrador legal sin cálculo de ahorro económico.",
+                },
+                ensure_ascii=False,
+            ),
+        )
 
     if safe_target is not None:
         safe_target.parent.mkdir(parents=True, exist_ok=True)
