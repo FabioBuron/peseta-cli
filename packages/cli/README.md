@@ -4,7 +4,7 @@ Auditor y optimizador **100% local-first** de gastos fijos, suministros, hipotec
 
 - **Repositorio:** https://github.com/FabioBuron/peseta-cli
 - **Benchmark EV España (30 rutas):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md
-- **Notas de lanzamiento (`v0.5.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.5.1.md
+- **Notas de lanzamiento (`v0.6.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.6.0.md
 - **Documentación y arquitectura:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/ARCHITECTURE_DEEP_DIVE.md
 - **Seguridad y privacidad:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/SECURITY_AUDIT.md
 - **Licencia:** [MIT](https://github.com/FabioBuron/peseta-cli/blob/main/packages/cli/LICENSE)
