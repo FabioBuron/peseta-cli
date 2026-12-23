@@ -11,6 +11,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 
 from peseta_cli.services.electricity import run_electricity_simulation
+from peseta_cli.services.ev_route import run_ev_route_optimization
 from peseta_cli.services.fuel import run_fuel_optimization
 from peseta_cli.services.gas import run_gas_simulation
 from peseta_cli.services.insurance import (
@@ -26,6 +27,7 @@ from peseta_cli.services.profile import (
 )
 from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
+from peseta_core.ev import EvRouteOptimizationResult
 from peseta_core.fuel.models import FuelRouteOptimizationResult, normalize_fuel_type
 from peseta_core.gas import DEFAULT_PCS_KWH_PER_M3, GasError, GasSimulationOutput
 from peseta_core.insurance import (
@@ -262,6 +264,79 @@ def optimize_fuel_route(
     )
     res = bundle.result
     response = McpToolResponse[FuelRouteOptimizationResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    )
+    return response.to_safe_dict()
+
+
+def optimize_ev_route(
+    demo: bool = False,
+    origin: str | None = None,
+    destination: str | None = None,
+    waypoints: list[str] | None = None,
+    maps_url: str | None = None,
+    bateria_kwh: float | None = None,
+    consumo_ev_kwh_100km: float | None = None,
+    potencia_max_dc_kw: float | None = None,
+    soc_inicial_pct: float = 80.0,
+    margen_llegada_pct: int | None = None,
+    valor_tiempo_eur_h: float = 0.0,
+    verify_detour: Annotated[
+        bool,
+        Field(
+            description=(
+                "Si es True, verifica desvío real y sentido de calzada en Valhalla "
+                "(Branch-and-Bound EV, máx. 5 paradas, preferred_side='same')."
+            )
+        ),
+    ] = False,
+    offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """Optimiza ruta EV (0 o 1 parada DC rápida + comparativa combustión) en McpToolResponse."""
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    bundle = run_ev_route_optimization(
+        demo=demo,
+        origin=origin,
+        destination=destination,
+        waypoints=waypoints,
+        maps_url=maps_url,
+        bateria_kwh=Decimal(str(bateria_kwh)) if bateria_kwh is not None else None,
+        consumo_ev_kwh_100km=(
+            Decimal(str(consumo_ev_kwh_100km)) if consumo_ev_kwh_100km is not None else None
+        ),
+        potencia_max_dc_kw=(
+            Decimal(str(potencia_max_dc_kw)) if potencia_max_dc_kw is not None else None
+        ),
+        soc_inicial_pct=Decimal(str(soc_inicial_pct)),
+        margen_llegada_pct=margen_llegada_pct,
+        valor_tiempo_eur_h=Decimal(str(valor_tiempo_eur_h)),
+        include_qr=False,
+        offline=offline,
+        verify_detour=verify_detour,
+        use_profile=use_profile,
+    )
+    res = bundle.result
+    response = McpToolResponse[EvRouteOptimizationResult](
         data=res,
         data_freshness=res.data_freshness,
         source=res.source,
@@ -537,6 +612,10 @@ def save_user_profile(
     litros_repostaje: float | None = None,
     potencia_p1_kw: float | None = None,
     potencia_p2_kw: float | None = None,
+    bateria_kwh: float | None = None,
+    consumo_ev_kwh_100km: float | None = None,
+    potencia_max_dc_kw: float | None = None,
+    margen_llegada_pct: int | None = None,
     mcp_profile_policy: str | None = None,
 ) -> dict[str, Any]:
     """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
@@ -548,6 +627,14 @@ def save_user_profile(
         litros_repostaje=Decimal(str(litros_repostaje)) if litros_repostaje is not None else None,
         potencia_p1_kw=Decimal(str(potencia_p1_kw)) if potencia_p1_kw is not None else None,
         potencia_p2_kw=Decimal(str(potencia_p2_kw)) if potencia_p2_kw is not None else None,
+        bateria_kwh=Decimal(str(bateria_kwh)) if bateria_kwh is not None else None,
+        consumo_ev_kwh_100km=(
+            Decimal(str(consumo_ev_kwh_100km)) if consumo_ev_kwh_100km is not None else None
+        ),
+        potencia_max_dc_kw=(
+            Decimal(str(potencia_max_dc_kw)) if potencia_max_dc_kw is not None else None
+        ),
+        margen_llegada_pct=margen_llegada_pct,
         mcp_profile_policy=mcp_profile_policy,
     )
     response = McpToolResponse[ProfileSnapshot](
@@ -582,6 +669,7 @@ def create_mcp_server() -> FastMCP:
     server = FastMCP("peseta", instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
     server.tool()(optimize_fuel_route)
+    server.tool()(optimize_ev_route)
     server.tool()(audit_insurance_policies)
     server.tool()(simulate_gas_tur)
     server.tool()(optimize_telco_bundle)

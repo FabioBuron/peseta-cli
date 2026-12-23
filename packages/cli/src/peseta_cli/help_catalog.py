@@ -633,13 +633,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "ruta": CommandHelpSpec(
         name="ruta",
         panel="Comandos principales",
-        summary="Optimiza paradas de repostaje en ruta (ORIGEN DESTINO o URL de Maps).",
+        summary="Optimiza paradas de repostaje o recarga EV en ruta (ORIGEN DESTINO o Maps URL).",
         description=(
-            "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
-            "combustible consumido en el desvío + valoración opcional del tiempo. "
-            "Aplica heurística local de sentido de calzada en vías rápidas divididas "
-            "sin llamadas extra y ofrece --verificar-desvio para comprobar el desvío real "
-            "en Valhalla (Branch-and-Bound, parada temprana, máx. 5, caché SQLite liviana)."
+            "Calcula el coste neto real de cada estación o cargador DC (--ev) del corredor "
+            "sumando energía/repostaje + desvío + valoración opcional del tiempo. "
+            "En modo --ev consulta MITECO REVE (OCPI) con fallback Overpass + catálogo CPO España, "
+            "modela curva DC realista (10-80% / 80-90%) y compara frente a combustión. "
+            "Ofrece --verificar-desvio en Valhalla (Branch-and-Bound, máx. 5, caché SQLite)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -649,8 +649,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "Enlace acortado HTTPS (maps.app.goo.gl, goo.gl/maps) anti-SSRF (<=5 saltos).",
         ),
         profile_integration=(
-            "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` desde `peseta perfil` "
-            "cuando no se pasan --carburante, --litros ni --consumo."
+            "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` (y en --ev: `bateria_kwh`, "
+            "`consumo_ev_kwh_100km`, `potencia_max_dc_kw`, `margen_llegada_pct`) "
+            "desde `peseta perfil`."
         ),
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
@@ -661,9 +662,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
+            ("Ejecutar escenario EV demo offline en JSON", "peseta ruta --ev --demo --json"),
             (
                 "Optimizar corredor directo usando carburante y litros del perfil",
                 'peseta ruta "Palencia" "Madrid" --json',
+            ),
+            (
+                "Optimizar ruta EV con batería de 60 kWh y comparativa combustión",
+                'peseta ruta --ev "Madrid" "Valencia" --bateria-kwh 60 '
+                "--comparar-combustion --json",
             ),
             (
                 "Autodetectar URL de Apple/Google Maps con combustible explícito",
@@ -752,7 +759,84 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default="0.00",
                 profile_field=None,
-                description="Coste atribuido a tu tiempo en EUR/hora para penalizar desvíos.",
+                description="Coste atribuido a tu tiempo en EUR/hora para penalizar desvíos/carga.",
+            ),
+            ParamHelpSpec(
+                name="ev",
+                kind="option",
+                flags=("--ev",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Activa el optimizador EV (0 o 1 parada DC rápida + REVE/CPO).",
+            ),
+            ParamHelpSpec(
+                name="bateria_kwh",
+                kind="option",
+                flags=("--bateria-kwh",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="bateria_kwh",
+                description="Capacidad útil de batería EV en kWh (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="17.0",
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo medio EV en kWh/100km (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="potencia_dc",
+                kind="option",
+                flags=("--potencia-dc",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="150",
+                profile_field="potencia_max_dc_kw",
+                description="Potencia máxima de carga rápida DC del vehículo en kW (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="soc_inicial",
+                kind="option",
+                flags=("--soc-inicial",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="80",
+                profile_field=None,
+                description="Porcentaje inicial de batería al salir (1-100%, solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="margen_llegada",
+                kind="option",
+                flags=("--margen-llegada",),
+                type="integer | null",
+                required=False,
+                allowed_values=None,
+                factory_default=15,
+                profile_field="margen_llegada_pct",
+                description="Porcentaje mínimo de batería en destino (5-50%, solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="comparar_combustion",
+                kind="option",
+                flags=("--comparar-combustion",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Destaca la comparativa económica EV vs combustión en el resumen.",
             ),
             ParamHelpSpec(
                 name="parada",
@@ -1332,6 +1416,50 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default="4.6",
                 profile_field="potencia_p2_kw",
                 description="Potencia contratada P2 por defecto (kW, > 0 y <= 15).",
+            ),
+            ParamHelpSpec(
+                name="bateria_kwh",
+                kind="option",
+                flags=("--bateria-kwh",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="bateria_kwh",
+                description="Capacidad útil de batería EV por defecto (kWh, > 0 y <= 250).",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo medio EV por defecto (kWh/100km, > 0 y <= 60).",
+            ),
+            ParamHelpSpec(
+                name="potencia_dc",
+                kind="option",
+                flags=("--potencia-dc",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="potencia_max_dc_kw",
+                description="Potencia máxima DC EV por defecto (kW, > 0 y <= 500).",
+            ),
+            ParamHelpSpec(
+                name="margen_llegada",
+                kind="option",
+                flags=("--margen-llegada",),
+                type="integer | null",
+                required=False,
+                allowed_values=None,
+                factory_default=15,
+                profile_field="margen_llegada_pct",
+                description="Margen mínimo de llegada EV por defecto (5-50 %).",
             ),
             ParamHelpSpec(
                 name="json",
