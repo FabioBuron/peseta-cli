@@ -220,9 +220,15 @@ def compare_gas_tariffs(
     if consumption.current_bill_eur is not None:
         baseline_total = round_eur(consumption.current_bill_eur)
         baseline_annualized = round_eur(baseline_total * _DAYS_365 / Decimal(billing_days))
-        assumptions.append(
-            f"Importe base actual tomado del usuario (--importe-actual): {baseline_total:.2f} EUR."
-        )
+        if input_mode == "qr":
+            assumptions.append(
+                f"Importe base actual tomado directamente del QR CNMC: {baseline_total:.2f} EUR."
+            )
+        else:
+            assumptions.append(
+                f"Importe base actual tomado del usuario (--importe-actual): "
+                f"{baseline_total:.2f} EUR."
+            )
     elif baseline_tariff is not None:
         baseline_sim = simulate_gas_bill(
             tariff=baseline_tariff,
@@ -240,21 +246,31 @@ def compare_gas_tariffs(
             f"{baseline_tariff.tariff_name}'."
         )
     else:
-        # Sin importe actual ni tarifa previa, se toma la tarifa libre de mayor coste como ref.
+        # Sin importe actual ni tarifa previa: usar mediana de mercado libre (>=3 ofertas)
+        # para evitar que outliers extremos distorsionen el ahorro estimado.
         free_market_sims = [
             s for s in simulations_by_offer.values() if s.tariff_type == "FREE_MARKET"
         ]
-        ref_sim = (
-            max(free_market_sims, key=lambda item: item.total_eur)
-            if free_market_sims
-            else max(simulations_by_offer.values(), key=lambda item: item.total_eur)
-        )
+        if len(free_market_sims) >= 3:
+            sorted_free = sorted(free_market_sims, key=lambda item: item.total_eur)
+            ref_sim = sorted_free[len(sorted_free) // 2]
+            ref_desc = (
+                "Sin importe actual (--importe-actual); referencia base tomada de la mediana de "
+                f"mercado libre '{ref_sim.marketer} - {ref_sim.tariff_name}'."
+            )
+        else:
+            ref_sim = (
+                max(free_market_sims, key=lambda item: item.total_eur)
+                if free_market_sims
+                else max(simulations_by_offer.values(), key=lambda item: item.total_eur)
+            )
+            ref_desc = (
+                "Sin importe actual (--importe-actual); referencia base tomada de tarifa de "
+                f"mercado libre '{ref_sim.marketer} - {ref_sim.tariff_name}'."
+            )
         baseline_total = ref_sim.total_eur
         baseline_annualized = ref_sim.annualized_eur
-        assumptions.append(
-            "Sin importe actual (--importe-actual); referencia base tomada de tarifa de mercado "
-            f"libre '{ref_sim.marketer} - {ref_sim.tariff_name}'."
-        )
+        assumptions.append(ref_desc)
 
     ordered = sorted(
         (simulations_by_offer[t.offer_id] for t in toll_tariffs),

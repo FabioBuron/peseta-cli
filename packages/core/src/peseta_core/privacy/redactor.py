@@ -1,7 +1,10 @@
 """Redactor determinista de PII española con puerta fail-closed."""
 
+import json
 import re
 from collections.abc import Callable
+from functools import lru_cache
+from importlib.resources import files
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -157,6 +160,35 @@ _INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
 _SPACE_RE = re.compile(r"\s+")
 
 
+@lru_cache(maxsize=1)
+def _load_allowlisted_sac_emails() -> frozenset[str]:
+    """Carga perezosamente correos corporativos SAC verificados en `insurers_spain.json`."""
+    try:
+        raw = files("peseta_core.data").joinpath("insurers_spain.json").read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return frozenset()
+    allowed: set[str] = set()
+    note_email_re = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+    for entry in data.get("insurers", ()):
+        if not isinstance(entry, dict):
+            continue
+        for field in ("sac_email", "cancellation_email"):
+            val = entry.get(field)
+            if isinstance(val, str) and "@" in val and val != "[CANAL_NO_VERIFICADO]":
+                allowed.add(val.strip().lower())
+        notes_val = entry.get("notes")
+        if isinstance(notes_val, str) and "@" in notes_val:
+            for matched in note_email_re.findall(notes_val):
+                allowed.add(matched.rstrip(".,;:").lower())
+    return frozenset(allowed)
+
+
+def _is_allowlisted_corporate_email(raw_value: str) -> bool:
+    """Devuelve True solo si el correo coincide exactamente con un SAC verificado."""
+    return raw_value.lower() in _load_allowlisted_sac_emails()
+
+
 def _strip_invisible(text: str) -> str:
     """Elimina caracteres invisibles de ancho cero o guiones suaves si están presentes."""
     if any(ch in text for ch in _INVISIBLE_CHARS):
@@ -224,6 +256,8 @@ def redact_pii(text: str) -> RedactionResult:
             if _overlaps(start, end, occupied):
                 continue
             raw_value = match.group(0)
+            if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
+                continue
             if validator is not None and not validator(raw_value):
                 continue
             occupied.append((start, end))
@@ -274,9 +308,12 @@ def contains_pii(text: str) -> bool:
     if not text:
         return False
     cleaned = _strip_invisible(text)
-    for _, pattern, validator in _PATTERNS:
+    for entity_type, pattern, validator in _PATTERNS:
         for match in pattern.finditer(cleaned):
-            if validator is None or validator(match.group(0)):
+            raw_value = match.group(0)
+            if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
+                continue
+            if validator is None or validator(raw_value):
                 return True
     return False
 
@@ -295,6 +332,8 @@ def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
             if occupied and _overlaps(start, end, occupied):
                 continue
             if validator is not None and not validator(match.group(0)):
+                continue
+            if entity_type == "EMAIL" and _is_allowlisted_corporate_email(match.group(0)):
                 continue
             occupied.append((start, end))
             found_types.add(entity_type)

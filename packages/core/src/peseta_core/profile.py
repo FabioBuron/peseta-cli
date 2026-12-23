@@ -26,6 +26,10 @@ PROFILE_FIELDS: tuple[str, ...] = (
     "litros_repostaje",
     "potencia_p1_kw",
     "potencia_p2_kw",
+    "bateria_kwh",
+    "consumo_ev_kwh_100km",
+    "potencia_max_dc_kw",
+    "margen_llegada_pct",
 )
 
 _TERRITORY_ALIASES: dict[str, ProfileTerritory] = {
@@ -171,6 +175,10 @@ class UserProfile(BaseModel):
     litros_repostaje: Decimal = Field(default=Decimal("40"), gt=Decimal("0"), le=Decimal("200"))
     potencia_p1_kw: Decimal = Field(default=Decimal("4.6"), gt=Decimal("0"), le=Decimal("15"))
     potencia_p2_kw: Decimal = Field(default=Decimal("4.6"), gt=Decimal("0"), le=Decimal("15"))
+    bateria_kwh: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("250"))
+    consumo_ev_kwh_100km: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("60"))
+    potencia_max_dc_kw: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("500"))
+    margen_llegada_pct: int = Field(default=15, ge=5, le=50)
 
 
 def _default_factory_sources() -> dict[str, ProfileFieldSource]:

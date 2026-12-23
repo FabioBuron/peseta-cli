@@ -86,7 +86,7 @@ def test_cli_report_demo_stdout_file_and_single_vertical_exports(tmp_path: Path)
         assert heading in md
 
     summary_block = md.split("## 1. Electricidad 2.0TD", maxsplit=1)[0]
-    for expected_piece in ("724.79", "72.53", "745.51", "125.00", "492.00", "2159.83"):
+    for expected_piece in ("724.79", "72.53", "745.51", "125.00", "516.00", "319.68", "2503.51"):
         assert expected_piece in summary_block
 
     out_file = tmp_path / "reports" / "completo.md"

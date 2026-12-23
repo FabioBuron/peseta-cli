@@ -282,6 +282,13 @@
       "title": "Assumptions",
       "type": "array"
     },
+    "branch_trap_alerts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Branch Trap Alerts",
+      "type": "array"
+    },
     "coverage_changes": {
       "items": {
         "$ref": "#/$defs/CoverageChange"
@@ -369,7 +376,8 @@
       "enum": [
         "AUTO",
         "HOME",
-        "HEALTH"
+        "HEALTH",
+        "LIFE"
       ],
       "title": "Line Of Business",
       "type": "string"

@@ -31,6 +31,7 @@ VALID_COMMAND_NAMES: tuple[str, ...] = (
     "ruta",
     "telco",
     "seguros",
+    "hipoteca",
     "perfil",
     "informe",
     "mcp",
@@ -46,6 +47,7 @@ LEGACY_COMMAND_ALIASES: dict[str, str] = {
     "fuel optimize": "ruta",
     "insurance": "seguros",
     "insurance audit": "seguros",
+    "mortgage": "hipoteca",
     "report": "informe",
 }
 
@@ -339,6 +341,72 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Muestra únicamente la tarifa regulada PVPC.",
             ),
             ParamHelpSpec(
+                name="incluir_locales",
+                kind="option",
+                flags=("--incluir-locales",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Incluye ofertas CNMC restringidas a otras provincias/territorios.",
+            ),
+            ParamHelpSpec(
+                name="excedentes_kwh",
+                kind="option",
+                flags=("--excedentes-kwh",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
+            ),
+            ParamHelpSpec(
+                name="bateria_virtual",
+                kind="option",
+                flags=("--bateria-virtual",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Modela batería virtual comercial para excedentes (mercado libre).",
+            ),
+            ParamHelpSpec(
+                name="cuota_bateria_virtual",
+                kind="option",
+                flags=("--cuota-bateria-virtual",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0.00",
+                profile_field=None,
+                description="Cuota mensual sin IVA de la batería virtual (EUR/mes).",
+            ),
+            ParamHelpSpec(
+                name="km_mensuales_ev",
+                kind="option",
+                flags=("--km-mensuales-ev",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Km/mes estimados de recarga doméstica EV en horario valle P3.",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="17.0",
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo EV (kWh/100km) para recarga doméstica nocturna.",
+            ),
+            ParamHelpSpec(
                 name="json",
                 kind="option",
                 flags=("--json",),
@@ -585,6 +653,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Muestra únicamente la tarifa regulada TUR (BOE).",
             ),
             ParamHelpSpec(
+                name="incluir_locales",
+                kind="option",
+                flags=("--incluir-locales",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Incluye ofertas CNMC restringidas a otras provincias/territorios.",
+            ),
+            ParamHelpSpec(
                 name="offline",
                 kind="option",
                 flags=("--offline",),
@@ -633,13 +712,14 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "ruta": CommandHelpSpec(
         name="ruta",
         panel="Comandos principales",
-        summary="Optimiza paradas de repostaje en ruta (ORIGEN DESTINO o URL de Maps).",
+        summary="Optimiza paradas de repostaje o recarga EV en ruta (ORIGEN DESTINO o Maps URL).",
         description=(
-            "Calcula el coste neto real de cada estación del corredor sumando repostaje + "
-            "combustible consumido en el desvío + valoración opcional del tiempo. "
-            "Aplica heurística local de sentido de calzada en vías rápidas divididas "
-            "sin llamadas extra y ofrece --verificar-desvio para comprobar el desvío real "
-            "en Valhalla (Branch-and-Bound, parada temprana, máx. 5, caché SQLite liviana)."
+            "Calcula el coste neto real de cada estación o cargador DC (--ev) del corredor "
+            "sumando energía/repostaje + desvío + valoración opcional del tiempo. "
+            "En modo --ev consulta MITECO REVE (OCPI) con fallback Overpass + catálogo CPO España, "
+            "modela curva DC realista en 4 tramos (0-60/60-80/80-95/95-100%) y compara frente "
+            "a combustión. Optimiza itinerarios de 0, 1 o múltiples paradas DC con DP exacto. "
+            "Ofrece --verificar-desvio en Valhalla (Branch-and-Bound, máx. 5, caché SQLite)."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
@@ -649,8 +729,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "Enlace acortado HTTPS (maps.app.goo.gl, goo.gl/maps) anti-SSRF (<=5 saltos).",
         ),
         profile_integration=(
-            "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` desde `peseta perfil` "
-            "cuando no se pasan --carburante, --litros ni --consumo."
+            "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` (y en --ev: `bateria_kwh`, "
+            "`consumo_ev_kwh_100km`, `potencia_max_dc_kw`, `margen_llegada_pct`) "
+            "desde `peseta perfil`."
         ),
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
@@ -661,9 +742,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
+            ("Ejecutar escenario EV demo offline en JSON", "peseta ruta --ev --demo --json"),
             (
                 "Optimizar corredor directo usando carburante y litros del perfil",
                 'peseta ruta "Palencia" "Madrid" --json',
+            ),
+            (
+                "Optimizar ruta EV con batería de 60 kWh y comparativa combustión",
+                'peseta ruta --ev "Madrid" "Valencia" --bateria-kwh 60 '
+                "--comparar-combustion --json",
             ),
             (
                 "Autodetectar URL de Apple/Google Maps con combustible explícito",
@@ -752,7 +839,84 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default="0.00",
                 profile_field=None,
-                description="Coste atribuido a tu tiempo en EUR/hora para penalizar desvíos.",
+                description="Coste atribuido a tu tiempo en EUR/hora para penalizar desvíos/carga.",
+            ),
+            ParamHelpSpec(
+                name="ev",
+                kind="option",
+                flags=("--ev",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Activa el optimizador EV (0, 1 o múltiples paradas DC + REVE/CPO).",
+            ),
+            ParamHelpSpec(
+                name="bateria_kwh",
+                kind="option",
+                flags=("--bateria-kwh",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="bateria_kwh",
+                description="Capacidad útil de batería EV en kWh (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="17.0",
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo medio EV en kWh/100km (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="potencia_dc",
+                kind="option",
+                flags=("--potencia-dc",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default="150",
+                profile_field="potencia_max_dc_kw",
+                description="Potencia máxima de carga rápida DC del vehículo en kW (solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="soc_inicial",
+                kind="option",
+                flags=("--soc-inicial",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="80",
+                profile_field=None,
+                description="Porcentaje inicial de batería al salir (1-100%, solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="margen_llegada",
+                kind="option",
+                flags=("--margen-llegada",),
+                type="integer | null",
+                required=False,
+                allowed_values=None,
+                factory_default=15,
+                profile_field="margen_llegada_pct",
+                description="Porcentaje mínimo de batería en destino (5-50%, solo --ev).",
+            ),
+            ParamHelpSpec(
+                name="comparar_combustion",
+                kind="option",
+                flags=("--comparar-combustion",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Destaca la comparativa económica EV vs combustión en el resumen.",
             ),
             ParamHelpSpec(
                 name="parada",
@@ -861,17 +1025,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "telco": CommandHelpSpec(
         name="telco",
         panel="Comandos principales",
-        summary="Optimiza combinaciones de fibra, fijo y líneas móviles (11 operadores).",
+        summary="Optimiza combinaciones de fibra, fijo, móvil y streaming (17 operadores/OMVs).",
         description=(
             "Evalúa de forma exacta y determinista (0 a 10 líneas móviles) paquetes "
             "convergentes de un solo operador frente a combinaciones divididas multioperador, "
+            "comparando suscripciones de streaming/TV incluidas vs contratadas aparte, "
             "separando precio del primer año (promos) y cuota definitiva."
         ),
         legacy_aliases=(),
         autodetected_formats=(
             "Parámetros directos (--fibra, --moviles '50,100' o --movil repetible, --fijo).",
-            "Filtro de red física de fibra y móvil (--red y --excluir-red: "
-            "movistar|orange|vodafone|masorange|digi) y --solo-un-operador.",
+            "Filtro de red física (--red y --excluir-red: "
+            "movistar|orange|vodafone|masorange|digi|adamo|avatel) y --solo-un-operador.",
+            "Comparación con streaming/TV "
+            "(--streaming netflix,dazn,prime,max,disney,movistar_plus).",
             "Modo offline reproducible mediante --demo.",
         ),
         profile_integration=(
@@ -946,7 +1113,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--red",),
                 type="list[string] | null",
                 required=False,
-                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                allowed_values=(
+                    "movistar",
+                    "orange",
+                    "vodafone",
+                    "masorange",
+                    "digi",
+                    "adamo",
+                    "avatel",
+                ),
                 factory_default=None,
                 profile_field=None,
                 description="Filtrar por red física preferida (repetible o por comas).",
@@ -957,7 +1132,15 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--excluir-red",),
                 type="list[string] | null",
                 required=False,
-                allowed_values=("movistar", "orange", "vodafone", "masorange", "digi"),
+                allowed_values=(
+                    "movistar",
+                    "orange",
+                    "vodafone",
+                    "masorange",
+                    "digi",
+                    "adamo",
+                    "avatel",
+                ),
                 factory_default=None,
                 profile_field=None,
                 description="Excluir redes físicas de fibra o móvil (repetible o por comas).",
@@ -972,6 +1155,19 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Desactiva combinaciones multioperador.",
+            ),
+            ParamHelpSpec(
+                name="streaming",
+                kind="option",
+                flags=("--streaming",),
+                type="string | null",
+                required=False,
+                allowed_values=("netflix", "dazn", "prime", "max", "disney", "movistar_plus"),
+                factory_default=None,
+                profile_field=None,
+                description=(
+                    "Servicios de streaming/TV separados por comas a incluir en el cálculo."
+                ),
             ),
             ParamHelpSpec(
                 name="actual",
@@ -1005,6 +1201,20 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Ordenar por coste del 1er año incluyendo promociones.",
+            ),
+            ParamHelpSpec(
+                name="incluir_historicas",
+                kind="option",
+                flags=("--incluir-historicas",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description=(
+                    "Incluye ofertas históricas o descatalogadas (ej. Silbö) excluidas "
+                    "del ranking vigente por defecto."
+                ),
             ),
             ParamHelpSpec(
                 name="top",
@@ -1066,12 +1276,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "seguros": CommandHelpSpec(
         name="seguros",
         panel="Comandos principales",
-        summary="Audita pólizas PDF, compara renovaciones y genera bajas art. 22 LCS.",
+        summary="Audita pólizas PDF, compara renovaciones y genera bajas/reclamaciones LCS/DGSFP.",
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
-            "(renovación interanual PDF/JSON con --fecha-aviso) y 'peseta seguros baja' "
-            "(carta formal art. 22.2/22.3 LCS con --fecha-aviso)."
+            "(renovación interanual PDF/JSON en auto, hogar, salud y vida con trampas por ramo), "
+            "'peseta seguros directorio' (14 aseguradoras + DGSFP) y 'peseta seguros baja' "
+            "(baja|oposicion-subida|reclamacion-dgsfp, art. 22.2/22.3 LCS, Orden ECO/734/2004)."
         ),
         legacy_aliases=("insurance audit",),
         autodetected_formats=(
@@ -1088,6 +1299,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         examples=(
             ("Ejecutar auditoría demo de seguros en JSON", "peseta seguros --demo --json"),
+            (
+                "Listar directorio verificado de 14 aseguradoras y DGSFP",
+                "peseta seguros directorio --json",
+            ),
             (
                 "Auditar póliza actual contra dos presupuestos PDF (auto)",
                 "peseta seguros actual.pdf --presupuesto oferta1.pdf "
@@ -1133,7 +1348,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--ramo", "--line"),
                 type="string",
                 required=False,
-                allowed_values=("auto", "hogar", "salud"),
+                allowed_values=("auto", "hogar", "salud", "vida"),
                 factory_default="auto",
                 profile_field=None,
                 description="Ramo de seguro a auditar.",
@@ -1334,6 +1549,50 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 description="Potencia contratada P2 por defecto (kW, > 0 y <= 15).",
             ),
             ParamHelpSpec(
+                name="bateria_kwh",
+                kind="option",
+                flags=("--bateria-kwh",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="bateria_kwh",
+                description="Capacidad útil de batería EV por defecto (kWh, > 0 y <= 250).",
+            ),
+            ParamHelpSpec(
+                name="consumo_ev",
+                kind="option",
+                flags=("--consumo-ev",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="consumo_ev_kwh_100km",
+                description="Consumo medio EV por defecto (kWh/100km, > 0 y <= 60).",
+            ),
+            ParamHelpSpec(
+                name="potencia_dc",
+                kind="option",
+                flags=("--potencia-dc",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="potencia_max_dc_kw",
+                description="Potencia máxima DC EV por defecto (kW, > 0 y <= 500).",
+            ),
+            ParamHelpSpec(
+                name="margen_llegada",
+                kind="option",
+                flags=("--margen-llegada",),
+                type="integer | null",
+                required=False,
+                allowed_values=None,
+                factory_default=15,
+                profile_field="margen_llegada_pct",
+                description="Margen mínimo de llegada EV por defecto (5-50 %).",
+            ),
+            ParamHelpSpec(
                 name="json",
                 kind="option",
                 flags=("--json",),
@@ -1349,32 +1608,37 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "informe": CommandHelpSpec(
         name="informe",
         panel="Perfil e Informes",
-        summary="Genera el informe ejecutivo consolidado (Luz, Gas, Ruta y Seguros).",
+        summary=(
+            "Genera el informe ejecutivo consolidado (Luz, Gas, Ruta, Telco, Seguros e Hipoteca)."
+        ),
         description=(
             "Consolida en un informe Markdown determinista el ahorro anual desglosado "
-            "(tarifa eléctrica, ajuste de potencia, gas, seguros) junto con ahorro puntual en "
-            "carburantes y metadatos de fuentes y supuestos."
+            "(tarifa eléctrica, ajuste de potencia, gas, telco y seguros) junto con ahorro "
+            "puntual en ruta y metadatos de fuentes y supuestos."
         ),
         legacy_aliases=("report",),
         autodetected_formats=(
             "Salida Markdown directa en stdout, archivo --salida o JSON --json.",
         ),
-        profile_integration="Modo consolidado --demo reproduce escenario determinista offline.",
+        profile_integration=(
+            "Sin --demo consolida las últimas ejecuciones no-demo guardadas en SQLite "
+            "`recent_analyses` (luz, gas, ruta, telco, seguros, hipoteca)."
+        ),
         privacy_and_fallback=(
             "Verifica assert_no_pii antes de devolver o escribir en disco cualquier informe.",
         ),
         examples=(
-            ("Imprimir informe Markdown consolidado en stdout", "peseta informe --demo"),
+            ("Generar informe consolidado real desde SQLite", "peseta informe"),
+            ("Imprimir informe Markdown consolidado demo en stdout", "peseta informe --demo"),
             (
-                "Guardar informe consolidado en disco",
-                "peseta informe --demo --salida ./ahorro.md",
+                "Guardar informe consolidado en disco o JSON",
+                "peseta informe --json --salida ./ahorro.md",
             ),
-            ("Obtener totales y Markdown envueltos en JSON", "peseta informe --demo --json"),
         ),
         exit_codes=(
             (0, "Informe generado y verificado sin PII."),
             (1, "Error escribiendo el archivo o verificando privacidad."),
-            (2, "Falta --demo."),
+            (2, "No hay análisis recientes en SQLite y no se indicó --demo."),
         ),
         params=(
             ParamHelpSpec(
@@ -1386,7 +1650,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Consolida las 4 verticales del perfil demo.",
+                description="Consolida las 6 verticales del perfil demo.",
             ),
             ParamHelpSpec(
                 name="salida",
@@ -1574,6 +1838,78 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Si falla por comando desconocido, emite error JSON en stderr.",
+            ),
+        ),
+    ),
+    "hipoteca": CommandHelpSpec(
+        name="hipoteca",
+        panel="Comandos principales",
+        summary="Analiza bonificaciones, amortización parcial y cambio hipotecario (BdE).",
+        description=(
+            "Optimiza hipotecas en España 100% en local y en Decimal exacto: "
+            "`bonificaciones` evalúa todos los subconjuntos 2^k de productos vinculados; "
+            "`amortizar` compara reducir cuota vs plazo con topes Ley 5/2019 (LCCI Art. 23) "
+            "e IRPF del ahorro (19-28%); `cambiar` evalúa subrogación/novación con "
+            "Euríbor 12M oficial del Banco de España (`ti_1_7.csv`)."
+        ),
+        legacy_aliases=("mortgage",),
+        autodetected_formats=(
+            "Subcomando `bonificaciones` con --producto 'nombre:coste_banco:coste_mercado:dto'.",
+            "Subcomando `amortizar` con capital, TIN, plazo e importe a amortizar.",
+            "Subcomando `cambiar` con Euríbor 12M en vivo de BdE o --euribor manual.",
+        ),
+        profile_integration=(
+            "Totalmente independiente del perfil de suministros; guarda únicamente resumen "
+            "numérico cero-PII en `recent_analyses` (vertical 'hipoteca')."
+        ),
+        privacy_and_fallback=(
+            "Cero datos personales (sin nombres, IBAN, DNI ni direcciones).",
+            "Consulta `bde.es` solo cuando se requiere Euríbor 12M en `cambiar` (caché SQLite "
+            "24 h); cae a caché caducada o referencia verificada con `--offline`.",
+        ),
+        examples=(
+            ("Analizar bonificaciones en demo", "peseta hipoteca bonificaciones --demo --json"),
+            ("Simular amortización parcial", "peseta hipoteca amortizar --demo --json"),
+            ("Evaluar cambio variable a fija", "peseta hipoteca cambiar --demo --json"),
+        ),
+        exit_codes=(
+            (0, "Análisis hipotecario completado."),
+            (1, "Error operativo o de privacidad."),
+            (2, "Parámetros inválidos o incompletos."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Ejecuta el escenario de demostración 100% offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout.",
+            ),
+            ParamHelpSpec(
+                name="tui",
+                kind="option",
+                flags=("--tui",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Abre el resultado en la pestaña Hipoteca de Textual.",
             ),
         ),
     ),

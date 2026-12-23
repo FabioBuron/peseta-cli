@@ -66,6 +66,16 @@
           "title": "Subperiods",
           "type": "array"
         },
+        "surplus_compensation_eur": {
+          "default": "0.00",
+          "title": "Surplus Compensation Eur",
+          "type": "string"
+        },
+        "surplus_kwh": {
+          "default": "0.00",
+          "title": "Surplus Kwh",
+          "type": "string"
+        },
         "tariff_id": {
           "title": "Tariff Id",
           "type": "string"
@@ -94,6 +104,21 @@
         },
         "vat_eur": {
           "title": "Vat Eur",
+          "type": "string"
+        },
+        "virtual_battery_applied_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Applied Eur",
+          "type": "string"
+        },
+        "virtual_battery_fee_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Fee Eur",
+          "type": "string"
+        },
+        "virtual_battery_wallet_credit_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Wallet Credit Eur",
           "type": "string"
         },
         "warnings": {
@@ -294,12 +319,37 @@
           "title": "Subtotal Eur",
           "type": "string"
         },
+        "surplus_compensation_eur": {
+          "default": "0.00",
+          "title": "Surplus Compensation Eur",
+          "type": "string"
+        },
+        "surplus_kwh": {
+          "default": "0.00",
+          "title": "Surplus Kwh",
+          "type": "string"
+        },
         "vat_eur": {
           "title": "Vat Eur",
           "type": "string"
         },
         "vat_rate": {
           "title": "Vat Rate",
+          "type": "string"
+        },
+        "virtual_battery_applied_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Applied Eur",
+          "type": "string"
+        },
+        "virtual_battery_fee_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Fee Eur",
+          "type": "string"
+        },
+        "virtual_battery_wallet_credit_eur": {
+          "default": "0.00",
+          "title": "Virtual Battery Wallet Credit Eur",
           "type": "string"
         }
       },
@@ -484,6 +534,11 @@
       "title": "End Date",
       "type": "string"
     },
+    "ev_home_charging_kwh": {
+      "default": "0.00",
+      "title": "Ev Home Charging Kwh",
+      "type": "string"
+    },
     "input_mode": {
       "enum": [
         "demo",
@@ -513,6 +568,18 @@
       "default": null,
       "title": "Projection Note"
     },
+    "ree_geo_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ree Geo Id"
+    },
     "report": {
       "$ref": "#/$defs/SimulationReport"
     },
@@ -539,6 +606,11 @@
       ],
       "title": "Territory",
       "type": "string"
+    },
+    "virtual_battery_enabled": {
+      "default": false,
+      "title": "Virtual Battery Enabled",
+      "type": "boolean"
     },
     "warnings": {
       "items": {

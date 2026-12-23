@@ -40,6 +40,7 @@ def _load_schema(filename: str) -> dict[str, Any]:
         (["electricity", "simulate", "--demo", "--json"], "electricity.schema.json"),
         (["gas", "simulate", "--demo", "--json"], "gas.schema.json"),
         (["fuel", "optimize", "--demo", "--json"], "fuel.schema.json"),
+        (["ruta", "--ev", "--demo", "--json"], "ev_route.schema.json"),
         (["telco", "--demo", "--json"], "telco.schema.json"),
         (["insurance", "audit", "--demo", "--json"], "insurance.schema.json"),
         (["seguros", "comparar", "--demo", "--json"], "insurance_renewal.schema.json"),
@@ -72,10 +73,12 @@ def test_mcp_tool_responses_validate_against_mcp_and_vertical_schemas(
         ("simulate_electricity_20td", "electricity.schema.json"),
         ("simulate_gas_tur", "gas.schema.json"),
         ("optimize_fuel_route", "fuel.schema.json"),
+        ("optimize_ev_route", "ev_route.schema.json"),
         ("optimize_telco_bundle", "telco.schema.json"),
         ("audit_insurance_policies", "insurance.schema.json"),
         ("compare_insurance_renewals", "insurance_renewal.schema.json"),
         ("generate_cancellation_letter", "cancellation.schema.json"),
+        ("generate_executive_report", "report.schema.json"),
     )
 
     async def _exercise() -> None:

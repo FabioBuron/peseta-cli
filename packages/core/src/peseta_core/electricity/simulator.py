@@ -26,7 +26,9 @@ TariffPricingMode = Literal["fixed_24h", "three_periods", "indexed", "pvpc"]
 PowerConfidence = Literal["exact", "orientativo"]
 CatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 
+DEFAULT_SURPLUS_COMPENSATION_EUR_KWH = Decimal("0.05")
 _DECIMAL_ZERO = Decimal("0")
+_CENT_ZERO = Decimal("0.00")
 _DAYS_365 = Decimal("365")
 _TENTH = Decimal("10")
 
@@ -48,6 +50,11 @@ class ElectricityTariff(BaseModel):
     valid_from: date | None = None
     conditions: str = ""
     notes: str = ""
+    is_local_only: bool = False
+    territorial_scope: str = "nacional"
+    allowed_territories: list[str] = Field(default_factory=list)
+    allowed_provinces: list[str] = Field(default_factory=list)
+    surplus_compensation_eur_kwh: Decimal | None = None
 
 
 class HourlyConsumptionPoint(BaseModel):
@@ -80,6 +87,11 @@ class SubperiodBreakdown(BaseModel):
     days_in_year: int
     power_eur: Decimal
     energy_eur: Decimal
+    surplus_kwh: Decimal = _CENT_ZERO
+    surplus_compensation_eur: Decimal = _CENT_ZERO
+    virtual_battery_fee_eur: Decimal = _CENT_ZERO
+    virtual_battery_applied_eur: Decimal = _CENT_ZERO
+    virtual_battery_wallet_credit_eur: Decimal = _CENT_ZERO
     bono_social_financing_eur: Decimal
     bono_social_discount_eur: Decimal
     iee_rate: Decimal
@@ -105,6 +117,11 @@ class BillSimulationResult(BaseModel):
     total_kwh: Decimal
     power_eur: Decimal
     energy_eur: Decimal
+    surplus_kwh: Decimal = _CENT_ZERO
+    surplus_compensation_eur: Decimal = _CENT_ZERO
+    virtual_battery_fee_eur: Decimal = _CENT_ZERO
+    virtual_battery_applied_eur: Decimal = _CENT_ZERO
+    virtual_battery_wallet_credit_eur: Decimal = _CENT_ZERO
     bono_social_financing_eur: Decimal
     bono_social_discount_eur: Decimal
     iee_eur: Decimal
@@ -176,11 +193,14 @@ class ElectricitySimulationOutput(BaseModel):
     data_freshness: datetime | None = None
     cups_masked: str | None = None
     territory: Territory
+    ree_geo_id: int | None = None
     start_date: date
     end_date: date
     billing_days: int
     is_annual_projection: bool
     projection_note: str | None = None
+    virtual_battery_enabled: bool = False
+    ev_home_charging_kwh: Decimal = _CENT_ZERO
     baseline_simulation: BillSimulationResult | None = None
     best_simulation: BillSimulationResult | None = None
     report: SimulationReport
@@ -310,11 +330,20 @@ def simulate_bill(
     bono_social_severe: bool = False,
     omie_prev_month_eur_mwh: Decimal | None = None,
     include_pvpc_margin: bool = True,
+    surplus_kwh: Decimal = _DECIMAL_ZERO,
+    virtual_battery: bool = False,
+    virtual_battery_fee_eur_month: Decimal = _DECIMAL_ZERO,
 ) -> BillSimulationResult:
     """Simula una factura 2.0TD siguiendo el orden legal exacto y reglas fiscales por fecha."""
     if start_date > end_date:
         raise ElectricityError(
             f"Periodo inválido: {start_date.isoformat()} > {end_date.isoformat()}."
+        )
+    if surplus_kwh < _DECIMAL_ZERO:
+        raise ElectricityError("Los excedentes solares (--excedentes-kwh) no pueden ser negativos.")
+    if virtual_battery_fee_eur_month < _DECIMAL_ZERO:
+        raise ElectricityError(
+            "La cuota de batería virtual (--cuota-bateria-virtual) no puede ser negativa."
         )
 
     total_days = (end_date - start_date).days + 1
@@ -342,12 +371,23 @@ def simulate_bill(
     total_kwh_acc = _DECIMAL_ZERO
     power_acc = _DECIMAL_ZERO
     energy_acc = _DECIMAL_ZERO
+    surplus_kwh_acc = _CENT_ZERO
+    surplus_comp_acc = _CENT_ZERO
+    vb_fee_acc = _CENT_ZERO
+    vb_applied_acc = _CENT_ZERO
+    vb_wallet_acc = _CENT_ZERO
     bs_fin_acc = _DECIMAL_ZERO
     bs_disc_acc = _DECIMAL_ZERO
     iee_acc = _DECIMAL_ZERO
     rental_acc = _DECIMAL_ZERO
     vat_acc = _DECIMAL_ZERO
     total_acc = _DECIMAL_ZERO
+    surplus_capped = False
+    surplus_rate = (
+        tariff.surplus_compensation_eur_kwh
+        if tariff.surplus_compensation_eur_kwh is not None
+        else DEFAULT_SURPLUS_COMPENSATION_EUR_KWH
+    )
 
     max_power = max(contracted_power_p1_kw, contracted_power_p2_kw)
 
@@ -387,7 +427,22 @@ def simulate_bill(
             )
         if tariff.mode == "indexed" and tariff.indexed_fee_eur_month > _DECIMAL_ZERO:
             raw_energy += tariff.indexed_fee_eur_month * Decimal("12") * year_frac
-        sub_energy = round_eur(raw_energy)
+        sub_energy_before_surplus = round_eur(raw_energy)
+
+        # 2b. Compensación simplificada de excedentes (RD 244/2019): tope estricto en energía
+        sub_surplus_kwh_raw = surplus_kwh * Decimal(sub.days) / Decimal(total_days)
+        sub_surplus_kwh = round_eur(sub_surplus_kwh_raw)
+        raw_credit = _CENT_ZERO
+        if sub_surplus_kwh_raw > _DECIMAL_ZERO and surplus_rate > _DECIMAL_ZERO:
+            raw_credit = round_eur(sub_surplus_kwh_raw * surplus_rate)
+            max_credit = max(_CENT_ZERO, sub_energy_before_surplus)
+            if raw_credit > max_credit:
+                surplus_capped = True
+            sub_surplus_comp = min(raw_credit, max_credit)
+            sub_energy = max(_CENT_ZERO, sub_energy_before_surplus - sub_surplus_comp)
+        else:
+            sub_surplus_comp = _CENT_ZERO
+            sub_energy = sub_energy_before_surplus
 
         # 3. Financiación y descuento de bono social (RD 897/2017: solo PVPC)
         sub_bs_fin = (
@@ -423,7 +478,14 @@ def simulate_bill(
             raw_rental = Decimal(sub.days) * sub.rules.meter_rental_eur_day
         sub_rental = round_eur(raw_rental)
 
-        # 6. IVA / IGIC / IPSI sobre base eléctrica+IEE y alquiler
+        # 6. Cuota batería virtual (ex-IVA) + IVA/IGIC/IPSI sobre base eléctrica+IEE, alquiler y BV
+        sub_vb_fee = _CENT_ZERO
+        if (
+            virtual_battery
+            and tariff.mode != "pvpc"
+            and virtual_battery_fee_eur_month > _DECIMAL_ZERO
+        ):
+            sub_vb_fee = round_eur(virtual_battery_fee_eur_month * Decimal("12") * year_frac)
         vat_rate = resolve_vat_rate(
             sub.rules,
             sub.start_date,
@@ -436,8 +498,19 @@ def simulate_bill(
             if sub.rules.meter_rental_tax_rate is not None
             else vat_rate
         )
-        sub_vat = round_eur((iee_base + sub_iee) * vat_rate + sub_rental * rental_tax_rate)
-        sub_total = iee_base + sub_iee + sub_rental + sub_vat
+        sub_vat = round_eur(
+            (iee_base + sub_iee) * vat_rate + (sub_rental + sub_vb_fee) * rental_tax_rate
+        )
+        sub_total = iee_base + sub_iee + sub_rental + sub_vb_fee + sub_vat
+
+        # 7. Aplicación de saldo sobrante de batería virtual comercial (separada de RD 244/2019)
+        sub_vb_applied = _CENT_ZERO
+        sub_vb_wallet = _CENT_ZERO
+        if virtual_battery and tariff.mode != "pvpc":
+            leftover_credit = max(_CENT_ZERO, raw_credit - sub_surplus_comp)
+            sub_vb_applied = min(leftover_credit, max(_CENT_ZERO, sub_total))
+            sub_vb_wallet = round_eur(leftover_credit - sub_vb_applied)
+            sub_total = max(_CENT_ZERO, round_eur(sub_total - sub_vb_applied))
 
         breakdowns.append(
             SubperiodBreakdown(
@@ -447,6 +520,11 @@ def simulate_bill(
                 days_in_year=sub.days_in_year,
                 power_eur=sub_power,
                 energy_eur=sub_energy,
+                surplus_kwh=sub_surplus_kwh,
+                surplus_compensation_eur=sub_surplus_comp,
+                virtual_battery_fee_eur=sub_vb_fee,
+                virtual_battery_applied_eur=sub_vb_applied,
+                virtual_battery_wallet_credit_eur=sub_vb_wallet,
                 bono_social_financing_eur=sub_bs_fin,
                 bono_social_discount_eur=sub_bs_disc,
                 iee_rate=sub.rules.iee_rate,
@@ -462,6 +540,11 @@ def simulate_bill(
         total_kwh_acc += sub_kwh
         power_acc += sub_power
         energy_acc += sub_energy
+        surplus_kwh_acc += sub_surplus_kwh
+        surplus_comp_acc += sub_surplus_comp
+        vb_fee_acc += sub_vb_fee
+        vb_applied_acc += sub_vb_applied
+        vb_wallet_acc += sub_vb_wallet
         bs_fin_acc += sub_bs_fin
         bs_disc_acc += sub_bs_disc
         iee_acc += sub_iee
@@ -487,6 +570,30 @@ def simulate_bill(
             if cap_msg not in warnings:
                 warnings.append(cap_msg)
 
+    if virtual_battery and tariff.mode == "pvpc":
+        pvpc_vb_msg = (
+            "La tarifa regulada PVPC no admite batería virtual comercial; se aplica únicamente "
+            "el tope legal RD 244/2019 sobre el término de energía."
+        )
+        if pvpc_vb_msg not in warnings:
+            warnings.append(pvpc_vb_msg)
+
+    if surplus_kwh > _DECIMAL_ZERO:
+        if surplus_rate == _DECIMAL_ZERO:
+            no_comp_msg = (
+                f"La tarifa '{tariff.offer_id}' no admite compensación de excedentes solares "
+                "(0,00 EUR/kWh)."
+            )
+            if no_comp_msg not in warnings:
+                warnings.append(no_comp_msg)
+        elif surplus_capped and not (virtual_battery and tariff.mode != "pvpc"):
+            cap_surplus_msg = (
+                "Tope legal RD 244/2019 aplicado: la compensación de excedentes se ha limitado "
+                "al término de energía (energía neta = 0,00 EUR; potencia y alquiler intactos)."
+            )
+            if cap_surplus_msg not in warnings:
+                warnings.append(cap_surplus_msg)
+
     return BillSimulationResult(
         tariff_id=tariff.offer_id,
         marketer=tariff.marketer,
@@ -499,6 +606,11 @@ def simulate_bill(
         total_kwh=total_kwh_acc,
         power_eur=power_acc,
         energy_eur=energy_acc,
+        surplus_kwh=surplus_kwh_acc,
+        surplus_compensation_eur=surplus_comp_acc,
+        virtual_battery_fee_eur=vb_fee_acc,
+        virtual_battery_applied_eur=vb_applied_acc,
+        virtual_battery_wallet_credit_eur=vb_wallet_acc,
         bono_social_financing_eur=bs_fin_acc,
         bono_social_discount_eur=bs_disc_acc,
         iee_eur=iee_acc,
@@ -642,6 +754,9 @@ def compare_tariffs(
     bono_social_active: bool = False,
     bono_social_discount_rate: Decimal = Decimal("0.00"),
     bono_social_severe: bool = False,
+    surplus_kwh: Decimal = _DECIMAL_ZERO,
+    virtual_battery: bool = False,
+    virtual_battery_fee_eur_month: Decimal = _DECIMAL_ZERO,
 ) -> SimulationReport:
     """Simula todas las tarifas aplicables y genera el ranking de ahorro anual."""
     billing_days = (end_date - start_date).days + 1
@@ -668,6 +783,9 @@ def compare_tariffs(
                 bono_social_active=bono_social_active,
                 bono_social_discount_rate=bono_social_discount_rate,
                 bono_social_severe=bono_social_severe,
+                surplus_kwh=surplus_kwh,
+                virtual_battery=virtual_battery,
+                virtual_battery_fee_eur_month=virtual_battery_fee_eur_month,
             )
             simulated.append(res)
             for msg in res.warnings:

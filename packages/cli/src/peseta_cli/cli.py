@@ -1,7 +1,5 @@
 """Punto de entrada CLI de peseta."""
 
-from __future__ import annotations
-
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +19,7 @@ if TYPE_CHECKING:
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.electricity import ElectricitySimulationBundle
+    from peseta_cli.services.ev_route import EvRouteOptimizationBundle
     from peseta_cli.services.fuel import FuelOptimizationBundle
     from peseta_cli.services.gas import GasSimulationBundle
     from peseta_cli.services.insurance import InsuranceAuditBundle
@@ -33,14 +32,52 @@ _PANEL_PROFILE = "Perfil e Informes"
 _PANEL_AGENTS = "Integraciones y Agentes"
 
 
-class _PesetaRootGroup(TyperGroup):
-    """Grupo raíz con epílogo progresivo lazy e interceptación JSON en errores Click."""
+_PANEL_ORDER: tuple[str, ...] = (_PANEL_MAIN, _PANEL_PROFILE, _PANEL_AGENTS)
 
-    def get_help(self, ctx: ClickContext) -> str:
+
+def _write_raw_epilog(epilog: str | None, formatter: Any) -> None:
+    """Escribe el epílogo preservando saltos de línea sin importar Rich."""
+    if not epilog:
+        return
+    formatter.write("\n")
+    for line in epilog.splitlines():
+        formatter.write(f"{line}\n")
+
+
+class _PesetaRootGroup(TyperGroup):
+    """Grupo raíz ligero (sin Rich) con paneles ordenados e interceptación JSON."""
+
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import ROOT_HELP_EPILOG
 
         self.epilog = ROOT_HELP_EPILOG
         return super().get_help(ctx)
+
+    def format_commands(self, ctx: "ClickContext", formatter: Any) -> None:
+        grouped: dict[str, list[tuple[str, str]]] = {p: [] for p in _PANEL_ORDER}
+        other: list[tuple[str, str]] = []
+        for subcommand in self.list_commands(ctx):
+            cmd = self.get_command(ctx, subcommand)
+            if cmd is None or cmd.hidden:
+                continue
+            help_text = cmd.get_short_help_str(limit=formatter.width)
+            panel = getattr(cmd, "rich_help_panel", None)
+            if panel in grouped:
+                grouped[panel].append((subcommand, help_text))
+            else:
+                other.append((subcommand, help_text))
+
+        for panel_name in _PANEL_ORDER:
+            rows = grouped[panel_name]
+            if rows:
+                with formatter.section(panel_name):
+                    formatter.write_dl(rows)
+        if other:
+            with formatter.section("Commands"):
+                formatter.write_dl(other)
+
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
 
     def main(
         self,
@@ -99,36 +136,42 @@ class _PesetaRootGroup(TyperGroup):
 class _PesetaHelpCommand(TyperCommand):
     """Carga el epílogo extendido del comando bajo demanda únicamente al renderizar `--help`."""
 
-    def get_help(self, ctx: ClickContext) -> str:
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import format_command_epilog
 
         self.epilog = format_command_epilog(self.name or "")
         return super().get_help(ctx)
+
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
 
 
 class _PesetaHelpGroup(TyperGroup):
     """Carga el epílogo extendido de un grupo únicamente al renderizar `--help`."""
 
-    def get_help(self, ctx: ClickContext) -> str:
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import format_command_epilog
 
         self.epilog = format_command_epilog(self.name or "")
         return super().get_help(ctx)
 
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
+
 
 class _GasDualGroup(_PesetaHelpGroup):
     """Permite `peseta gas [ENTRADA]` plano y conserva `peseta gas simulate` oculto."""
 
-    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
         params = super().get_params(ctx)
         if ctx.command is not self:
             return [p for p in params if p.name != "entrada"]
         return params
 
-    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+    def collect_usage_pieces(self, ctx: "ClickContext") -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
-    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+    def parse_args(self, ctx: "ClickContext", args: list[str]) -> list[str]:
         if args and args[0] in self.commands:
             saved = self.params
             self.params = [p for p in saved if p.name != "entrada"]
@@ -147,16 +190,16 @@ class _GasDualGroup(_PesetaHelpGroup):
 class _SegurosDualGroup(_PesetaHelpGroup):
     """Permite `peseta seguros [PDF]` plano y los subcomandos `comparar` y `baja`."""
 
-    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
         params = super().get_params(ctx)
         if ctx.command is not self:
             return [p for p in params if p.name != "pdf_actual"]
         return params
 
-    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+    def collect_usage_pieces(self, ctx: "ClickContext") -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
-    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+    def parse_args(self, ctx: "ClickContext", args: list[str]) -> list[str]:
         if args and args[0] in self.commands:
             saved = self.params
             self.params = [p for p in saved if p.name != "pdf_actual"]
@@ -177,52 +220,68 @@ app = typer.Typer(
     name="peseta",
     help="Auditor y optimizador local-first de gastos fijos, suministros y rutas en España.",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 electricity_app = typer.Typer(
     name="electricity",
     help="Alias legacy de 'peseta luz'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 fuel_app = typer.Typer(
     name="fuel",
     help="Alias legacy de 'peseta ruta'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 insurance_app = typer.Typer(
     name="insurance",
     help="Alias legacy de 'peseta seguros'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 gas_app = typer.Typer(
     cls=_GasDualGroup,
     name="gas",
     help="Simula tarifas de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH).",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 seguros_app = typer.Typer(
     cls=_SegurosDualGroup,
     name="seguros",
     help="Audita pólizas PDF, compara renovaciones y genera cartas de baja art. 22 LCS.",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 perfil_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="perfil",
     help="Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 mcp_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="mcp",
     help="Servidor MCP stdio e instalador seguro de configuración.",
     no_args_is_help=True,
+    rich_markup_mode=None,
+)
+hipoteca_app = typer.Typer(
+    cls=_PesetaHelpGroup,
+    name="hipoteca",
+    help="Analiza bonificaciones, amortización parcial y cambio hipotecario (BdE).",
+    no_args_is_help=True,
+    rich_markup_mode=None,
 )
 
 app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
 app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
+app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
 
@@ -265,7 +324,7 @@ def _fail(
 
 
 def _fail_rate_limited(
-    exc: VpsRateLimitedError,
+    exc: "VpsRateLimitedError",
     *,
     service_label: str,
     json_output: bool,
@@ -335,7 +394,9 @@ def main(
                 error_code="CONFLICTING_OPTIONS",
                 hint=(
                     "Usa 'peseta luz --demo --json', 'peseta gas --demo --json', "
-                    "'peseta ruta --demo --json', 'peseta telco --demo --json' "
+                    "'peseta ruta --demo --json', 'peseta telco --demo --json', "
+                    "'peseta seguros comparar --demo --json', "
+                    "'peseta hipoteca bonificaciones --demo --json' "
                     "o 'peseta informe --demo --json'."
                 ),
                 json_output=True,
@@ -365,7 +426,7 @@ def _write_markdown_report(path: Path, markdown: str) -> None:
     path.write_text(markdown, encoding="utf-8")
 
 
-def _parse_optional_iso_date(raw: str | None) -> date | None:
+def _parse_optional_iso_date(raw: str | None) -> "date | None":
     if raw is None:
         return None
     from datetime import date
@@ -497,7 +558,7 @@ def _resolve_luz_entrada(
     )
 
 
-def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
+def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
     """Renderiza el resumen legible de electricidad en terminal sin --json."""
     from rich.console import Console
     from rich.table import Table
@@ -509,9 +570,10 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
     proj = " (proyección anual)" if out.is_annual_projection else ""
     console.print(f"[bold cyan]{bundle.profile_label}[/bold cyan]")
     fresh = out.catalog_updated_at.strftime("%Y-%m-%d") if out.catalog_updated_at else "N/D"
+    geo_txt = f" · REE geo_id={out.ree_geo_id}" if out.ree_geo_id is not None else ""
     console.print(
-        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory})"
-        f" · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
+        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory}"
+        f"{geo_txt}) · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
     )
     console.print(
         f"Gasto base: [bold]{report.baseline_total_eur:.2f} EUR[/bold] · "
@@ -561,6 +623,25 @@ def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
         f"Potencia ({power.confidence}) {power_sav:.2f} EUR = "
         f"[bold]{combined_sav:.2f} EUR/año[/bold]"
     )
+    if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
+        sim_best = out.best_simulation
+        vb_extra = ""
+        if out.virtual_battery_enabled and sim_best.mode != "pvpc":
+            vb_extra = (
+                f" · Batería virtual: -{sim_best.virtual_battery_applied_eur:.2f} EUR "
+                f"(cuota {sim_best.virtual_battery_fee_eur:.2f} EUR, "
+                f"hucha {sim_best.virtual_battery_wallet_credit_eur:.2f} EUR)"
+            )
+        console.print(
+            f"Excedentes solares (RD 244/2019): {sim_best.surplus_kwh:.2f} kWh · "
+            f"Compensación aplicada: [bold green]-{sim_best.surplus_compensation_eur:.2f} EUR"
+            f"[/bold green]{vb_extra}"
+        )
+    if out.ev_home_charging_kwh > Decimal("0"):
+        console.print(
+            f"Recarga EV doméstica añadida en P3 valle: "
+            f"[bold]+{out.ev_home_charging_kwh:.2f} kWh[/bold]"
+        )
     if out.catalog_source == "cnmc_live":
         console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
 
@@ -592,6 +673,12 @@ def _execute_electricity(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
+    excedentes_kwh: Decimal = Decimal("0"),
+    bateria_virtual: bool = False,
+    cuota_bateria_virtual: Decimal = Decimal("0.00"),
+    km_mensuales_ev: Decimal = Decimal("0"),
+    consumo_ev: Decimal | None = None,
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
@@ -625,7 +712,12 @@ def _execute_electricity(
         datadis_maximeter=datadis_maximeter,
         json_output=json_output,
     )
-    has_manual = kwh_p1 is not None or kwh_p2 is not None or kwh_p3 is not None
+    has_manual = (
+        kwh_p1 is not None
+        or kwh_p2 is not None
+        or kwh_p3 is not None
+        or km_mensuales_ev > Decimal("0")
+    )
     if not demo and qr is None and pdf is None and datadis_hourly is None and not has_manual:
         _fail(
             "Debes indicar entrada (QR CNMC, PDF, CSV Datadis), --kwh-p1/--kwh-p2/--kwh-p3 "
@@ -653,15 +745,35 @@ def _execute_electricity(
             hint="Indica enteros positivos (ej. --dias 30 --top 10).",
             json_output=json_output,
         )
-    for val in (kwh_p1, kwh_p2, kwh_p3, importe_actual):
+    for val in (
+        kwh_p1,
+        kwh_p2,
+        kwh_p3,
+        importe_actual,
+        excedentes_kwh,
+        cuota_bateria_virtual,
+        km_mensuales_ev,
+    ):
         if val is not None and val < Decimal("0"):
             _fail(
-                "Los consumos en kWh y el importe actual no pueden ser negativos.",
+                "Los consumos en kWh, excedentes solares, cuota de batería virtual, km EV y el "
+                "importe actual no pueden ser negativos.",
                 code=2,
                 error_code="INVALID_PARAMETER",
-                hint="Revisa --kwh-p1/--kwh-p2/--kwh-p3 y --importe-actual.",
+                hint=(
+                    "Revisa --kwh-p1/--kwh-p2/--kwh-p3, --excedentes-kwh, "
+                    "--cuota-bateria-virtual, --km-mensuales-ev y --importe-actual."
+                ),
                 json_output=json_output,
             )
+    if consumo_ev is not None and consumo_ev <= Decimal("0"):
+        _fail(
+            "El consumo EV (--consumo-ev) debe ser mayor que 0 kWh/100km.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--consumo-ev 17.0'.",
+            json_output=json_output,
+        )
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.clients.vps import VpsRateLimitedError
@@ -691,6 +803,12 @@ def _execute_electricity(
             top_n=top_n,
             sin_permanencia=sin_permanencia,
             solo_regulada=solo_regulada,
+            incluir_locales=incluir_locales,
+            excedentes_kwh=excedentes_kwh,
+            bateria_virtual=bateria_virtual,
+            cuota_bateria_virtual_eur_mes=cuota_bateria_virtual,
+            km_mensuales_ev=km_mensuales_ev,
+            consumo_ev_kwh_100km=consumo_ev,
             ai_provider=provider,
             ai_model=model,
         )
@@ -754,7 +872,7 @@ def luz_command(
             "--pdf",
             exists=True,
             dir_okay=False,
-            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
+            help="Factura eléctrica PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     csv_horario: Annotated[
@@ -847,6 +965,48 @@ def luz_command(
         bool,
         typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada PVPC."),
     ] = False,
+    incluir_locales: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-locales",
+            help="Incluye tarifas CNMC restringidas a otras provincias o territorios.",
+        ),
+    ] = False,
+    excedentes_kwh: Annotated[
+        Decimal,
+        typer.Option(
+            "--excedentes-kwh",
+            help="Excedentes solares vertidos en el periodo (kWh, RD 244/2019).",
+        ),
+    ] = Decimal("0"),
+    bateria_virtual: Annotated[
+        bool,
+        typer.Option(
+            "--bateria-virtual",
+            help="Modela batería virtual comercial para excedentes solares (solo mercado libre).",
+        ),
+    ] = False,
+    cuota_bateria_virtual: Annotated[
+        Decimal,
+        typer.Option(
+            "--cuota-bateria-virtual",
+            help="Cuota mensual sin IVA de la batería virtual en EUR/mes.",
+        ),
+    ] = Decimal("0.00"),
+    km_mensuales_ev: Annotated[
+        Decimal,
+        typer.Option(
+            "--km-mensuales-ev",
+            help="Km/mes estimados de recarga doméstica EV en horario valle P3.",
+        ),
+    ] = Decimal("0"),
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--consumo-ev",
+            help="Consumo EV en kWh/100km para recarga doméstica (defecto perfil o 17.0).",
+        ),
+    ] = None,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
@@ -899,6 +1059,12 @@ def luz_command(
         top_n=top,
         sin_permanencia=sin_permanencia,
         solo_regulada=solo_regulada,
+        incluir_locales=incluir_locales,
+        excedentes_kwh=excedentes_kwh,
+        bateria_virtual=bateria_virtual,
+        cuota_bateria_virtual=cuota_bateria_virtual,
+        km_mensuales_ev=km_mensuales_ev,
+        consumo_ev=consumo_ev,
         demo=demo,
         json_output=json_output,
         offline=offline,
@@ -920,7 +1086,7 @@ def simulate_electricity_command(
             "--pdf",
             exists=True,
             dir_okay=False,
-            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
+            help="Factura eléctrica PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     datadis_hourly: Annotated[
@@ -999,7 +1165,7 @@ def simulate_electricity_command(
     )
 
 
-def _print_fuel_summary(bundle: FuelOptimizationBundle) -> None:
+def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
     from rich.console import Console
     from rich.table import Table
@@ -1258,6 +1424,283 @@ def _execute_fuel(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _print_ev_summary(
+    bundle: "EvRouteOptimizationBundle",
+    *,
+    highlight_combustion: bool = False,
+) -> None:
+    """Renderiza el resumen legible de optimización EV (0, 1 o N paradas) y comparativa."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    res = bundle.result
+    console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
+    console.print(
+        f"Distancia: [bold]{res.base_distance_km:.1f} km[/bold] · "
+        f"Tiempo base: {res.base_duration_min:.0f} min · "
+        f"Batería: {res.bateria_kwh:.1f} kWh · "
+        f"Consumo EV: {res.consumo_ev_kwh_100km:.1f} kWh/100km · "
+        f"Máx DC coche: {res.potencia_max_dc_kw:.0f} kW"
+    )
+    console.print(
+        f"SoC inicial: {res.soc_inicial_pct:.0f}% · "
+        f"Margen llegada: {res.margen_llegada_pct:.0f}% · "
+        f"Fuente: {res.source}"
+    )
+
+    if res.stops_required == 0:
+        console.print(
+            f"[bold green]0 paradas necesarias:[/bold green] llegas al destino con "
+            f"[bold]{res.arrival_soc_without_stop_pct:.1f}% SoC[/bold] "
+            f"(tiempo total {res.total_trip_duration_min:.0f} min)."
+        )
+    elif res.stops_required >= 2:
+        table = Table(title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)")
+        table.add_column("#", justify="right")
+        table.add_column("km", justify="right")
+        table.add_column("Operador / Estación")
+        table.add_column("Potencia (ef.)", justify="right")
+        table.add_column("SoC (lleg→sal)", justify="right")
+        table.add_column("kWh", justify="right")
+        table.add_column("Carga+Desvío", justify="right")
+        table.add_column("Precio", justify="right")
+        table.add_column("Coste neto", justify="right")
+        table.add_column("Origen precio")
+
+        for stop in res.planned_stops:
+            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            op_head = stop.operator.lower().split()[0] if stop.operator.strip() else ""
+            station_label = (
+                f"{stop.name}{loc_str}"
+                if op_head and op_head in stop.name.lower()
+                else f"{stop.operator}: {stop.name}{loc_str}"
+            )
+            table.add_row(
+                str(stop.rank),
+                f"{stop.distance_from_origin_km:.0f}",
+                station_label,
+                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
+                f"{stop.arrival_soc_pct:.0f}%→{stop.target_soc_pct:.0f}%",
+                f"{stop.energy_added_kwh:.1f}",
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
+                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                f"{stop.net_cost_eur:.2f} EUR",
+                stop.price_source,
+            )
+        console.print(table)
+        console.print(
+            f"[bold green]Totales itinerario ({res.stops_required} paradas):[/bold green] "
+            f"+{res.total_energy_added_kwh:.1f} kWh · "
+            f"carga {res.total_charging_min:.0f} min · "
+            f"desvío +{res.total_detour_km:.1f} km / +{res.total_detour_min:.0f} min · "
+            f"llegada {res.final_destination_soc_pct:.1f}% SoC · "
+            f"coste neto {res.total_net_cost_eur:.2f} EUR · "
+            f"duración total {res.total_trip_duration_min:.0f} min"
+        )
+        if res.google_maps_itinerary_url:
+            console.print(f"Google Maps: {res.google_maps_itinerary_url}")
+        if res.apple_maps_itinerary_url:
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
+    else:
+        table = Table(title="Top cargadores rápidos DC (1 parada, ordenados por coste neto)")
+        table.add_column("#", justify="right")
+        table.add_column("Operador / Estación")
+        table.add_column("Potencia (ef.)", justify="right")
+        table.add_column("Precio", justify="right")
+        table.add_column("kWh", justify="right")
+        table.add_column("Carga+Desvío", justify="right")
+        table.add_column("Coste neto", justify="right")
+        table.add_column("Origen precio")
+
+        for stop in res.stops:
+            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            table.add_row(
+                str(stop.rank),
+                f"{stop.operator}: {stop.name}{loc_str}",
+                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
+                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                f"{stop.energy_added_kwh:.1f}",
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
+                f"{stop.net_cost_eur:.2f} EUR",
+                stop.price_source,
+            )
+        console.print(table)
+
+        if res.best_stop is not None:
+            best = res.best_stop
+            console.print(
+                f"[bold green]Parada EV óptima:[/bold green] {best.operator} — {best.name} · "
+                f"Llega {best.arrival_soc_pct:.0f}% -> carga hasta {best.target_soc_pct:.0f}% "
+                f"(+{best.energy_added_kwh:.1f} kWh en {best.charging_min:.0f} min, "
+                f"desvío +{best.extra_km:.1f} km / +{best.extra_min:.0f} min) · "
+                f"Coste neto {best.net_cost_eur:.2f} EUR · "
+                f"Duración total {res.total_trip_duration_min:.0f} min"
+            )
+            console.print(f"Google Maps: {best.google_maps_url}")
+            console.print(f"Apple Maps:  {best.apple_maps_url}")
+
+    comp = res.combustion_comparison
+    comp_title = (
+        "[bold magenta]Comparativa EV vs Combustión (destacada)[/bold magenta]"
+        if highlight_combustion
+        else "[bold]Comparativa EV vs Combustión[/bold]"
+    )
+    console.print(
+        f"{comp_title}: EV total [bold]{comp.ev_total_trip_cost_eur:.2f} EUR[/bold] "
+        f"(casa {comp.ev_home_cost_eur:.2f} EUR + rápida {comp.ev_fast_charge_cost_eur:.2f} EUR; "
+        f"{comp.ev_cost_per_100km_eur:.2f} EUR/100km) vs {comp.combustion_fuel_type} "
+        f"[bold]{comp.combustion_total_trip_cost_eur:.2f} EUR[/bold] "
+        f"({comp.combustion_cost_per_100km_eur:.2f} EUR/100km) -> "
+        f"[bold green]ahorro EV {comp.ev_savings_eur:+.2f} EUR "
+        f"({comp.ev_savings_pct:+.1f}%)[/bold green]"
+    )
+
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+    if bundle.qr_unicode:
+        typer.echo("\nEscanea en tu móvil (Google Maps con parada EV inyectada):")
+        typer.echo(bundle.qr_unicode)
+
+
+def _execute_ev_route(
+    *,
+    origen: str | None = None,
+    destino: str | None = None,
+    from_location: str | None = None,
+    to_location: str | None = None,
+    via: list[str] | None = None,
+    maps_url: str | None = None,
+    bateria_kwh: Decimal | None = None,
+    consumo_ev: Decimal | None = None,
+    potencia_dc: Decimal | None = None,
+    soc_inicial: Decimal = Decimal("80"),
+    margen_llegada: int | None = None,
+    valor_tiempo: Decimal = Decimal("0.00"),
+    comparar_combustion: bool = False,
+    demo: bool = False,
+    json_output: bool = False,
+    no_qr: bool = False,
+    offline: bool = False,
+    verify_detour: bool = False,
+) -> None:
+    from_location, to_location, maps_url = _resolve_ruta_inputs(
+        origen,
+        destino,
+        from_location=from_location,
+        to_location=to_location,
+        maps_url=maps_url,
+        json_output=json_output,
+    )
+    if not demo and not maps_url and not (from_location and to_location):
+        _fail(
+            "Debes indicar 'ORIGEN DESTINO', una URL de Google/Apple Maps o --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint='Ejemplo: \'peseta ruta --ev "Madrid" "Valencia" --bateria-kwh 60 --json\' '
+            "o 'peseta ruta --ev --demo'.",
+            json_output=json_output,
+        )
+    if bateria_kwh is not None and (bateria_kwh <= Decimal("0") or bateria_kwh > Decimal("250")):
+        _fail(
+            "La batería (--bateria-kwh) debe estar entre > 0 y 250 kWh.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--bateria-kwh 60'.",
+            json_output=json_output,
+        )
+    if consumo_ev is not None and (consumo_ev <= Decimal("0") or consumo_ev > Decimal("60")):
+        _fail(
+            "El consumo EV (--consumo-ev) debe estar entre > 0 y 60 kWh/100km.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--consumo-ev 17.5'.",
+            json_output=json_output,
+        )
+    if potencia_dc is not None and (potencia_dc <= Decimal("0") or potencia_dc > Decimal("500")):
+        _fail(
+            "La potencia DC (--potencia-dc) debe estar entre > 0 y 500 kW.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--potencia-dc 150'.",
+            json_output=json_output,
+        )
+    if soc_inicial <= Decimal("0") or soc_inicial > Decimal("100"):
+        _fail(
+            "El SoC inicial (--soc-inicial) debe estar entre 1 y 100 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--soc-inicial 80'.",
+            json_output=json_output,
+        )
+    if margen_llegada is not None and not (5 <= margen_llegada <= 50):
+        _fail(
+            "El margen de llegada (--margen-llegada) debe estar entre 5 y 50 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--margen-llegada 15'.",
+            json_output=json_output,
+        )
+    if valor_tiempo < Decimal("0"):
+        _fail(
+            "La valoración del tiempo (--valor-tiempo) no puede ser negativa.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa un valor en EUR/hora >= 0.",
+            json_output=json_output,
+        )
+
+    from peseta_cli.services.ev_route import run_ev_route_optimization
+    from peseta_core.ev import EvRouteError
+    from peseta_core.fuel import FuelError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        bundle = run_ev_route_optimization(
+            demo=demo,
+            origin=from_location,
+            destination=to_location,
+            waypoints=via,
+            maps_url=maps_url,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev,
+            potencia_max_dc_kw=potencia_dc,
+            soc_inicial_pct=soc_inicial,
+            margen_llegada_pct=margen_llegada,
+            valor_tiempo_eur_h=valor_tiempo,
+            include_qr=not no_qr and not json_output,
+            offline=offline,
+            verify_detour=verify_detour,
+        )
+    except EvRouteError as exc:
+        err_code = exc.code
+        exit_code = 2 if err_code in {"MISSING_EV_BATTERY", "INVALID_EV_PARAMS"} else 1
+        _fail(
+            f"Error optimizando ruta EV: {exc}",
+            code=exit_code,
+            error_code=err_code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        _fail(
+            f"Error optimizando ruta EV: {exc}",
+            code=1,
+            error_code="EV_ROUTE_FAILED",
+            hint="Comprueba la ruta, tu conexión o prueba con 'peseta ruta --ev --demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(bundle.result.model_dump_json(indent=2) + "\n")
+        return
+
+    _print_ev_summary(bundle, highlight_combustion=comparar_combustion)
+
+
 @app.command("ruta", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
 def ruta_command(
     origen: Annotated[
@@ -1316,6 +1759,55 @@ def ruta_command(
         Decimal,
         typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
     ] = Decimal("0.00"),
+    ev: Annotated[
+        bool,
+        typer.Option(
+            "--ev",
+            help="Modo vehículo eléctrico (0, 1 o múltiples paradas DC + comparativa).",
+        ),
+    ] = False,
+    bateria_kwh: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--bateria-kwh",
+            help="Capacidad útil de batería EV en kWh (solo --ev; defecto desde perfil).",
+        ),
+    ] = None,
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--consumo-ev",
+            help="Consumo medio EV en kWh/100km (solo --ev; defecto desde perfil o 17.0).",
+        ),
+    ] = None,
+    potencia_dc: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--potencia-dc",
+            help="Potencia máxima carga rápida DC del vehículo en kW (defecto perfil o 150).",
+        ),
+    ] = None,
+    soc_inicial: Annotated[
+        Decimal,
+        typer.Option(
+            "--soc-inicial",
+            help="Porcentaje inicial de batería al salir (1-100%, defecto 80%).",
+        ),
+    ] = Decimal("80"),
+    margen_llegada: Annotated[
+        int | None,
+        typer.Option(
+            "--margen-llegada",
+            help="Porcentaje mínimo de batería al llegar a destino (5-50%, defecto perfil/15%).",
+        ),
+    ] = None,
+    comparar_combustion: Annotated[
+        bool,
+        typer.Option(
+            "--comparar-combustion",
+            help="Destaca la comparativa económica EV vs combustión en el resumen.",
+        ),
+    ] = False,
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Ejecuta el escenario demo Madrid->Valencia offline."),
@@ -1361,7 +1853,29 @@ def ruta_command(
         typer.Option("--no-input", help="Fuerza modo no interactivo bloqueando TUI."),
     ] = False,
 ) -> None:
-    """Encuentra la gasolinera más rentable en ruta (admite ORIGEN DESTINO o URL de Maps)."""
+    """Encuentra la parada más rentable en ruta (combustión o --ev, ORIGEN DESTINO o Maps URL)."""
+    if ev:
+        _execute_ev_route(
+            origen=origen,
+            destino=destino,
+            from_location=desde,
+            to_location=hasta,
+            via=parada,
+            maps_url=url,
+            bateria_kwh=bateria_kwh,
+            consumo_ev=consumo_ev,
+            potencia_dc=potencia_dc,
+            soc_inicial=soc_inicial,
+            margen_llegada=margen_llegada,
+            valor_tiempo=valor_tiempo,
+            comparar_combustion=comparar_combustion,
+            demo=demo,
+            json_output=json_output,
+            no_qr=sin_qr,
+            offline=offline,
+            verify_detour=verificar_desvio,
+        )
+        return
     _execute_fuel(
         origen=origen,
         destino=destino,
@@ -1474,7 +1988,7 @@ def optimize_fuel_command(
     )
 
 
-def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
+def _print_insurance_summary(bundle: "InsuranceAuditBundle") -> None:
     """Renderiza el resumen legible de auditoría de pólizas y preaviso legal."""
     from rich.console import Console
     from rich.table import Table
@@ -1539,7 +2053,7 @@ def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
-def _print_gas_summary(bundle: GasSimulationBundle) -> None:
+def _print_gas_summary(bundle: "GasSimulationBundle") -> None:
     """Renderiza el resumen legible de Gas Natural en terminal sin --json."""
     from rich.console import Console
     from rich.table import Table
@@ -1685,6 +2199,7 @@ def _execute_gas(
     top_n: int = 10,
     sin_permanencia: bool = False,
     solo_regulada: bool = False,
+    incluir_locales: bool = False,
     offline: bool = False,
     demo: bool = False,
     json_output: bool = False,
@@ -1770,6 +2285,7 @@ def _execute_gas(
             top_n=top_n,
             sin_permanencia=sin_permanencia,
             solo_regulada=solo_regulada,
+            incluir_locales=incluir_locales,
             ai_provider=provider,
             ai_model=model,
         )
@@ -1821,7 +2337,7 @@ def gas_main_command(
     entrada: Annotated[
         str | None,
         typer.Argument(
-            help=r"URL QR CNMC de gas, archivo .txt o factura PDF sin QR (requiere peseta\[ai]).",
+            help="URL QR CNMC de gas, archivo .txt o factura PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     kwh: Annotated[
@@ -1895,6 +2411,13 @@ def gas_main_command(
         bool,
         typer.Option("--solo-regulada", help="Muestra únicamente la tarifa regulada TUR (BOE)."),
     ] = False,
+    incluir_locales: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-locales",
+            help="Incluye tarifas CNMC restringidas a otras provincias o territorios.",
+        ),
+    ] = False,
     offline: Annotated[
         bool,
         typer.Option(
@@ -1948,6 +2471,7 @@ def gas_main_command(
         top_n=top,
         sin_permanencia=sin_permanencia,
         solo_regulada=solo_regulada,
+        incluir_locales=incluir_locales,
         offline=offline,
         demo=demo,
         json_output=json_output,
@@ -2092,10 +2616,10 @@ def _execute_insurance(
     from peseta_core.privacy import PiiLeakError
 
     try:
+        from datetime import date
+
         ref_date: date | None = None
         if fecha_referencia is not None:
-            from datetime import date
-
             ref_date = date.fromisoformat(fecha_referencia.strip())
 
         bundle = run_insurance_audit(
@@ -2164,6 +2688,8 @@ def _print_telco_summary(out: Any) -> None:
         req_parts.append("con promos (1er año)")
     if req.single_operator_only:
         req_parts.append("solo un operador")
+    if req.streaming_services:
+        req_parts.append(f"streaming: {', '.join(req.streaming_services)}")
     summary_lines = [
         f"Requisitos: {' | '.join(req_parts)}",
         f"Mejor combinación (#1): {best.strategy_label} ({', '.join(best.operators)})",
@@ -2194,6 +2720,13 @@ def _print_telco_summary(out: Any) -> None:
         summary_lines.append(
             f"Ahorro frente a tu cuota actual ({req.current_monthly_eur:.2f} €/mes): "
             f"{out.annual_savings_eur:.2f} €/año"
+        )
+    if req.streaming_services:
+        inc_txt = ", ".join(best.included_streaming) or "ninguno"
+        std_txt = ", ".join(best.standalone_streaming_services) or "ninguno"
+        summary_lines.append(
+            f"Streaming en #1 — incluido: {inc_txt} | aparte: {std_txt} "
+            f"(+{best.standalone_streaming_eur_month:.2f} €/mes)"
         )
     summary_lines.append(
         f"Fuente: {out.catalog_source} | degradado: {'sí' if out.degraded_mode else 'no'} | "
@@ -2238,13 +2771,18 @@ def _print_telco_summary(out: Any) -> None:
         lines_table.add_column("Operador / Oferta")
         lines_table.add_column("Tipo")
         lines_table.add_column("€/mes", justify="right")
+        allocation_labels = {
+            "included_in_bundle": "Incluida en pack",
+            "convergent_extra_line": "Adicional pack",
+            "standalone_mobile": "Móvil independiente",
+        }
         for item in best.line_assignments:
             gb_txt = "Ilim." if item.required_gb >= 1000 else str(item.required_gb)
             lines_table.add_row(
                 str(item.line_index + 1),
                 gb_txt,
                 f"{item.operator} — {item.tariff_name}",
-                item.allocation_kind,
+                allocation_labels.get(item.allocation_kind, item.allocation_kind),
                 f"{item.monthly_eur:.2f}",
             )
         console.print(lines_table)
@@ -2282,8 +2820,8 @@ def telco_command(
         typer.Option(
             "--red",
             help=(
-                "Filtrar por red física preferida: movistar, orange, vodafone, masorange o digi "
-                "(repetible o separado por comas)."
+                "Filtrar por red física preferida: movistar, orange, vodafone, masorange, digi, "
+                "adamo o avatel (repetible o separado por comas)."
             ),
         ),
     ] = None,
@@ -2292,8 +2830,8 @@ def telco_command(
         typer.Option(
             "--excluir-red",
             help=(
-                "Excluir redes físicas (fibra o móvil): movistar, orange, vodafone, masorange "
-                "o digi (repetible o separado por comas)."
+                "Excluir redes físicas (fibra o móvil): movistar, orange, vodafone, masorange, "
+                "digi, adamo o avatel (repetible o separado por comas)."
             ),
         ),
     ] = None,
@@ -2304,6 +2842,16 @@ def telco_command(
             help="Desactiva combinaciones multioperador (solo un único operador).",
         ),
     ] = False,
+    streaming: Annotated[
+        str | None,
+        typer.Option(
+            "--streaming",
+            help=(
+                "Servicios de streaming/TV separados por comas: "
+                "netflix, dazn, prime, max, disney, movistar_plus."
+            ),
+        ),
+    ] = None,
     red_5g: Annotated[
         bool,
         typer.Option("--5g", help="Exigir cobertura 5G en todas las líneas."),
@@ -2325,6 +2873,13 @@ def telco_command(
         typer.Option(
             "--incluir-promos",
             help="Ordenar por coste del 1er año con promociones temporales.",
+        ),
+    ] = False,
+    incluir_historicas: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-historicas",
+            help="Incluye ofertas históricas/descatalogadas (ej. Silbö) excluidas por defecto.",
         ),
     ] = False,
     top: Annotated[
@@ -2355,7 +2910,7 @@ def telco_command(
         typer.Option("--no-input", help="Modo no interactivo explícito."),
     ] = False,
 ) -> None:
-    """Optimiza combinaciones de fibra, fijo y líneas móviles entre 11 operadores."""
+    """Optimiza combinaciones de fibra, fijo, móvil y streaming entre 17 operadores/OMVs."""
     from decimal import Decimal, InvalidOperation
 
     from pydantic import ValidationError
@@ -2363,7 +2918,11 @@ def telco_command(
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
-    from peseta_core.telco import TelcoError, normalize_telco_networks
+    from peseta_core.telco import (
+        TelcoError,
+        normalize_streaming_services,
+        normalize_telco_networks,
+    )
 
     if json_output and tui:
         _fail(
@@ -2419,6 +2978,7 @@ def telco_command(
     try:
         parsed_networks = normalize_telco_networks(red) if red else None
         parsed_excluded_networks = normalize_telco_networks(excluir_red) if excluir_red else None
+        parsed_streaming = normalize_streaming_services(streaming) if streaming else None
         line_reqs = parse_mobile_lines_spec(effective_moviles) if not demo else None
         result = run_telco_optimization(
             demo=demo,
@@ -2428,9 +2988,11 @@ def telco_command(
             requires_5g=red_5g,
             no_permanence_only=sin_permanencia,
             include_promos=incluir_promos,
+            include_historical=incluir_historicas,
             networks=parsed_networks,
             excluded_networks=parsed_excluded_networks,
             single_operator_only=solo_un_operador,
+            streaming_services=parsed_streaming,
             current_monthly_eur=parsed_actual,
             top_n=top,
             offline=offline,
@@ -2483,7 +3045,7 @@ def seguros_command(
     pdf_actual: Annotated[
         Path | None,
         typer.Argument(
-            help=r"PDF de tu póliza actual (requiere peseta\[ai] para extracción).",
+            help="PDF de tu póliza actual (requiere peseta[ai] para extracción).",
         ),
     ] = None,
     presupuesto: Annotated[
@@ -2508,7 +3070,7 @@ def seguros_command(
     ] = None,
     ramo: Annotated[
         str,
-        typer.Option("--ramo", "--line", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", "--line", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
     proveedor: Annotated[
         str | None,
@@ -2607,8 +3169,15 @@ def seguros_comparar_command(
     ] = None,
     ramo: Annotated[
         str,
-        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
+    tipo: Annotated[
+        str,
+        typer.Option(
+            "--tipo",
+            help="Tipo de documento: baja, oposicion-subida o reclamacion-dgsfp.",
+        ),
+    ] = "baja",
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de referencia ISO YYYY-MM-DD."),
@@ -2795,6 +3364,104 @@ def seguros_comparar_command(
         console.print(f"[yellow]Aviso:[/yellow] {w}")
 
 
+@seguros_app.command("directorio", cls=_PesetaHelpCommand)
+def seguros_directorio_command(
+    buscar: Annotated[
+        str | None,
+        typer.Option("--buscar", help="Filtra aseguradoras por nombre o alias."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el directorio verificado y DGSFP en JSON estricto."),
+    ] = False,
+) -> None:
+    """Lista las 14 aseguradoras verificadas y los datos oficiales de la DGSFP."""
+    import json
+
+    from peseta_core.insurance.directory import load_insurers_directory
+    from peseta_core.privacy import assert_no_pii
+
+    directory = load_insurers_directory()
+    entries = list(directory.insurers)
+    if buscar and buscar.strip():
+        q = buscar.strip().lower()
+        entries = [
+            item
+            for item in entries
+            if q in item.display_name.lower()
+            or q in item.legal_name.lower()
+            or q in item.insurer_id.lower()
+            or any(q in alias.lower() for alias in item.aliases)
+        ]
+
+    payload = {
+        "version": directory.version,
+        "updated_at": directory.updated_at.isoformat(),
+        "count": len(entries),
+        "dgsfp": directory.dgsfp.model_dump(mode="json"),
+        "insurers": [item.model_dump(mode="json") for item in entries],
+    }
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+    assert_no_pii(serialized, context="seguros directorio")
+
+    if json_output:
+        sys.stdout.write(serialized + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    dgsfp = directory.dgsfp
+    if (buscar and buscar.strip()) or len(entries) <= 3:
+        console.print(
+            f"[bold cyan]Directorio verificado de aseguradoras ({len(entries)}/"
+            f"{len(directory.insurers)})[/bold cyan]"
+        )
+        if not entries:
+            console.print("[yellow]No hay aseguradoras que coincidan con la búsqueda.[/yellow]")
+        for item in entries:
+            console.print(f"\n[bold]{item.display_name}[/bold] ({item.legal_name})")
+            console.print(f"  SAC email:      {item.sac_email}")
+            console.print(f"  Email baja:     {item.cancellation_email}")
+            console.print(f"  Formulario web: {item.web_form_url}")
+            console.print(f"  Dir. postal:    {item.postal_address}")
+            console.print(f"  Verificado:     {item.verified_at.isoformat()}")
+            if item.notes:
+                console.print(f"  Notas:          {item.notes}")
+    else:
+        table = Table(
+            title=(
+                f"Directorio verificado de aseguradoras en España "
+                f"({len(entries)}/{len(directory.insurers)})"
+            )
+        )
+        table.add_column("Aseguradora", no_wrap=True)
+        table.add_column("SAC / Baja", overflow="fold")
+        table.add_column("Formulario web", overflow="fold")
+        table.add_column("Verif.", no_wrap=True)
+        for item in entries:
+            canal = (
+                item.cancellation_email
+                if item.cancellation_email != "[CANAL_NO_VERIFICADO]"
+                else item.sac_email
+            )
+            table.add_row(
+                item.display_name,
+                canal,
+                item.web_form_url,
+                item.verified_at.isoformat(),
+            )
+        console.print(table)
+        console.print(
+            "[dim]Usa '--buscar <aseguradora>' para ver dirección postal completa y notas.[/dim]"
+        )
+    console.print(
+        f"[bold cyan]DGSFP:[/bold cyan] {dgsfp.name} · {dgsfp.postal_address} · "
+        f"Sede: {dgsfp.electronic_office_url} · Base: {dgsfp.legal_basis}"
+    )
+
+
 @seguros_app.command("baja")
 def seguros_baja_command(
     vencimiento: Annotated[
@@ -2807,8 +3474,15 @@ def seguros_baja_command(
     ] = "[NOMBRE_ASEGURADORA]",
     ramo: Annotated[
         str,
-        typer.Option("--ramo", help="Ramo: auto, hogar o salud."),
+        typer.Option("--ramo", help="Ramo: auto, hogar, salud o vida."),
     ] = "auto",
+    tipo: Annotated[
+        str,
+        typer.Option(
+            "--tipo",
+            help="Tipo de documento: baja, oposicion-subida o reclamacion-dgsfp.",
+        ),
+    ] = "baja",
     fecha_referencia: Annotated[
         str | None,
         typer.Option("--fecha-referencia", help="Fecha de envío/referencia ISO YYYY-MM-DD."),
@@ -2855,7 +3529,11 @@ def seguros_baja_command(
     from datetime import date as _date
 
     from peseta_cli.services.insurance import run_insurance_cancellation_letter
-    from peseta_core.insurance import DeliveryChannel, InsuranceError
+    from peseta_core.insurance import (
+        VALID_CANCELLATION_DOCUMENT_TYPES,
+        DeliveryChannel,
+        InsuranceError,
+    )
     from peseta_core.privacy import PiiLeakError
 
     if json_output and tui:
@@ -2902,10 +3580,21 @@ def seguros_baja_command(
             json_output=json_output,
         )
 
+    normalized_tipo = tipo.strip().lower()
+    if normalized_tipo not in VALID_CANCELLATION_DOCUMENT_TYPES:
+        _fail(
+            f"Tipo de escrito no válido: '{tipo}'.",
+            code=2,
+            error_code="INVALID_DOCUMENT_TYPE",
+            hint="Usa: baja, oposicion-subida o reclamacion-dgsfp.",
+            json_output=json_output,
+        )
+
     try:
         res, saved_path = run_insurance_cancellation_letter(
             insurer=aseguradora,
             ramo=ramo,
+            document_type=normalized_tipo,
             expiry_date=exp_date,
             reference_date=ref_date,
             notice_date=notice_dt,
@@ -3011,79 +3700,36 @@ def audit_insurance_command(
 
 
 def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> None:
-    if not demo:
-        _fail(
-            "Indica --demo para generar el informe consolidado.",
-            code=2,
-            error_code="MISSING_INPUT",
-            hint="Usa 'peseta informe --demo' (o '--informe-md' en cada comando individual).",
-            json_output=json_output,
-        )
-
-    from peseta_cli.services.electricity import run_electricity_simulation
-    from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_cli.services.gas import run_gas_simulation
-    from peseta_cli.services.insurance import (
-        run_insurance_audit,
-        run_insurance_renewal_comparison,
-    )
-    from peseta_cli.services.telco import run_telco_optimization
+    from peseta_cli.services.report import EmptyReportError, generate_executive_report
     from peseta_core.electricity import ElectricityError
     from peseta_core.fuel import FuelError
     from peseta_core.gas import GasError
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
-    from peseta_core.reporting import (
-        ReportJsonOutput,
-        _electricity_savings,
-        _fuel_savings,
-        _gas_savings,
-        _insurance_savings,
-        _telco_savings,
-        render_markdown_report,
-    )
     from peseta_core.telco import TelcoError
 
     try:
-        elec_bundle = run_electricity_simulation(demo=True)
-        gas_bundle = run_gas_simulation(demo=True)
-        fuel_bundle = run_fuel_optimization(demo=True, include_qr=False)
-        ins_bundle = run_insurance_audit(demo=True)
-        ins_renewal = run_insurance_renewal_comparison(demo=True)
-        telco_out = run_telco_optimization(demo=True)
-        markdown = render_markdown_report(
-            electricity=elec_bundle.output,
-            gas=gas_bundle.output,
-            fuel=fuel_bundle.result,
-            insurance=ins_bundle.result,
-            telco=telco_out,
-            insurance_renewal=ins_renewal,
-        )
+        payload = generate_executive_report(demo=demo, output=output)
         if output is not None:
-            _write_markdown_report(output, markdown)
+            _write_markdown_report(output, payload.markdown)
             if not json_output:
                 typer.echo(f"Informe Markdown guardado en: {output}")
                 return
         if json_output:
-            elec_sav = _electricity_savings(elec_bundle.output)
-            gas_sav = _gas_savings(gas_bundle.output)
-            ins_sav = _insurance_savings(ins_bundle.result)
-            telco_sav = _telco_savings(telco_out)
-            fuel_sav = _fuel_savings(fuel_bundle.result)
-            payload = ReportJsonOutput(
-                demo=True,
-                saved_to=str(output) if output is not None else None,
-                total_annual_savings_eur=elec_sav + gas_sav + ins_sav + telco_sav,
-                electricity_savings_eur=elec_sav,
-                gas_savings_eur=gas_sav,
-                insurance_savings_eur=ins_sav,
-                telco_savings_eur=telco_sav,
-                fuel_route_savings_eur=fuel_sav,
-                markdown=markdown,
-            )
             sys.stdout.write(payload.model_dump_json(indent=2) + "\n")
         else:
-            sys.stdout.write(markdown)
+            sys.stdout.write(payload.markdown)
+    except EmptyReportError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="EMPTY_REPORT_HISTORY",
+            hint=(
+                "Ejecuta primero una vertical (`peseta luz`, `gas`, `ruta`, `telco` o "
+                "`seguros`) o usa 'peseta informe --demo'."
+            ),
+            json_output=json_output,
+        )
     except (
         ElectricityError,
         GasError,
@@ -3108,7 +3754,7 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
 def informe_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 4 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 6 verticales del perfil demo en Markdown."),
     ] = False,
     salida: Annotated[
         Path | None,
@@ -3125,7 +3771,7 @@ def informe_command(
         typer.Option("--json", help="Devuelve el informe y totales envueltos en JSON estricto."),
     ] = False,
 ) -> None:
-    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta y Seguros."""
+    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco, Seguros e Hipoteca."""
     _execute_report(demo=demo, output=salida, json_output=json_output)
 
 
@@ -3133,7 +3779,7 @@ def informe_command(
 def report_command(
     demo: Annotated[
         bool,
-        typer.Option("--demo", help="Consolida las 4 verticales del perfil demo en Markdown."),
+        typer.Option("--demo", help="Consolida las 6 verticales del perfil demo en Markdown."),
     ] = False,
     output: Annotated[
         Path | None,
@@ -3197,7 +3843,7 @@ def config_mcp_command(
         typer.echo(f"Copia de seguridad creada en: {res.backup_path}")
 
 
-def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
+def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
     """Renderiza el perfil local en una tabla Rich limpia."""
     from rich.console import Console
     from rich.table import Table
@@ -3218,6 +3864,23 @@ def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
         ("litros_repostaje", f"{prof.litros_repostaje} L"),
         ("potencia_p1_kw", f"{prof.potencia_p1_kw} kW"),
         ("potencia_p2_kw", f"{prof.potencia_p2_kw} kW"),
+        (
+            "bateria_kwh",
+            f"{prof.bateria_kwh} kWh" if prof.bateria_kwh is not None else "— (sin configurar)",
+        ),
+        (
+            "consumo_ev_kwh_100km",
+            f"{prof.consumo_ev_kwh_100km} kWh/100km"
+            if prof.consumo_ev_kwh_100km is not None
+            else "— (defecto 17.0 kWh/100km)",
+        ),
+        (
+            "potencia_max_dc_kw",
+            f"{prof.potencia_max_dc_kw} kW"
+            if prof.potencia_max_dc_kw is not None
+            else "— (defecto 150 kW)",
+        ),
+        ("margen_llegada_pct", f"{prof.margen_llegada_pct} %"),
     )
     for field_name, formatted in rows:
         src = snapshot.sources.get(field_name, "fabrica")
@@ -3367,6 +4030,22 @@ def configurar_perfil_command(
         Decimal | None,
         typer.Option("--potencia-p2", help="Potencia contratada P2 (kW, > 0 y <= 15)."),
     ] = None,
+    bateria_kwh: Annotated[
+        Decimal | None,
+        typer.Option("--bateria-kwh", help="Capacidad útil batería EV (kWh, > 0 y <= 250)."),
+    ] = None,
+    consumo_ev: Annotated[
+        Decimal | None,
+        typer.Option("--consumo-ev", help="Consumo medio EV (kWh/100km, > 0 y <= 60)."),
+    ] = None,
+    potencia_dc: Annotated[
+        Decimal | None,
+        typer.Option("--potencia-dc", help="Potencia máxima DC EV (kW, > 0 y <= 500)."),
+    ] = None,
+    margen_llegada: Annotated[
+        int | None,
+        typer.Option("--margen-llegada", help="Margen mínimo SoC en destino (5-50 %)."),
+    ] = None,
     politica_mcp: Annotated[
         str | None,
         typer.Option(
@@ -3393,6 +4072,10 @@ def configurar_perfil_command(
             litros_repostaje=litros,
             potencia_p1_kw=potencia_p1,
             potencia_p2_kw=potencia_p2,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev,
+            potencia_max_dc_kw=potencia_dc,
+            margen_llegada_pct=margen_llegada,
             mcp_profile_policy=politica_mcp,
         )
     except ProfileValidationError as exc:
@@ -3498,6 +4181,511 @@ def describe_command(
         sys.stdout.write(doc.model_dump_json(indent=2) + "\n")
         return
     render_describe_human(doc)
+
+
+def _launch_mortgage_tui(
+    *,
+    result: object,
+    demo: bool,
+    json_output: bool,
+) -> None:
+    if _is_non_interactive(False):
+        _fail(
+            "La interfaz interactiva TUI (--tui) requiere una terminal TTY.",
+            code=2,
+            error_code="NON_INTERACTIVE_TTY_REQUIRED",
+            hint="Usa '--json' o ejecuta en una terminal interactiva.",
+            json_output=json_output,
+        )
+    from peseta_cli.tui.app import PesetaApp
+
+    PesetaApp(demo=demo, mortgage_result=result, initial_tab="tab-mortgage").run()  # type: ignore[arg-type]
+
+
+@hipoteca_app.command("bonificaciones", cls=_PesetaHelpCommand)
+def hipoteca_bonificaciones_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente de la hipoteca en EUR."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses (ej. 300 = 25 años)."),
+    ] = None,
+    tin_sin_bonificar: Annotated[
+        Decimal | None,
+        typer.Option("--tin-sin-bonificar", help="TIN base anual sin bonificaciones (%)."),
+    ] = None,
+    producto: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--producto",
+            help="Producto vinculado 'nombre:coste_banco:coste_mercado:dto_tin' (repetible).",
+        ),
+    ] = None,
+    estado_actual: Annotated[
+        str,
+        typer.Option("--estado-actual", help="Situación actual: 'bonificada' o 'sin_bonificar'."),
+    ] = "bonificada",
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Evalúa todos los subconjuntos (2^k) de productos vinculados bancarios."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if estado_actual not in {"bonificada", "sin_bonificar"}:
+        _fail(
+            "El parámetro --estado-actual debe ser 'bonificada' o 'sin_bonificar'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa '--estado-actual bonificada' o '--estado-actual sin_bonificar'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_bonuses
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_bonuses(
+            demo=demo,
+            capital_eur=capital,
+            plazo_meses=plazo_meses,
+            tin_sin_bonificar_pct=tin_sin_bonificar,
+            product_specs=producto or [],
+            current_status="bonificada" if estado_actual == "bonificada" else "sin_bonificar",
+        )
+    except MortgageError as exc:
+        code = (
+            2
+            if exc.code
+            in {
+                "MISSING_MORTGAGE_PARAMS",
+                "INVALID_MORTGAGE_PARAMS",
+                "INVALID_PRODUCT_SPEC",
+                "TOO_MANY_PRODUCTS",
+                "MISSING_BONUS_PRODUCTS",
+            }
+            else 1
+        )
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Análisis de bonificaciones[/bold cyan]")
+    console.print(
+        f"Capital: {res.capital_eur:.2f} EUR · Plazo: {res.plazo_meses} meses · "
+        f"TIN actual: {res.tin_current_pct:.2f}% -> óptimo: {res.tin_optimal_pct:.2f}% · "
+        f"TAE orient.: {res.tae_current_pct:.2f}% -> {res.tae_optimal_pct:.2f}%"
+    )
+    table = Table(title="Evaluación por producto vinculado")
+    table.add_column("Producto", overflow="fold")
+    table.add_column("Banco/Merc.", justify="right", no_wrap=True)
+    table.add_column("Extra", justify="right", no_wrap=True)
+    table.add_column("Dto.", justify="right", no_wrap=True)
+    table.add_column("Neto vida", justify="right", no_wrap=True)
+    table.add_column("Cambio", justify="right", no_wrap=True)
+    table.add_column("Veredicto", overflow="fold")
+    for item in res.products:
+        sw = f"Año {item.switch_off_after_year}" if item.switch_off_after_year else "—"
+        action = "MANTENER" if item.recommended_keep else "QUITAR"
+        table.add_row(
+            item.name,
+            f"{item.bank_annual_cost_eur:.0f}/{item.external_annual_cost_eur:.0f}€",
+            f"{item.annual_overcost_eur:+.0f}€",
+            f"-{item.tin_discount_pct:.2f}%",
+            f"{item.lifetime_net_benefit_eur:+.2f}€",
+            sw,
+            f"{item.verdict} / {action}",
+        )
+    console.print(table)
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@hipoteca_app.command("amortizar", cls=_PesetaHelpCommand)
+def hipoteca_amortizar_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente de la hipoteca en EUR."),
+    ] = None,
+    tin: Annotated[
+        Decimal | None,
+        typer.Option("--tin", help="TIN anual actual (%)."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+    ] = None,
+    importe: Annotated[
+        Decimal | None,
+        typer.Option("--importe", help="Importe a amortizar anticipadamente en EUR."),
+    ] = None,
+    tipo: Annotated[
+        str,
+        typer.Option("--tipo", help="Tipo de hipoteca: 'variable' o 'fija'."),
+    ] = "variable",
+    anios_transcurridos: Annotated[
+        int,
+        typer.Option("--anios-transcurridos", help="Años transcurridos desde la firma (LCCI)."),
+    ] = 3,
+    comision_pct: Annotated[
+        Decimal | None,
+        typer.Option("--comision-pct", help="Comisión contractual aplicada (%)."),
+    ] = None,
+    rendimiento_alternativo: Annotated[
+        Decimal | None,
+        typer.Option("--rendimiento-alternativo", help="Rentabilidad bruta alternativa anual (%)."),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Compara amortización parcial (reducir cuota vs plazo) con Ley 5/2019 e IRPF ahorro."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if tipo not in {"variable", "fija"}:
+        _fail(
+            "El parámetro --tipo debe ser 'variable' o 'fija'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa '--tipo variable' o '--tipo fija'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_prepayment
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_prepayment(
+            demo=demo,
+            capital_pendiente_eur=capital,
+            tin_pct=tin,
+            plazo_meses=plazo_meses,
+            importe_amortizar_eur=importe,
+            tipo_hipoteca="variable" if tipo == "variable" else "fija",
+            anios_transcurridos=anios_transcurridos,
+            comision_pct=comision_pct,
+            rendimiento_alternativo_pct=rendimiento_alternativo,
+        )
+    except MortgageError as exc:
+        code = 2 if exc.code in {"MISSING_MORTGAGE_PARAMS", "INVALID_MORTGAGE_PARAMS"} else 1
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Amortización parcial (Ley 5/2019 LCCI)[/bold cyan]")
+    console.print(
+        f"Capital: {res.capital_pendiente_eur:.2f} EUR · "
+        f"Amortiza: {res.importe_amortizar_eur:.2f} EUR · "
+        f"TIN: {res.tin_pct:.2f}% · Comisión aplicada: {res.applied_fee_pct:.2f}% "
+        f"(tope legal: {res.legal_fee_cap_pct:.2f}%, {res.fee_eur:.2f} EUR)"
+    )
+    table = Table(title="Comparativa reducir cuota vs reducir plazo")
+    table.add_column("Estrategia")
+    table.add_column("Nueva cuota", justify="right")
+    table.add_column("Alivio/mes", justify="right")
+    table.add_column("Meses ahorrados", justify="right")
+    table.add_column("Interés ahorrado", justify="right")
+    table.add_column("Ahorro neto", justify="right")
+    for s in (res.reduce_payment, res.reduce_term):
+        table.add_row(
+            "Reducir cuota" if s.strategy == "cuota" else "Reducir plazo",
+            f"{s.new_monthly_payment_eur:.2f} EUR",
+            f"{s.monthly_relief_eur:.2f} EUR",
+            str(s.months_saved),
+            f"{s.gross_interest_saved_eur:.2f} EUR",
+            f"{s.net_savings_eur:.2f} EUR",
+        )
+    console.print(table)
+    if res.alternative_investment is not None:
+        alt = res.alternative_investment
+        console.print(
+            f"Alternativa {alt.gross_yield_pct:.2f}% bruto -> "
+            f"{alt.net_yield_pct:.2f}% neto (IRPF ahorro {alt.effective_irpf_pct:.2f}%): "
+            f"{alt.horizon_net_return_eur:.2f} EUR netos en horizonte."
+        )
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@hipoteca_app.command("cambiar", cls=_PesetaHelpCommand)
+def hipoteca_cambiar_command(
+    capital: Annotated[
+        Decimal | None,
+        typer.Option("--capital", help="Capital pendiente en EUR."),
+    ] = None,
+    plazo_meses: Annotated[
+        int | None,
+        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+    ] = None,
+    modalidad_actual: Annotated[
+        str,
+        typer.Option("--modalidad-actual", help="Actual: 'variable' o 'fija'."),
+    ] = "variable",
+    tin_actual: Annotated[
+        Decimal | None,
+        typer.Option("--tin-actual", help="TIN actual (%) si es fija o quieres fijarlo."),
+    ] = None,
+    diferencial_actual: Annotated[
+        Decimal | None,
+        typer.Option("--diferencial-actual", help="Diferencial actual sobre Euríbor 12M (%)."),
+    ] = None,
+    nueva_modalidad: Annotated[
+        str,
+        typer.Option("--nueva-modalidad", help="Nueva: 'fija', 'mixta' o 'variable'."),
+    ] = "fija",
+    nuevo_tin: Annotated[
+        Decimal | None,
+        typer.Option("--nuevo-tin", help="TIN inicial de la nueva hipoteca (%)."),
+    ] = None,
+    anios_fijos: Annotated[
+        int,
+        typer.Option("--anios-fijos", help="Años fijos iniciales si --nueva-modalidad=mixta."),
+    ] = 0,
+    nuevo_diferencial: Annotated[
+        Decimal | None,
+        typer.Option("--nuevo-diferencial", help="Diferencial post-fijo / variable (%)."),
+    ] = None,
+    euribor: Annotated[
+        Decimal | None,
+        typer.Option("--euribor", help="Override manual de Euríbor 12M (%) sin red."),
+    ] = None,
+    anios_transcurridos: Annotated[
+        int,
+        typer.Option("--anios-transcurridos", help="Años transcurridos desde la firma (LCCI)."),
+    ] = 3,
+    tasacion: Annotated[
+        Decimal,
+        typer.Option("--tasacion", help="Coste estimado de tasación en EUR."),
+    ] = Decimal("350.00"),
+    comision_cambio_pct: Annotated[
+        Decimal | None,
+        typer.Option("--comision-cambio-pct", help="Comisión contractual de cambio (%)."),
+    ] = None,
+    otros_gastos: Annotated[
+        Decimal,
+        typer.Option("--otros-gastos", help="Otros gastos (registro/gestoría/notaría) en EUR."),
+    ] = Decimal("0.00"),
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Evita consultar Banco de España; usa caché o referencia."),
+    ] = False,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el escenario de demostración 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    tui: Annotated[
+        bool,
+        typer.Option("--tui", help="Abre el resultado en la pestaña Hipoteca de Textual."),
+    ] = False,
+) -> None:
+    """Evalúa subrogación o novación con Euríbor 12M oficial del Banco de España."""
+    if tui and json_output:
+        _fail(
+            "No se puede combinar --tui con --json.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Elige '--json' o '--tui'.",
+            json_output=json_output,
+        )
+    if modalidad_actual not in {"variable", "fija"}:
+        _fail(
+            "--modalidad-actual debe ser 'variable' o 'fija'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa 'variable' o 'fija'.",
+            json_output=json_output,
+        )
+    if nueva_modalidad not in {"fija", "mixta", "variable"}:
+        _fail(
+            "--nueva-modalidad debe ser 'fija', 'mixta' o 'variable'.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa 'fija', 'mixta' o 'variable'.",
+            json_output=json_output,
+        )
+    from peseta_cli.services.mortgage import run_mortgage_switch
+    from peseta_core.mortgage import MortgageError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_mortgage_switch(
+            demo=demo,
+            capital_pendiente_eur=capital,
+            plazo_meses=plazo_meses,
+            current_modality="variable" if modalidad_actual == "variable" else "fija",
+            current_tin_pct=tin_actual,
+            current_spread_pct=diferencial_actual,
+            new_modality=(
+                "mixta"
+                if nueva_modalidad == "mixta"
+                else ("variable" if nueva_modalidad == "variable" else "fija")
+            ),
+            new_tin_pct=nuevo_tin,
+            new_fixed_years=anios_fijos,
+            new_post_fixed_spread_pct=nuevo_diferencial,
+            euribor_override_pct=euribor,
+            anios_transcurridos=anios_transcurridos,
+            appraisal_cost_eur=tasacion,
+            switch_fee_pct=comision_cambio_pct,
+            other_costs_eur=otros_gastos,
+            offline=offline,
+        )
+    except MortgageError as exc:
+        code = 2 if exc.code in {"MISSING_MORTGAGE_PARAMS", "INVALID_MORTGAGE_PARAMS"} else 1
+        _fail(
+            str(exc),
+            code=code,
+            error_code=exc.code,
+            hint=exc.hint,
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if tui:
+        _launch_mortgage_tui(result=res, demo=demo, json_output=json_output)
+        return
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    console.print("[bold cyan]Hipoteca — Subrogación / Novación[/bold cyan]")
+    eu_txt = (
+        f"Euríbor 12M: {res.euribor.rate_pct:.3f}% "
+        f"({res.euribor.reference_period}, {res.euribor.source}) · "
+        if res.euribor is not None
+        else ""
+    )
+    console.print(
+        f"{eu_txt}Actual ({res.current_modality}): {res.current_tin_pct:.2f}% "
+        f"({res.current_monthly_payment_eur:.2f} EUR/mes) -> "
+        f"Nueva ({res.new_modality}): {res.new_initial_tin_pct:.2f}% "
+        f"({res.new_initial_monthly_payment_eur:.2f} EUR/mes)"
+    )
+    console.print(
+        f"Gastos cambio: {res.total_switch_costs_eur:.2f} EUR "
+        f"(tasación {res.appraisal_cost_eur:.2f} + comisión {res.switch_fee_eur:.2f} "
+        f"+ otros {res.other_costs_eur:.2f}) · "
+        f"Ahorro neto vida: {res.net_lifetime_savings_eur:+.2f} EUR · "
+        f"Break-even: {res.break_even_months if res.break_even_months is not None else 'n/d'} meses"
+    )
+    if res.sensitivity:
+        table = Table(title="Sensibilidad Euríbor 12M (±1 pp)")
+        table.add_column("Euríbor", justify="right")
+        table.add_column("Cuota actual", justify="right")
+        table.add_column("Cuota nueva", justify="right")
+        table.add_column("Ahorro neto vida", justify="right")
+        for row in res.sensitivity:
+            table.add_row(
+                f"{row.euribor_pct:.2f}%",
+                f"{row.current_monthly_payment_eur:.2f} EUR",
+                f"{row.new_monthly_payment_eur:.2f} EUR",
+                f"{row.net_lifetime_savings_eur:+.2f} EUR",
+            )
+        console.print(table)
+    console.print(f"[bold green]{res.recommendation}[/bold green]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
 @app.command("ayuda", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)

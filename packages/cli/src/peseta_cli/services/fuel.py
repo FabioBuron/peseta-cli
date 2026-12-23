@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
 import re
@@ -113,6 +114,66 @@ def _parse_direct_coords(query: str) -> GeoPoint | None:
     return None
 
 
+def _photon_norm_text(raw: str) -> str:
+    import unicodedata
+
+    nfkd = unicodedata.normalize("NFKD", raw.strip().lower())
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def _photon_feature_score(
+    feat: dict[str, object],
+    query_norm: str,
+    *,
+    prefers_admin: bool,
+    original_index: int,
+) -> tuple[int, int, int, int]:
+    """Puntúa candidatos de Photon priorizando núcleos urbanos sobre provincias."""
+    props = feat.get("properties")
+    props_dict = props if isinstance(props, dict) else {}
+    place_type = str(props_dict.get("type") or "").strip().lower()
+    osm_value = str(props_dict.get("osm_value") or "").strip().lower()
+    effective_type = place_type or osm_value
+
+    populated_rank = {
+        "city": 0,
+        "town": 1,
+        "municipality": 2,
+        "village": 3,
+        "locality": 6,
+        "suburb": 7,
+        "hamlet": 8,
+    }
+    admin_types = {"county", "state", "province", "region", "district"}
+
+    name_norm = _photon_norm_text(str(props_dict.get("name") or ""))
+    # Soporta nombres bilingües de Photon como "València / Valencia"
+    name_parts = [p.strip() for p in name_norm.split("/") if p.strip()]
+    if query_norm and (name_norm == query_norm or query_norm in name_parts):
+        name_score = 0
+    elif query_norm and any(p.startswith(query_norm) for p in name_parts):
+        name_score = 1
+    else:
+        name_score = 2
+
+    if prefers_admin:
+        kind_score = 0 if effective_type in admin_types else 1
+    elif effective_type in populated_rank:
+        kind_score = populated_rank[effective_type]
+    elif effective_type in {"county", "province"} and name_score == 0:
+        # Evita elegir un paraje/pico homónimo (ej. "Castellón" en Granada) antes que la provincia
+        kind_score = 4
+    elif not effective_type:
+        kind_score = 10
+    elif effective_type in admin_types:
+        kind_score = 30
+    else:
+        kind_score = 15
+
+    is_city_boost = 0 if (not prefers_admin and effective_type == "city") else 1
+    return (is_city_boost if kind_score < 10 else 2, kind_score, name_score, original_index)
+
+
 def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) -> GeoPoint:
     import httpx
 
@@ -123,7 +184,7 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
     try:
         resp = client.get(
             geocoder_base_url,
-            params={"q": cleaned, "limit": "5", "bbox": _SPAIN_PHOTON_BBOX},
+            params={"q": cleaned, "limit": "10", "bbox": _SPAIN_PHOTON_BBOX},
             headers={"User-Agent": _public_user_agent()},
         )
         resp.raise_for_status()
@@ -132,30 +193,40 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
         if not isinstance(features, list) or not features:
             raise FuelError(f"Photon no encontró coordenadas en España para {cleaned!r}.")
 
-        chosen: dict[str, object] | None = None
-        for feat in features:
+        es_candidates: list[tuple[int, dict[str, object]]] = []
+        bbox_candidates: list[tuple[int, dict[str, object]]] = []
+        for idx, feat in enumerate(features):
             if not isinstance(feat, dict):
                 continue
             props = feat.get("properties")
             if isinstance(props, dict) and str(props.get("countrycode") or "").upper() == "ES":
-                chosen = feat
-                break
-        if chosen is None:
-            for feat in features:
-                if not isinstance(feat, dict):
-                    continue
-                geom = feat.get("geometry")
-                coords = geom.get("coordinates") if isinstance(geom, dict) else None
-                if isinstance(coords, list) and len(coords) >= 2:
-                    lon_cand = float(coords[0])
-                    lat_cand = float(coords[1])
-                    if -18.5 <= lon_cand <= 4.5 and 27.5 <= lat_cand <= 43.9:
-                        chosen = feat
-                        break
-        if chosen is None:
+                es_candidates.append((idx, feat))
+                continue
+            geom = feat.get("geometry")
+            coords = geom.get("coordinates") if isinstance(geom, dict) else None
+            if isinstance(coords, list) and len(coords) >= 2:
+                lon_cand = float(coords[0])
+                lat_cand = float(coords[1])
+                if -18.5 <= lon_cand <= 4.5 and 27.5 <= lat_cand <= 43.9:
+                    bbox_candidates.append((idx, feat))
+
+        pool = es_candidates or bbox_candidates
+        if not pool:
             raise FuelError(
                 f"No se encontró ninguna ubicación en España para {cleaned!r} con Photon."
             )
+
+        query_norm = _photon_norm_text(cleaned)
+        prefers_admin = query_norm.startswith(("provincia ", "comunidad ", "region "))
+        _, chosen = min(
+            pool,
+            key=lambda item: _photon_feature_score(
+                item[1],
+                query_norm,
+                prefers_admin=prefers_admin,
+                original_index=item[0],
+            ),
+        )
 
         geom = chosen["geometry"]
         assert isinstance(geom, dict)
@@ -744,6 +815,41 @@ def render_qr_unicode(url: str, *, compact_border: int = 1) -> str:
     return buf.getvalue().rstrip("\n")
 
 
+def _save_recent_fuel_analysis(
+    database: LocalDatabase,
+    result: FuelRouteOptimizationResult,
+) -> None:
+    """Persiste el ahorro puntual por ruta (NO anualizado) en recent_analyses."""
+    route_sav = (
+        max(Decimal("0.00"), result.best_stop.estimated_savings_eur)
+        if result.best_stop is not None
+        else Decimal("0.00")
+    )
+    summary_payload = {
+        "fuel_type": result.fuel_type,
+        "base_distance_km": str(result.base_distance_km),
+        "liters_to_refuel": str(result.liters_to_refuel),
+        "best_stop_rotulo": result.best_stop.rotulo if result.best_stop else None,
+        "best_stop_municipality": result.best_stop.municipality if result.best_stop else None,
+        "best_stop_price_eur_l": str(result.best_stop.price_eur_l) if result.best_stop else None,
+        "best_stop_net_cost_eur": str(result.best_stop.net_cost_eur) if result.best_stop else None,
+        "route_savings_eur": str(route_sav),
+        "unit": "EUR/ruta",
+        "annualized": False,
+        "data_freshness": result.data_freshness.isoformat() if result.data_freshness else None,
+    }
+    database.save_recent_analysis(
+        "ruta",
+        source=result.source,
+        degraded_mode=result.degraded_mode,
+        estimated_annual_savings_eur=route_sav,
+        summary_label=(
+            f"Ruta {result.fuel_type} ({result.base_distance_km} km, ahorro puntual por ruta)"
+        ),
+        payload_json=json.dumps(summary_payload, separators=(",", ":"), ensure_ascii=False),
+    )
+
+
 def expand_maps_short_url(url: str, *, http_client: httpx.Client | None = None) -> str:
     """Sigue redirecciones HTTP de enlaces cortos de Maps validando anti-SSRF en cada salto."""
     from peseta_cli.clients.maps_resolver import resolve_short_maps_url
@@ -1282,6 +1388,8 @@ def run_fuel_optimization(
         try:
             vps_result = active_vps.optimize_fuel_route(request)
             assert_no_pii(vps_result.model_dump_json(), context="fuel VPS output")
+            vps_db = db or LocalDatabase()
+            _save_recent_fuel_analysis(vps_db, vps_result)
             qr_text = (
                 render_qr_unicode(vps_result.best_stop.google_maps_url)
                 if (include_qr and vps_result.best_stop is not None)
@@ -1354,6 +1462,7 @@ def run_fuel_optimization(
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
+    _save_recent_fuel_analysis(database, fb_result)
     qr_text = (
         render_qr_unicode(fb_result.best_stop.google_maps_url)
         if (include_qr and fb_result.best_stop is not None)

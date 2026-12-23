@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-21",
-  "updated_at": "2026-12-21",
+  "version": "2026-12-23",
+  "updated_at": "2026-12-23",
   "source": "curated_fallback:spain_telco_reference",
-  "notes": "Tarifas de referencia (IVA incluido) actualizadas a diciembre 2026 para 11 operadores españoles (O2, Digi SMART y red Movistar, Lowi, Pepephone, Simyo, Finetwork, Jazztel, MásMóvil, Movistar, Orange y Vodafone). Verifica cobertura directa (huella propia vs indirecta) antes de contratar.",
+  "notes": "Tarifas de referencia (IVA incluido) actualizadas a diciembre 2026 para 17 operadores y OMVs españoles (O2, Digi SMART y red Movistar, Lowi, Pepephone, Simyo, Finetwork, Jazztel, MásMóvil, Movistar, Orange, Vodafone, Adamo, Avatel, Silbö, Suop, Hits y Lemmon), incluyendo paquetes convergentes con streaming/TV verificado. Verifica cobertura directa (huella propia vs indirecta) antes de contratar.",
   "offers": [
     {
       "offer_id": "digi-smart-fibra-500",
@@ -17,7 +17,10 @@
       "has_5g": true,
       "network": "digi",
       "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional.",
-      "fiber_network": "digi"
+      "fiber_network": "digi",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-fibra-750",
@@ -32,7 +35,10 @@
       "has_5g": true,
       "network": "digi",
       "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional.",
-      "fiber_network": "digi"
+      "fiber_network": "digi",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-fibra-2000",
@@ -47,7 +53,10 @@
       "has_5g": true,
       "network": "digi",
       "notes": "Red propia Fibra SMART; +1 €/mes fijo opcional.",
-      "fiber_network": "digi"
+      "fiber_network": "digi",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-fibra-10000",
@@ -62,7 +71,10 @@
       "has_5g": true,
       "network": "digi",
       "notes": "Red propia PRO-DIGI 10 Gbps; +1 €/mes fijo opcional.",
-      "fiber_network": "digi"
+      "fiber_network": "digi",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movistar-fibra-300",
@@ -77,7 +89,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "Cobertura indirecta red Movistar (fuera de huella SMART); +1 €/mes fijo opcional.",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movistar-fibra-1000",
@@ -92,7 +107,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "Cobertura indirecta red Movistar (fuera de huella SMART); +1 €/mes fijo opcional.",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movil-15",
@@ -105,7 +123,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movil-50",
@@ -118,7 +139,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movil-100",
@@ -131,7 +155,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movil-200",
@@ -144,7 +171,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movil-unl",
@@ -158,7 +188,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "15 €/mes solo móvil; 10 €/mes con fibra (6 €/mes por línea con >=2 líneas ilimitadas).",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-conv-500-50",
@@ -179,7 +212,10 @@
       "network": "digi",
       "notes": "Huella propia Fibra SMART (digi); líneas móviles sobre red Movistar.",
       "fiber_network": "digi",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-conv-500-unl",
@@ -200,7 +236,10 @@
       "network": "digi",
       "notes": "Huella propia Fibra SMART (digi); móvil IlimiTODO sobre red Movistar (10 €/mes con fibra, 6 €/mes adicional).",
       "fiber_network": "digi",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-conv-750-50",
@@ -221,7 +260,10 @@
       "network": "digi",
       "notes": "Huella propia Fibra SMART (digi); líneas móviles sobre red Movistar.",
       "fiber_network": "digi",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-smart-conv-750-unl",
@@ -242,7 +284,10 @@
       "network": "digi",
       "notes": "Huella propia Fibra SMART (digi); móvil IlimiTODO sobre red Movistar (10 €/mes con fibra, 6 €/mes adicional).",
       "fiber_network": "digi",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movistar-conv-300-50",
@@ -263,7 +308,10 @@
       "network": "movistar",
       "notes": "Fibra sobre red Movistar (fuera de huella SMART); móvil IlimiTODO opcional.",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movistar-conv-1000-50",
@@ -284,7 +332,10 @@
       "network": "movistar",
       "notes": "Fibra sobre red Movistar (fuera de huella SMART); +1 €/mes fijo opcional.",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "digi-movistar-conv-1000-unl",
@@ -305,7 +356,10 @@
       "network": "movistar",
       "notes": "Red Movistar; IlimiTODO 10 €/mes con fibra (6 €/mes por línea adicional con >=2 líneas).",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-fibra-300",
@@ -319,7 +373,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "Red Movistar sin permanencia; incluye teléfono fijo.",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-fibra-600",
@@ -333,7 +390,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "Red Movistar sin permanencia; incluye teléfono fijo.",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-fibra-1000",
@@ -347,7 +407,10 @@
       "has_5g": true,
       "network": "movistar",
       "notes": "Red Movistar sin permanencia; incluye teléfono fijo.",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-movil-30",
@@ -360,7 +423,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-movil-50",
@@ -373,7 +439,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-movil-120",
@@ -386,7 +455,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-conv-300-30",
@@ -406,7 +478,10 @@
       "network": "movistar",
       "notes": "Sin permanencia; incluye fijo con llamadas ilimitadas.",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-conv-600-60",
@@ -426,7 +501,10 @@
       "network": "movistar",
       "notes": "Sin permanencia; incluye fijo.",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-conv-1000-120",
@@ -446,7 +524,10 @@
       "network": "movistar",
       "notes": "Sin permanencia; incluye fijo.",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "o2-conv-1000-200",
@@ -465,7 +546,10 @@
       "has_5g": true,
       "network": "movistar",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-fibra-300",
@@ -478,7 +562,10 @@
       "permanence_months": 3,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-fibra-600",
@@ -491,7 +578,10 @@
       "permanence_months": 3,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-fibra-1000",
@@ -504,7 +594,10 @@
       "permanence_months": 3,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-movil-25",
@@ -517,7 +610,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-movil-50",
@@ -530,7 +626,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-movil-100",
@@ -543,7 +642,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-movil-250",
@@ -556,7 +658,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-conv-600-50",
@@ -575,7 +680,10 @@
       "has_5g": true,
       "network": "vodafone",
       "fiber_network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "lowi-conv-1000-300",
@@ -594,7 +702,10 @@
       "has_5g": true,
       "network": "vodafone",
       "fiber_network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-fibra-300",
@@ -607,7 +718,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "fiber_network": "masorange"
+      "fiber_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-fibra-600",
@@ -620,7 +734,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "fiber_network": "masorange"
+      "fiber_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-fibra-1000",
@@ -633,7 +750,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "fiber_network": "masorange"
+      "fiber_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-movil-39",
@@ -646,7 +766,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-movil-79",
@@ -659,7 +782,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-movil-159",
@@ -672,7 +798,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-conv-600-60",
@@ -691,7 +820,10 @@
       "has_5g": true,
       "network": "masorange",
       "fiber_network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-conv-1000-120",
@@ -710,7 +842,10 @@
       "has_5g": true,
       "network": "masorange",
       "fiber_network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "pepephone-conv-1000-350",
@@ -729,7 +864,10 @@
       "has_5g": true,
       "network": "masorange",
       "fiber_network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-fibra-500",
@@ -742,7 +880,10 @@
       "permanence_months": 3,
       "has_5g": true,
       "network": "orange",
-      "fiber_network": "orange"
+      "fiber_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-fibra-1000",
@@ -755,7 +896,10 @@
       "permanence_months": 3,
       "has_5g": true,
       "network": "orange",
-      "fiber_network": "orange"
+      "fiber_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-movil-20",
@@ -768,7 +912,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-movil-50",
@@ -781,7 +928,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-movil-100",
@@ -794,7 +944,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-movil-200",
@@ -807,7 +960,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-conv-600-100",
@@ -826,7 +982,10 @@
       "has_5g": true,
       "network": "orange",
       "fiber_network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "simyo-conv-1000-100",
@@ -845,7 +1004,10 @@
       "has_5g": true,
       "network": "orange",
       "fiber_network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-fibra-300",
@@ -858,7 +1020,10 @@
       "permanence_months": 12,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-fibra-600",
@@ -871,7 +1036,10 @@
       "permanence_months": 12,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-movil-25",
@@ -884,7 +1052,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-movil-60",
@@ -897,7 +1068,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-movil-150",
@@ -910,7 +1084,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "finetwork-conv-600-55",
@@ -931,7 +1108,10 @@
       "has_5g": true,
       "network": "vodafone",
       "fiber_network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "jazztel-movil-50",
@@ -944,7 +1124,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "jazztel-conv-600-50",
@@ -963,7 +1146,10 @@
       "has_5g": true,
       "network": "orange",
       "fiber_network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "jazztel-conv-1000-2x60",
@@ -982,7 +1168,10 @@
       "has_5g": true,
       "network": "orange",
       "fiber_network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "masmovil-movil-50",
@@ -995,7 +1184,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "masmovil-conv-500-50",
@@ -1014,7 +1206,10 @@
       "has_5g": true,
       "network": "masorange",
       "fiber_network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "masmovil-conv-1000-100",
@@ -1033,7 +1228,10 @@
       "has_5g": true,
       "network": "masorange",
       "fiber_network": "masorange",
-      "mobile_network": "masorange"
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "movistar-fibra-600",
@@ -1048,7 +1246,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "fiber_network": "movistar"
+      "fiber_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "movistar-movil-50",
@@ -1061,7 +1262,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "movistar-movil-unl",
@@ -1074,7 +1278,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "movistar-conv-600-unl",
@@ -1095,7 +1302,10 @@
       "has_5g": true,
       "network": "movistar",
       "fiber_network": "movistar",
-      "mobile_network": "movistar"
+      "mobile_network": "movistar",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "orange-fibra-600",
@@ -1108,7 +1318,10 @@
       "permanence_months": 12,
       "has_5g": true,
       "network": "orange",
-      "fiber_network": "orange"
+      "fiber_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "orange-movil-50",
@@ -1121,7 +1334,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "orange-conv-600-unl",
@@ -1142,7 +1358,10 @@
       "has_5g": true,
       "network": "orange",
       "fiber_network": "orange",
-      "mobile_network": "orange"
+      "mobile_network": "orange",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "vodafone-fibra-600",
@@ -1155,7 +1374,10 @@
       "permanence_months": 12,
       "has_5g": true,
       "network": "vodafone",
-      "fiber_network": "vodafone"
+      "fiber_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "vodafone-movil-unl",
@@ -1168,7 +1390,10 @@
       "permanence_months": 0,
       "has_5g": true,
       "network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
     },
     {
       "offer_id": "vodafone-conv-600-unl",
@@ -1189,7 +1414,650 @@
       "has_5g": true,
       "network": "vodafone",
       "fiber_network": "vodafone",
-      "mobile_network": "vodafone"
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-21",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00"
+    },
+    {
+      "offer_id": "adamo-fibra-400",
+      "operator": "Adamo",
+      "tariff_name": "Solo Fibra 400 Mbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 400,
+      "includes_landline": true,
+      "monthly_eur": "29.95",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "adamo",
+      "fiber_network": "adamo",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra propia rural FTTH Adamo; incluye teléfono fijo. Verificar cobertura por dirección."
+    },
+    {
+      "offer_id": "adamo-fibra-1000",
+      "operator": "Adamo",
+      "tariff_name": "Solo Fibra 1 Gbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 1000,
+      "includes_landline": true,
+      "monthly_eur": "32.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "adamo",
+      "fiber_network": "adamo",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra propia FTTH Adamo 1 Gbps; incluye fijo."
+    },
+    {
+      "offer_id": "adamo-movil-20",
+      "operator": "Adamo",
+      "tariff_name": "Móvil 20 GB",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "mobile_gb": 20,
+      "monthly_eur": "5.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red móvil MasOrange 5G sin permanencia."
+    },
+    {
+      "offer_id": "adamo-movil-50",
+      "operator": "Adamo",
+      "tariff_name": "Móvil 50 GB",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "mobile_gb": 50,
+      "monthly_eur": "7.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red móvil MasOrange 5G sin permanencia."
+    },
+    {
+      "offer_id": "adamo-movil-unl",
+      "operator": "Adamo",
+      "tariff_name": "Móvil Ilimitado",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "monthly_eur": "10.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red móvil MasOrange 5G sin permanencia."
+    },
+    {
+      "offer_id": "adamo-conv-400-25",
+      "operator": "Adamo",
+      "tariff_name": "Caaalma Fibra 400 + 25 GB",
+      "kind": "convergent",
+      "fiber_mbps": 400,
+      "included_mobile_lines": 1,
+      "mobile_gb": 25,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_gb": 25,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "31.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "adamo",
+      "fiber_network": "adamo",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra propia Adamo (rural); líneas móviles sobre red MasOrange 5G."
+    },
+    {
+      "offer_id": "adamo-conv-1000-unl",
+      "operator": "Adamo",
+      "tariff_name": "Caaalma Total Fibra 1 Gbps + Ilimitado",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "39.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "adamo",
+      "fiber_network": "adamo",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra propia Adamo 1 Gbps + móvil ilimitado sobre red MasOrange 5G."
+    },
+    {
+      "offer_id": "avatel-fibra-1000",
+      "operator": "Avatel",
+      "tariff_name": "Solo Fibra 1 Gbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 1000,
+      "includes_landline": true,
+      "monthly_eur": "24.99",
+      "promo_monthly_eur": "19.99",
+      "promo_months": 12,
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "avatel",
+      "fiber_network": "avatel",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red propia FTTH Avatel (enfoque rural/semiurbano). Sin solo móvil independiente."
+    },
+    {
+      "offer_id": "avatel-conv-1000-100",
+      "operator": "Avatel",
+      "tariff_name": "Fibra 1 Gbps + 100 GB + Prime",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 100,
+      "extra_mobile_line_eur_month": "9.99",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "34.99",
+      "promo_monthly_eur": "24.99",
+      "promo_months": 12,
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "avatel",
+      "fiber_network": "avatel",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "prime"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra propia Avatel; móvil migrando a red MasOrange (5G). Incluye Amazon Prime 12m promocional; verificar ajuste IPC 2026."
+    },
+    {
+      "offer_id": "silbo-conv-300-10",
+      "operator": "Silbö",
+      "tariff_name": "Fibra 300 + 10 GB (referencia histórica)",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "mobile_gb": 10,
+      "includes_landline": false,
+      "monthly_eur": "29.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "is_historical": true,
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas (Aire/Suma/MasOrange). Tarifa de referencia histórica; verifica disponibilidad antes de contratar."
+    },
+    {
+      "offer_id": "silbo-conv-300-40",
+      "operator": "Silbö",
+      "tariff_name": "Fibra 300 + 40 GB + TV (referencia histórica)",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "mobile_gb": 40,
+      "includes_landline": false,
+      "monthly_eur": "32.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "is_historical": true,
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica; incluye TV Tivify en etapa comercial."
+    },
+    {
+      "offer_id": "silbo-conv-300-80",
+      "operator": "Silbö",
+      "tariff_name": "Fibra 300 + 80 GB + TV (referencia histórica)",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "mobile_gb": 80,
+      "includes_landline": false,
+      "monthly_eur": "37.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "is_historical": true,
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica."
+    },
+    {
+      "offer_id": "silbo-conv-300-unl",
+      "operator": "Silbö",
+      "tariff_name": "Fibra 300 + Ilimitado + TV (referencia histórica)",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "includes_landline": false,
+      "monthly_eur": "40.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "is_historical": true,
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica."
+    },
+    {
+      "offer_id": "suop-movil-15",
+      "operator": "Suop",
+      "tariff_name": "Móvil Contrato 15 GB",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "mobile_gb": 15,
+      "monthly_eur": "3.50",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange 5G sin permanencia."
+    },
+    {
+      "offer_id": "suop-conv-500-2x25",
+      "operator": "Suop",
+      "tariff_name": "Fibra 500 + 2x25 GB",
+      "kind": "convergent",
+      "fiber_mbps": 500,
+      "included_mobile_lines": 2,
+      "mobile_gb": 25,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 25,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "29.99",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange; segunda línea incluida gratis; sin fijo."
+    },
+    {
+      "offer_id": "suop-conv-500-2x50",
+      "operator": "Suop",
+      "tariff_name": "Fibra 500 + 2x50 GB",
+      "kind": "convergent",
+      "fiber_mbps": 500,
+      "included_mobile_lines": 2,
+      "mobile_gb": 50,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "34.99",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange; segunda línea incluida gratis; sin fijo."
+    },
+    {
+      "offer_id": "suop-conv-1000-2x100",
+      "operator": "Suop",
+      "tariff_name": "Fibra 1 Gbps + 2x100 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 2,
+      "mobile_gb": 100,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "39.99",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange; segunda línea incluida gratis; sin fijo."
+    },
+    {
+      "offer_id": "suop-conv-1000-2x200",
+      "operator": "Suop",
+      "tariff_name": "Fibra 1 Gbps + 2x200 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 2,
+      "mobile_gb": 200,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 50,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "44.99",
+      "permanence_months": 3,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange; segunda línea incluida gratis; sin fijo."
+    },
+    {
+      "offer_id": "hits-fibra-500",
+      "operator": "Hits",
+      "tariff_name": "Solo Fibra 500 Mbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 500,
+      "includes_landline": true,
+      "monthly_eur": "27.90",
+      "promo_monthly_eur": "19.90",
+      "promo_months": 12,
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Grupo MasOrange; incluye teléfono fijo con ilimitadas a fijos y 60 min a móviles."
+    },
+    {
+      "offer_id": "hits-conv-300-40",
+      "operator": "Hits",
+      "tariff_name": "Fibra 300 + 40 GB",
+      "kind": "convergent",
+      "fiber_mbps": 300,
+      "included_mobile_lines": 1,
+      "mobile_gb": 40,
+      "includes_landline": true,
+      "monthly_eur": "29.80",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red MasOrange; incluye teléfono fijo."
+    },
+    {
+      "offer_id": "hits-conv-500-50",
+      "operator": "Hits",
+      "tariff_name": "Fibra 500 + 50 GB",
+      "kind": "convergent",
+      "fiber_mbps": 500,
+      "included_mobile_lines": 1,
+      "mobile_gb": 50,
+      "includes_landline": true,
+      "monthly_eur": "33.80",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red MasOrange; incluye teléfono fijo."
+    },
+    {
+      "offer_id": "lemmon-fibra-600",
+      "operator": "Lemmon",
+      "tariff_name": "Solo Fibra 600 Mbps",
+      "kind": "fiber_only",
+      "fiber_mbps": 600,
+      "includes_landline": false,
+      "monthly_eur": "19.90",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Fibra simétrica sobre red Orange; sin fijo."
+    },
+    {
+      "offer_id": "lemmon-movil-100",
+      "operator": "Lemmon",
+      "tariff_name": "Móvil 100 GB",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "mobile_gb": 100,
+      "monthly_eur": "5.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange 5G sin permanencia; gigas acumulables."
+    },
+    {
+      "offer_id": "lemmon-movil-150",
+      "operator": "Lemmon",
+      "tariff_name": "Móvil 150 GB",
+      "kind": "mobile_only",
+      "included_mobile_lines": 1,
+      "mobile_gb": 150,
+      "monthly_eur": "12.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange 5G sin permanencia; gigas acumulables."
+    },
+    {
+      "offer_id": "lemmon-conv-1000-200",
+      "operator": "Lemmon",
+      "tariff_name": "Fibra 1 Gbps + 200 GB",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 200,
+      "extra_mobile_line_eur_month": "5.00",
+      "extra_mobile_line_gb": 100,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "28.90",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Red Orange 5G; línea adicional 100 GB por 5 €/mes; sin fijo."
+    },
+    {
+      "offer_id": "pepephone-conv-600-60-streaming",
+      "operator": "Pepephone",
+      "tariff_name": "Fibra 600 + 60 GB + Netflix + Prime + Max + Disney+",
+      "kind": "convergent",
+      "fiber_mbps": 600,
+      "included_mobile_lines": 1,
+      "mobile_gb": 60,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_gb": 60,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "60.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "netflix",
+        "prime",
+        "max",
+        "disney"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Sin permanencia; incluye Netflix (con anuncios), Amazon Prime, Max (con anuncios) y Disney+ (con anuncios)."
+    },
+    {
+      "offer_id": "pepephone-conv-1000-375-streaming",
+      "operator": "Pepephone",
+      "tariff_name": "Fibra 1 Gbps + 375 GB + Netflix + Prime + Max + Disney+",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 1,
+      "mobile_gb": 375,
+      "extra_mobile_line_eur_month": "6.00",
+      "extra_mobile_line_gb": 120,
+      "max_extra_lines": 4,
+      "includes_landline": false,
+      "monthly_eur": "68.00",
+      "permanence_months": 0,
+      "has_5g": true,
+      "network": "masorange",
+      "fiber_network": "masorange",
+      "mobile_network": "masorange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "netflix",
+        "prime",
+        "max",
+        "disney"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Sin permanencia; incluye Netflix, Amazon Prime, Max, Disney+ y PepeTV (con SkyShowtime)."
+    },
+    {
+      "offer_id": "orange-conv-cine-series-600",
+      "operator": "Orange",
+      "tariff_name": "Love Cine y Series 600 + Ilimitada + Netflix",
+      "kind": "convergent",
+      "fiber_mbps": 600,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "15.95",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "73.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "netflix"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Incluye Orange TV (>90 canales) + Netflix + SkyShowtime."
+    },
+    {
+      "offer_id": "orange-conv-cine-series-2-1000",
+      "operator": "Orange",
+      "tariff_name": "Love Cine y Series 2 (1 Gbps + 2xIlim + Streaming)",
+      "kind": "convergent",
+      "fiber_mbps": 1000,
+      "included_mobile_lines": 2,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "15.95",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "93.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "orange",
+      "fiber_network": "orange",
+      "mobile_network": "orange",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "netflix",
+        "prime",
+        "disney",
+        "max"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Incluye Orange TV (>90 canales) y acceso a Netflix, Amazon Prime, Disney+ y Max."
+    },
+    {
+      "offer_id": "vodafone-conv-600-tv-streaming",
+      "operator": "Vodafone",
+      "tariff_name": "Vodafone One 600 + Ilimitada + TV (Streaming)",
+      "kind": "convergent",
+      "fiber_mbps": 600,
+      "included_mobile_lines": 1,
+      "is_unlimited_gb": true,
+      "extra_mobile_line_eur_month": "15.00",
+      "extra_mobile_line_unlimited": true,
+      "max_extra_lines": 4,
+      "includes_landline": true,
+      "monthly_eur": "68.00",
+      "permanence_months": 12,
+      "has_5g": true,
+      "network": "vodafone",
+      "fiber_network": "vodafone",
+      "mobile_network": "vodafone",
+      "verified_at": "2026-12-23",
+      "included_streaming": [
+        "netflix",
+        "prime",
+        "max",
+        "disney"
+      ],
+      "streaming_discount_eur_month": "0.00",
+      "notes": "Incluye Vodafone TV con Netflix, Amazon Prime, Max y Disney+."
     }
   ]
 }

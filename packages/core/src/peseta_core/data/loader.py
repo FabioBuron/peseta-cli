@@ -14,10 +14,16 @@ from peseta_core.electricity.simulator import (
     HourlyPricePoint,
     MaximeterPeakPoint,
 )
+from peseta_core.ev.models import EvCpoCatalog, EvCpoTariffEntry
 from peseta_core.fuel.models import DemoFuelScenario
 from peseta_core.gas.models import DemoGasScenario, GasTariff
 from peseta_core.insurance.models import DemoInsuranceScenario
-from peseta_core.telco.models import TelcoCatalogData, TelcoTariffOffer
+from peseta_core.telco.models import (
+    StreamingCatalogData,
+    StreamingServiceOffer,
+    TelcoCatalogData,
+    TelcoTariffOffer,
+)
 
 
 class CuratedCatalog(BaseModel):
@@ -104,3 +110,33 @@ def load_curated_telco_catalog() -> TelcoCatalogData:
 def load_curated_telco_offers() -> list[TelcoTariffOffer]:
     """Devuelve una copia superficial de las ofertas telco del catálogo curado."""
     return list(load_curated_telco_catalog().offers)
+
+
+@lru_cache(maxsize=1)
+def load_ev_cpo_catalog() -> EvCpoCatalog:
+    """Carga (cacheado) el catálogo curado de tarifas públicas DC de CPOs en España."""
+    raw = files("peseta_core.data").joinpath("ev_cpo_catalog.json").read_text(encoding="utf-8")
+    parsed = json.loads(raw)
+    return EvCpoCatalog.model_validate(parsed)
+
+
+def load_ev_cpo_operators() -> list[EvCpoTariffEntry]:
+    """Devuelve una copia superficial de los operadores CPO del catálogo curado EV."""
+    return list(load_ev_cpo_catalog().operators)
+
+
+@lru_cache(maxsize=1)
+def load_curated_streaming_catalog() -> StreamingCatalogData:
+    """Carga (cacheado) el catálogo curado de suscripciones de streaming/TV en España."""
+    raw = (
+        files("peseta_core.data")
+        .joinpath("streaming_catalog_curated.json")
+        .read_text(encoding="utf-8")
+    )
+    parsed = json.loads(raw)
+    return StreamingCatalogData.model_validate(parsed)
+
+
+def load_curated_streaming_services() -> list[StreamingServiceOffer]:
+    """Devuelve una copia superficial de los servicios de streaming del catálogo curado."""
+    return list(load_curated_streaming_catalog().services)

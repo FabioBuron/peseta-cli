@@ -25,12 +25,36 @@
       "title": "Gas Savings Eur",
       "type": "string"
     },
+    "included_verticals": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Included Verticals",
+      "type": "array"
+    },
     "insurance_savings_eur": {
       "title": "Insurance Savings Eur",
       "type": "string"
     },
+    "is_partial": {
+      "default": false,
+      "title": "Is Partial",
+      "type": "boolean"
+    },
     "markdown": {
       "title": "Markdown",
+      "type": "string"
+    },
+    "missing_verticals": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Verticals",
+      "type": "array"
+    },
+    "mortgage_savings_eur": {
+      "default": "0.00",
+      "title": "Mortgage Savings Eur",
       "type": "string"
     },
     "saved_to": {

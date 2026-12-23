@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from pydantic import TypeAdapter
 
 from peseta_cli.storage.db import LocalDatabase
-from peseta_core.data import load_curated_telco_catalog
+from peseta_core.data import load_curated_streaming_services, load_curated_telco_catalog
 from peseta_core.privacy import assert_no_pii
 from peseta_core.telco import (
     MobileLineRequirement,
+    StreamingServiceId,
     TelcoCatalogSource,
     TelcoError,
     TelcoNetwork,
@@ -60,9 +62,11 @@ def run_telco_optimization(
     requires_5g: bool = False,
     no_permanence_only: bool = False,
     include_promos: bool = False,
+    include_historical: bool = False,
     networks: list[TelcoNetwork] | None = None,
     excluded_networks: list[TelcoNetwork] | None = None,
     single_operator_only: bool = False,
+    streaming_services: list[StreamingServiceId] | None = None,
     current_monthly_eur: Decimal | None = None,
     top_n: int = 5,
     offline: bool = False,
@@ -74,6 +78,7 @@ def run_telco_optimization(
         raise TelcoError("El parámetro --top debe estar entre 1 y 20.")
 
     curated = load_curated_telco_catalog()
+    streaming_catalog = load_curated_streaming_services()
     curated_dt = datetime(
         curated.updated_at.year,
         curated.updated_at.month,
@@ -92,15 +97,18 @@ def run_telco_optimization(
             requires_5g=requires_5g,
             no_permanence_only=no_permanence_only,
             include_promos=include_promos,
+            include_historical=include_historical,
             networks=networks or [],
             excluded_networks=excluded_networks or [],
             single_operator_only=single_operator_only,
+            streaming_services=streaming_services or [],
             current_monthly_eur=current_monthly_eur or Decimal("68.00"),
             max_combinations=top_n,
         )
         out = optimize_telco_bundle(
             demo_req,
             curated.offers,
+            streaming_catalog=streaming_catalog,
             input_mode="demo",
             catalog_source="demo",
             catalog_updated_at=curated_dt,
@@ -119,9 +127,11 @@ def run_telco_optimization(
         requires_5g=requires_5g,
         no_permanence_only=no_permanence_only,
         include_promos=include_promos,
+        include_historical=include_historical,
         networks=networks or [],
         excluded_networks=excluded_networks or [],
         single_operator_only=single_operator_only,
+        streaming_services=streaming_services or [],
         current_monthly_eur=current_monthly_eur,
         max_combinations=top_n,
     )
@@ -200,6 +210,7 @@ def run_telco_optimization(
     out = optimize_telco_bundle(
         request,
         offers,
+        streaming_catalog=streaming_catalog,
         input_mode="manual",
         catalog_source=catalog_source,
         catalog_updated_at=catalog_updated_at,
@@ -216,6 +227,29 @@ def run_telco_optimization(
         savings_annual_eur=out.annual_savings_eur,
         strategy=out.best_overall.strategy,
         catalog_source=out.catalog_source,
+    )
+    compact_payload = json.dumps(
+        {
+            "strategy": out.best_overall.strategy,
+            "operators": out.best_overall.operators,
+            "definitive_monthly_eur": str(out.best_overall.definitive_monthly_eur),
+            "definitive_annual_eur": str(out.best_overall.definitive_annual_eur),
+            "annual_savings_eur": str(out.annual_savings_eur),
+            "streaming_services": list(request.streaming_services),
+            "standalone_streaming_eur_month": str(out.best_overall.standalone_streaming_eur_month),
+            "included_streaming": list(out.best_overall.included_streaming),
+        },
+        ensure_ascii=False,
+    )
+    database.save_recent_analysis(
+        "telco",
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        estimated_annual_savings_eur=out.annual_savings_eur,
+        summary_label=(
+            f"Telco {out.best_overall.strategy_label} ({', '.join(out.best_overall.operators)})"
+        ),
+        payload_json=compact_payload,
     )
     assert_no_pii(out.model_dump_json(), context="telco optimization")
     return out

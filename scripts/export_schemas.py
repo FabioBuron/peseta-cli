@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from peseta_core.describe import DescribeDocument
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
+from peseta_core.ev.models import EvRouteOptimizationResult
 from peseta_core.fuel.models import FuelRouteOptimizationResult
 from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance import (
@@ -18,6 +19,7 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
+from peseta_core.mortgage.models import MortgageOutputDocument
 from peseta_core.profile import ProfileSnapshot
 from peseta_core.reporting import ReportJsonOutput
 from peseta_core.telco import TelcoOptimizationOutput
@@ -29,10 +31,12 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("electricity.schema.json", ElectricitySimulationOutput),
     ("gas.schema.json", GasSimulationOutput),
     ("fuel.schema.json", FuelRouteOptimizationResult),
+    ("ev_route.schema.json", EvRouteOptimizationResult),
     ("telco.schema.json", TelcoOptimizationOutput),
     ("insurance.schema.json", InsuranceAuditResult),
     ("insurance_renewal.schema.json", InsuranceRenewalComparisonResult),
     ("cancellation.schema.json", CancellationLetterResult),
+    ("mortgage.schema.json", MortgageOutputDocument),
     ("report.schema.json", ReportJsonOutput),
     ("mcp.schema.json", McpToolResponse[dict[str, Any]]),
     ("profile.schema.json", ProfileSnapshot),

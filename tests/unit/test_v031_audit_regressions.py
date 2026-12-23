@@ -522,7 +522,7 @@ def test_p1_2_3_telco_catalog_2026_and_new_cli_flags(
 ) -> None:
     """Valida Digi SMART vs red Movistar, precios oct-dic 2026 y nuevos flags de peseta telco."""
     catalog = load_curated_telco_catalog()
-    assert str(catalog.updated_at) == "2026-12-21"
+    assert str(catalog.updated_at) == "2026-12-23"
     by_id = {o.offer_id: o for o in catalog.offers}
     assert all(o.network is not None for o in catalog.offers)
     assert by_id["digi-smart-fibra-500"].network == "digi"
