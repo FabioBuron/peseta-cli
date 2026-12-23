@@ -2,6 +2,40 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.5.0] — 2026-12-23
+
+### Añadido
+- **6.º vertical `peseta hipoteca` (100% local-first):**
+  - Motor financiero determinista `Decimal` en `peseta_core.mortgage` (`bonificaciones` exacto `2^k` + `switch_off_after_year`, `amortizar` cuota vs plazo + inversión alternativa neta de IRPF ahorro en 5 tramos 19/21/23/27/30% + topes LCCI Ley 5/2019 Art. 23 y 23.6, y `cambiar` subrogación/novación con sensibilidad Euríbor ±1 pp).
+  - Cliente oficial del **Banco de España** (`ti_1_7.csv`, serie `D_DNBAF172`) con caché diaria de 24 h en `cache_euribor` y soporte `--offline` / override manual (`source_url: ""`).
+  - Nueva pestaña TUI **`7 · Hipoteca`** (`docs/screenshots/mortgage.svg`), `docs/schemas/mortgage.schema.json` (**13** JSON Schemas) y **3 nuevas tools MCP** (`analyze_mortgage_bonuses`, `simulate_mortgage_prepayment`, `compare_mortgage_switch`).
+- **Rutas EV multi-parada `0..N` (`peseta ruta --ev`):**
+  - Optimizador exacto DP sobre DAG con curva de carga DC realista en 4 tramos (`0–60/60–80/80–95/95–100%`), deduplicación colocalizada por operador, verificador `Decimal` y política anti-parada gratuita.
+  - Integración live con **MITECO REVE (`mapareve.es`)** mediante tiling dinámico (`<= 14` cajas, `<= 240` cargadores) + fallback Overpass, verificación multi-parada en Valhalla, URLs multi-parada Google/Apple Maps y comparativa vs combustión.
+  - Benchmark empírico reproducible de **30 rutas reales en España** en [`docs/EV_BENCHMARK_30_ROUTES.md`](docs/EV_BENCHMARK_30_ROUTES.md): **`30/30` OK**, **`51/53` paradas `reve_live` (`96,2%`)**, `0` HTTP 429.
+- **Profundización en Luz, Telco y Seguros:**
+  - **Luz:** PVPC insular (Canarias IGIC, Ceuta/Melilla IPSI), autoconsumo RD 244/2019 con **batería virtual comercial** (`--bateria-virtual`, cuota ex-IVA y bloqueada en PVPC) y cruce doméstico de **recarga EV en P3 valle** (`--km-mensuales-ev`).
+  - **Telco:** catálogo auditado con `scripts/audit_telco_catalog.py` (**17 operadores / 106 ofertas**), optimización combinatoria de **streaming** (`--streaming`) y guardia histórica (`--incluir-historicas` para operadores descatalogados como Silbö).
+  - **Seguros:** auditoría de renovaciones en los 4 ramos (`AUTO`/`HOME`/`HEALTH`/`LIFE`), **directorio verificado de 14 aseguradoras** (`peseta seguros directorio --buscar`) con allowlist corporativa SAC en `redactor.py`, cartas de oposición a subida art. 22.3 LCS y reclamación **DGSFP**.
+- **`peseta informe` real sobre SQLite v8 comprimido (`Z1`):** consolidación de los **6 verticales** desde `recent_analyses`, `cache_ev_chargers`, `cache_euribor`, migración atómica `v7 -> v8` y compresión transparente `zlib` (`Z1`) dejando `peseta.db` en **`503.808 B` (`492,0 KiB`)** tras uso completo live.
+- **Prompt listo para copiar y pegar en tu agente de IA** al principio de `README.md` y `packages/cli/README.md`, junto con la instalación manual `uvx peseta`.
+- **Informe ejecutivo y QA ciega:** [`docs/DEEP_OPT_REPORT_v0.5.0.md`](docs/DEEP_OPT_REPORT_v0.5.0.md) y `docs/RELEASE_NOTES_v0.5.0.md`.
+
+### Cambiado
+- **Cold-start `-62,2%` y DP `telco` `-42,8%`:** imports estrictamente diferidos (`--version` `13,5 ms`, `--help` **`96,0 ms`**, `ruta --help` `199,7 ms`, `BAD_IMPORTS: []`) y optimización del DP `telco` (`12,55 -> 7,18 ms`).
+- **Superficie MCP ampliada a `15` tools** sobre `stdio` (con `serverInfo.version` dinámico `0.5.0`, `100%` stdout limpio y puerta *fail-closed* `assert_no_pii`).
+- **Bump de versión a `0.5.0`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.5.0,<0.6.0`, `__version__`, `User-Agent` dinámicos, `uv.lock`, `README.md` y READMEs de PyPI (`RelLinks=0`).
+- **Cobertura elevada a `94,91%` global** (`peseta_core` `97,89%`, `peseta_cli` `93,04%`, `peseta_server` `93,70%`) con suites adversariales de PII/parsers y E2E Textual Pilot sobre las **7 pestañas**.
+
+### Corregido
+- **Auditoría ciega Ronda 1 y revisión cross-model (`Claude Sonnet 5.5`):**
+  - Residuo de céntimos en la última cuota de `simulate_french_schedule` (`240` meses exactos en vez de `241`) y tramo superior IRPF ahorro actualizado al **`30%`** (`>300k EUR`).
+  - `virtual_battery_fee_eur` movido a base ex-IVA con conciliación exacta `0,00 €` al céntimo.
+  - Recálculo de la factura base con EV incluido cuando se combina `--km-mensuales-ev` con factura o `--importe-actual`.
+  - Migración SQLite `v7 -> v8` atómica sin `executescript(...)` implícito, `source_url: ""` en override manual de Euríbor y precisión de 3 decimales (`3.314` / `4.414`).
+  - Renderizado Rich a 80 columnas sin truncamiento `…` en `hipoteca bonificaciones` y `seguros directorio`.
+  - Corrección de geocodificación homónima en Photon (`Valencia -> Castellón`), aviso redundante de SoC `> 80%`, `overpass_live:cache` con `degraded_mode: false`, detección HTTP 429, aviso de fecha futura en `generate_cancellation_letter` y textos actualizados de `5` a `6 verticales`.
+
 ## [0.4.0] — 2026-12-22
 
 ### Añadido
