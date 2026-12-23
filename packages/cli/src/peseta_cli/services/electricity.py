@@ -632,6 +632,12 @@ def run_electricity_simulation(
             f"días ({km_mensuales_ev:.0f} km/mes x {resolved_ev_cons:.1f} kWh/100km, origen: "
             f"{ev_cons_src})."
         )
+    if bateria_virtual:
+        assumptions.append(
+            "Batería virtual comercial: cuota mensual ex-IVA gravada al tipo general de servicios "
+            "y excedentes sobrantes valorados al precio de excedentes de cada tarifa aplicados "
+            "como descuento sobre el total de factura hasta 0,00 EUR."
+        )
 
     database = db or LocalDatabase()
     _persist_private_inputs(
@@ -884,7 +890,10 @@ def run_electricity_simulation(
     has_invoice_data = qr_invoice is not None or pdf_invoice is not None
     has_aggregated_kwh = has_invoice_data or input_mode == "manual"
     invoice_label = "QR CNMC" if qr_invoice is not None else f"PDF AI ({pdf_ai_source})"
-    if has_invoice_data and hourly_ds is None:
+    ev_overrides_bill = ev_home_charging_kwh > Decimal("0") and (
+        has_invoice_data or current_bill_eur is not None
+    )
+    if has_invoice_data and hourly_ds is None and not ev_overrides_bill:
         assert invoice_billed_total is not None
         baseline_total = invoice_billed_total
         assumptions.append(
@@ -897,16 +906,30 @@ def run_electricity_simulation(
         and invoice_start is not None
         and invoice_end is not None
         and (start_date, end_date) == (invoice_start, invoice_end)
+        and not ev_overrides_bill
     ):
         baseline_total = invoice_billed_total
         assumptions.append(
             f"Importe base tomado de la factura {invoice_label} y consumo simulado "
             "con curva Datadis."
         )
-    elif current_bill_eur is not None:
+    elif current_bill_eur is not None and not ev_overrides_bill:
         baseline_total = round_eur(current_bill_eur)
         assumptions.append("Importe base indicado manualmente mediante --importe-actual.")
     else:
+        if ev_overrides_bill:
+            orig_ref = (
+                invoice_billed_total
+                if has_invoice_data and invoice_billed_total is not None
+                else current_bill_eur
+            )
+            orig_note = f" ({orig_ref:.2f} EUR)" if orig_ref is not None else ""
+            warnings.append(
+                f"El importe base aportado{orig_note} no incluye los "
+                f"+{ev_home_charging_kwh:.2f} kWh de recarga EV doméstica; se recalcula la base "
+                "con la tarifa de referencia incluyendo el EV para comparar en igualdad de "
+                "condiciones."
+            )
         ref_tariff = tariffs_to_compare[0]
         baseline_sim = simulate_bill(
             tariff=ref_tariff,

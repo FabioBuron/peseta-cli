@@ -1608,7 +1608,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "informe": CommandHelpSpec(
         name="informe",
         panel="Perfil e Informes",
-        summary="Genera el informe ejecutivo consolidado (Luz, Gas, Ruta, Telco y Seguros).",
+        summary=(
+            "Genera el informe ejecutivo consolidado (Luz, Gas, Ruta, Telco, Seguros e Hipoteca)."
+        ),
         description=(
             "Consolida en un informe Markdown determinista el ahorro anual desglosado "
             "(tarifa eléctrica, ajuste de potencia, gas, telco y seguros) junto con ahorro "

@@ -745,7 +745,7 @@ class EvChargersClient:
                     chargers=_deserialize_chargers(raw_json),
                     source=f"{src}:cache",
                     data_freshness=fetched_at,
-                    degraded_mode=False,
+                    degraded_mode=(src == "overpass_live"),
                     warnings=[],
                 )
 
@@ -778,6 +778,7 @@ class EvChargersClient:
 
         try:
             reve_error: str | None = None
+            rate_limited = False
             tile_delay = _REVE_LONG_ROUTE_TILE_DELAY_S if (owns_client and len(tiles) > 6) else 0.0
             try:
                 reve_chargers = self._fetch_from_reve(
@@ -808,6 +809,7 @@ class EvChargersClient:
                     )
                 reve_error = "REVE no devolvió cargadores CCS2 >=50 kW en las cajas del corredor"
             except _ReveRateLimitedError as exc:
+                rate_limited = True
                 warnings.append(
                     f"MITECO REVE limitó temporalmente (HTTP 429): {exc} "
                     "No se envían más peticiones a REVE en este lote."
@@ -816,7 +818,7 @@ class EvChargersClient:
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 reve_error = str(exc)
 
-            if not any("HTTP 429" in w for w in warnings):
+            if not rate_limited:
                 warnings.append(
                     f"MITECO REVE no disponible o sin resultados ({reve_error}); "
                     "usando fallback OpenStreetMap/Overpass con tarifas CPO curadas."

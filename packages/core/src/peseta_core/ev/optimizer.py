@@ -82,6 +82,11 @@ def compute_dc_charging_metrics(
     Integra la curva DC realista en 4 tramos: 0-60% (0,85), 60-80% (0,60),
     80-95% (0,30) y 95-100% (0,12).
     """
+    if charger_power_kw <= Decimal("0") or car_max_dc_kw <= Decimal("0"):
+        raise EvRouteError(
+            "La potencia del cargador y del vehículo deben ser mayores que 0 kW.",
+            code="INVALID_EV_PARAMS",
+        )
     peak_kw = min(charger_power_kw, car_max_dc_kw)
     if target_soc_pct <= arrival_soc_pct:
         eff = (peak_kw * DC_CURVE_FACTOR_0_TO_60).quantize(_KW_QUANT, rounding=ROUND_HALF_UP)

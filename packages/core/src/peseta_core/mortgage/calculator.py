@@ -39,11 +39,15 @@ _SAVINGS_IRPF_BRACKETS: tuple[tuple[Decimal, Decimal], ...] = (
     (Decimal("200000"), Decimal("0.23")),
     (Decimal("300000"), Decimal("0.27")),
 )
-_SAVINGS_IRPF_TOP_RATE = Decimal("0.28")
+_SAVINGS_IRPF_TOP_RATE = Decimal("0.30")
 
 
 def _quant_pct(value: Decimal) -> Decimal:
     return value.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _quant_rate_3(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
 def compute_french_payment(
@@ -116,9 +120,12 @@ def simulate_french_schedule(
                 "La cuota fija no cubre los intereses mensuales iniciales.",
                 code="INVALID_MORTGAGE_PARAMS",
             )
-        principal = payment - interest
-        if principal >= balance:
+        if fixed_payment is None and month == months:
             principal = balance
+        else:
+            principal = payment - interest
+            if principal >= balance:
+                principal = balance
         balance = round_eur(balance - principal)
         total_interest += interest
         year_acc += interest
@@ -143,9 +150,9 @@ def _build_monthly_cashflows(
     balance = round_eur(capital_eur)
     monthly_rate = tin_pct / _TWELVE_HUNDRED
     flows: list[Decimal] = []
-    for _ in range(actual_months):
+    for idx in range(actual_months):
         interest = round_eur(balance * monthly_rate)
-        principal = min(balance, payment - interest)
+        principal = balance if idx == actual_months - 1 else min(balance, payment - interest)
         balance = round_eur(balance - principal)
         flows.append(round_eur(principal + interest + monthly_extra_eur))
     return flows
@@ -683,7 +690,7 @@ def simulate_mortgage_prepayment(
             "Topes legales Ley 5/2019 (LCCI Art. 23): fija 2,00 % (<=10 años) / 1,50 % (>10 años); "
             "variable 0,15 % (<=5 años, alternativa pactable 0,25 % a 3 años) / 0,00 % (>5 años)."
         ),
-        "IRPF del ahorro aplicado por tramos oficiales en España: 19/21/23/27/28 %.",
+        "IRPF del ahorro aplicado por tramos oficiales en España: 19/21/23/27/30 %.",
         *extra_assumptions,
     ]
 
@@ -918,7 +925,7 @@ def compare_mortgage_switch(
             )
             sensitivity.append(
                 EuriborSensitivityRow(
-                    euribor_pct=_quant_pct(scen_eu),
+                    euribor_pct=_quant_rate_3(scen_eu),
                     current_monthly_payment_eur=sc_curr_pmt,
                     new_monthly_payment_eur=sc_new_pmt,
                     net_lifetime_savings_eur=round_eur(
@@ -961,7 +968,11 @@ def compare_mortgage_switch(
         capital_pendiente_eur=round_eur(capital_pendiente_eur),
         plazo_meses=plazo_meses,
         current_modality=current_modality,
-        current_tin_pct=_quant_pct(resolved_curr_tin),
+        current_tin_pct=(
+            _quant_rate_3(resolved_curr_tin)
+            if current_modality == "variable" and euribor is not None
+            else _quant_pct(resolved_curr_tin)
+        ),
         current_spread_pct=_quant_pct(resolved_curr_spread)
         if resolved_curr_spread is not None
         else None,

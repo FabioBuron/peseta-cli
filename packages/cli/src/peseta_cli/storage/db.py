@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -70,6 +71,9 @@ def _downsample_polyline(
     return [polyline[idx] for idx in indices]
 
 
+_ZLIB_PREFIX = b"Z1"
+
+
 def _compact_json_str(raw: str) -> str:
     """Re-codifica JSON válido sin espacios extra para mantener SQLite compacto."""
     try:
@@ -77,6 +81,28 @@ def _compact_json_str(raw: str) -> str:
     except json.JSONDecodeError:
         return raw
     return json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
+
+
+def _compress_cache_payload(payload_json: str) -> bytes:
+    """Comprime JSON compacto con zlib (prefijo Z1) para mantener peseta.db < 1 MB."""
+    compact = _compact_json_str(payload_json)
+    return _ZLIB_PREFIX + zlib.compress(compact.encode("utf-8"), level=6)
+
+
+def _decompress_cache_payload(raw: object) -> str | None:
+    """Descomprime payloads Z1 o devuelve texto legado UTF-8; None si está corrupto."""
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        blob = bytes(raw)
+        if blob.startswith(_ZLIB_PREFIX):
+            try:
+                return zlib.decompress(blob[len(_ZLIB_PREFIX) :]).decode("utf-8")
+            except (zlib.error, UnicodeDecodeError):
+                return None
+        try:
+            return blob.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    return str(raw)
 
 
 def resolve_db_path(explicit_path: Path | None = None) -> Path:
@@ -406,7 +432,8 @@ class LocalDatabase:
                         """
                     )
                 elif "'hipoteca'" not in ra_ddl:
-                    conn.executescript(
+                    conn.execute("DROP TABLE IF EXISTS recent_analyses_v8")
+                    conn.execute(
                         """
                         CREATE TABLE recent_analyses_v8 (
                             vertical TEXT PRIMARY KEY CHECK (
@@ -418,18 +445,22 @@ class LocalDatabase:
                             estimated_annual_savings_eur TEXT NOT NULL,
                             summary_label TEXT NOT NULL,
                             payload_json TEXT NOT NULL
-                        );
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
                         INSERT INTO recent_analyses_v8 (
                             vertical, executed_at, source, degraded_mode,
                             estimated_annual_savings_eur, summary_label, payload_json
                         )
                         SELECT vertical, executed_at, source, degraded_mode,
                                estimated_annual_savings_eur, summary_label, payload_json
-                        FROM recent_analyses;
-                        DROP TABLE recent_analyses;
-                        ALTER TABLE recent_analyses_v8 RENAME TO recent_analyses;
+                        FROM recent_analyses
                         """
                     )
+                    conn.execute("DROP TABLE recent_analyses")
+                    conn.execute("ALTER TABLE recent_analyses_v8 RENAME TO recent_analyses")
 
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -758,7 +789,7 @@ class LocalDatabase:
     ) -> None:
         """Guarda un catálogo normalizado compacto (electricity, gas, telco) en SQLite local."""
         ts_fetched = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
-        compact = _compact_json_str(payload_json)
+        compact_blob = _compress_cache_payload(payload_json)
         with self._connection() as conn:
             conn.execute(
                 """
@@ -772,10 +803,16 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at,
                     payload_json = excluded.payload_json
                 """,
-                (kind, snapshot_id, catalog_source, ts_fetched, compact),
+                (kind, snapshot_id, catalog_source, ts_fetched, compact_blob),
             )
 
-    def _validate_or_evict_catalog_json(self, kind: str, payload_json: str) -> str | None:
+    def _validate_or_evict_catalog_json(self, kind: str, raw_payload: object) -> str | None:
+        payload_json = _decompress_cache_payload(raw_payload)
+        if payload_json is None:
+            logger.warning("Caché corrupta detectada en cache_catalogs (%s); se descarta.", kind)
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_catalogs WHERE kind = ?", (kind,))
+            return None
         try:
             json.loads(payload_json)
             return payload_json
@@ -813,7 +850,7 @@ class LocalDatabase:
             return None
         if current_now - fetched > timedelta(hours=ttl_hours):
             return None
-        valid_payload = self._validate_or_evict_catalog_json(kind, str(row["payload_json"]))
+        valid_payload = self._validate_or_evict_catalog_json(kind, row["payload_json"])
         if valid_payload is None:
             return None
         return (
@@ -842,7 +879,7 @@ class LocalDatabase:
             with self._connection() as conn:
                 conn.execute("DELETE FROM cache_catalogs WHERE kind = ?", (kind,))
             return None
-        valid_payload = self._validate_or_evict_catalog_json(kind, str(row["payload_json"]))
+        valid_payload = self._validate_or_evict_catalog_json(kind, row["payload_json"])
         if valid_payload is None:
             return None
         return (
@@ -862,7 +899,7 @@ class LocalDatabase:
         """Persiste el feed MITECO compacto en SQLite local y poda entradas caducadas."""
         now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         ts_fetched = now_dt.isoformat()
-        compact = _compact_json_str(payload_json)
+        compact_blob = _compress_cache_payload(payload_json)
         cutoff_24h = (now_dt - timedelta(hours=_MITECO_RETENTION_HOURS)).isoformat()
         all_cutoff = (now_dt - timedelta(minutes=_MITECO_ALL_STATIONS_MAX_MINUTES)).isoformat()
         deleted_old = 0
@@ -875,7 +912,7 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at,
                     payload_json = excluded.payload_json
                 """,
-                (cache_key, ts_fetched, compact),
+                (cache_key, ts_fetched, compact_blob),
             )
             cur = conn.execute("DELETE FROM cache_miteco WHERE fetched_at < ?", (cutoff_24h,))
             deleted_old += max(0, cur.rowcount)
@@ -911,7 +948,12 @@ class LocalDatabase:
         fetched = datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC)
         if current_now - fetched > timedelta(minutes=ttl_minutes):
             return None
-        return str(row["payload_json"]), fetched
+        decoded = _decompress_cache_payload(row["payload_json"])
+        if decoded is None:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_miteco WHERE cache_key = ?", (cache_key,))
+            return None
+        return decoded, fetched
 
     def get_stale_cached_miteco(
         self,
@@ -930,8 +972,13 @@ class LocalDatabase:
             ).fetchone()
         if row is None:
             return None
+        decoded = _decompress_cache_payload(row["payload_json"])
+        if decoded is None:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_miteco WHERE cache_key = ?", (cache_key,))
+            return None
         return (
-            str(row["payload_json"]),
+            decoded,
             datetime.fromisoformat(str(row["fetched_at"])).astimezone(UTC),
         )
 
@@ -1243,7 +1290,7 @@ class LocalDatabase:
         now_dt = (fetched_at or datetime.now(UTC)).astimezone(UTC)
         ts_fetched = now_dt.isoformat()
         cutoff = (now_dt - timedelta(days=_EV_CHARGER_RETENTION_DAYS)).isoformat()
-        compact = _compact_json_str(payload_json)
+        compact_blob = _compress_cache_payload(payload_json)
         with self._connection() as conn:
             conn.execute(
                 """
@@ -1254,7 +1301,7 @@ class LocalDatabase:
                     fetched_at = excluded.fetched_at,
                     payload_json = excluded.payload_json
                 """,
-                (cache_key, source, ts_fetched, compact),
+                (cache_key, source, ts_fetched, compact_blob),
             )
             conn.execute("DELETE FROM cache_ev_chargers WHERE fetched_at < ?", (cutoff,))
             conn.execute(
@@ -1269,7 +1316,18 @@ class LocalDatabase:
                 (_MAX_EV_CHARGER_CACHE_ROWS,),
             )
 
-    def _validate_or_evict_ev_chargers_json(self, cache_key: str, payload_json: str) -> str | None:
+    def _validate_or_evict_ev_chargers_json(
+        self, cache_key: str, raw_payload: object
+    ) -> str | None:
+        payload_json = _decompress_cache_payload(raw_payload)
+        if payload_json is None:
+            logger.warning(
+                "Caché corrupta detectada en cache_ev_chargers (%s); se descarta.",
+                cache_key,
+            )
+            with self._connection() as conn:
+                conn.execute("DELETE FROM cache_ev_chargers WHERE cache_key = ?", (cache_key,))
+            return None
         try:
             json.loads(payload_json)
             return payload_json
@@ -1310,9 +1368,7 @@ class LocalDatabase:
             return None
         if current_now - fetched > timedelta(hours=ttl_hours):
             return None
-        valid_payload = self._validate_or_evict_ev_chargers_json(
-            cache_key, str(row["payload_json"])
-        )
+        valid_payload = self._validate_or_evict_ev_chargers_json(cache_key, row["payload_json"])
         if valid_payload is None:
             return None
         return str(row["source"]), fetched, valid_payload
@@ -1336,9 +1392,7 @@ class LocalDatabase:
             with self._connection() as conn:
                 conn.execute("DELETE FROM cache_ev_chargers WHERE cache_key = ?", (cache_key,))
             return None
-        valid_payload = self._validate_or_evict_ev_chargers_json(
-            cache_key, str(row["payload_json"])
-        )
+        valid_payload = self._validate_or_evict_ev_chargers_json(cache_key, row["payload_json"])
         if valid_payload is None:
             return None
         return str(row["source"]), fetched, valid_payload

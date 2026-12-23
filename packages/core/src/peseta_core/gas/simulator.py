@@ -220,9 +220,15 @@ def compare_gas_tariffs(
     if consumption.current_bill_eur is not None:
         baseline_total = round_eur(consumption.current_bill_eur)
         baseline_annualized = round_eur(baseline_total * _DAYS_365 / Decimal(billing_days))
-        assumptions.append(
-            f"Importe base actual tomado del usuario (--importe-actual): {baseline_total:.2f} EUR."
-        )
+        if input_mode == "qr":
+            assumptions.append(
+                f"Importe base actual tomado directamente del QR CNMC: {baseline_total:.2f} EUR."
+            )
+        else:
+            assumptions.append(
+                f"Importe base actual tomado del usuario (--importe-actual): "
+                f"{baseline_total:.2f} EUR."
+            )
     elif baseline_tariff is not None:
         baseline_sim = simulate_gas_bill(
             tariff=baseline_tariff,

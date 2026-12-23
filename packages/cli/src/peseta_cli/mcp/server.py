@@ -601,6 +601,14 @@ def generate_cancellation_letter(
         ref_dt = date.fromisoformat(reference_date.strip()) if reference_date else None
         eff_insurer = insurer
     notice_dt = date.fromisoformat(notice_date.strip()) if notice_date else None
+    extra_warnings: list[str] = []
+    if notice_dt is not None:
+        effective_ref = ref_dt or date.today()
+        if notice_dt > effective_ref:
+            extra_warnings.append(
+                f"La fecha de aviso ({notice_dt.isoformat()}) es posterior a la fecha de "
+                f"referencia ({effective_ref.isoformat()}); revisa la fecha real de notificación."
+            )
     result, _ = run_insurance_cancellation_letter(
         insurer=eff_insurer,
         ramo=line_of_business,
@@ -622,7 +630,7 @@ def generate_cancellation_letter(
             "Plazos calculados por meses naturales conforme al art. 22 de la Ley 50/1980 (LCS).",
             "Borrador orientativo sin PII real; sustituye los marcadores entre corchetes en local.",
         ],
-        warnings=result.warnings,
+        warnings=[*result.warnings, *extra_warnings],
     )
     return response.to_safe_dict()
 

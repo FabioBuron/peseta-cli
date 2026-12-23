@@ -211,7 +211,15 @@ class BdeEuriborClient:
                 verified_at=now_dt.date(),
             )
             if self._db is not None:
-                self._db.save_euribor_cache(BDE_EURIBOR_12M_SERIES, snap, fetched_at=now_dt)
+                import logging
+                import sqlite3
+
+                try:
+                    self._db.save_euribor_cache(BDE_EURIBOR_12M_SERIES, snap, fetched_at=now_dt)
+                except sqlite3.Error as db_exc:
+                    logging.getLogger("peseta_cli.clients.bde").warning(
+                        "No se pudo guardar Euríbor 12M en caché SQLite: %s", db_exc
+                    )
             return snap, now_dt, False, []
         except (httpx.HTTPError, ValueError) as exc:
             if self._db is not None:
