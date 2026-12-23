@@ -106,6 +106,10 @@ class GasTariff(BaseModel):
     permanence_months: int = Field(default=0, ge=0)
     valid_from: date | None = None
     notes: str = ""
+    is_local_only: bool = False
+    territorial_scope: str = "nacional"
+    allowed_territories: list[str] = Field(default_factory=list)
+    allowed_provinces: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_fixed_term(self) -> "GasTariff":

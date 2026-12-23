@@ -29,6 +29,8 @@ class PvpcFetchResult(BaseModel):
     source: str
     degraded_mode: bool = False
     data_freshness: datetime | None = None
+    geo_id: int | None = None
+    geo_limit: str | None = None
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -36,10 +38,31 @@ def resolve_ree_geo(
     *,
     territory: Territory = "PENINSULA_BALEARES",
     postal_code: str | None = None,
+    explicit_territory: str | None = None,
 ) -> tuple[int, str]:
     """Mapea territorio o código postal al identificador geográfico de apidatos.ree.es."""
-    if postal_code and postal_code.strip().startswith("07"):
-        return 8743, "baleares"
+    if postal_code:
+        prefix = postal_code.strip()[:2]
+        if prefix == "07":
+            return 8743, "baleares"
+        if prefix in {"35", "38"}:
+            return 8742, "canarias"
+        if prefix == "51":
+            return 8744, "ceuta"
+        if prefix == "52":
+            return 8745, "melilla"
+    if explicit_territory:
+        norm = explicit_territory.strip().lower()
+        if "baleares" in norm or "balears" in norm:
+            return 8743, "baleares"
+        if "canarias" in norm:
+            return 8742, "canarias"
+        if "ceuta" in norm:
+            return 8744, "ceuta"
+        if "melilla" in norm:
+            return 8745, "melilla"
+        if "peninsul" in norm:
+            return 8741, "peninsular"
     if territory == "CANARIAS":
         return 8742, "canarias"
     if territory == "CEUTA":
@@ -172,12 +195,17 @@ class ReePvpcClient:
         *,
         territory: Territory = "PENINSULA_BALEARES",
         postal_code: str | None = None,
+        explicit_territory: str | None = None,
         offline: bool = False,
         now_utc: datetime | None = None,
     ) -> PvpcFetchResult:
         """Obtiene precios PVPC horarios priorizando caché SQLite y fallback limpio."""
         current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-        geo_id, geo_limit = resolve_ree_geo(territory=territory, postal_code=postal_code)
+        geo_id, geo_limit = resolve_ree_geo(
+            territory=territory,
+            postal_code=postal_code,
+            explicit_territory=explicit_territory,
+        )
         expected_hours = _expected_utc_hours(start_date, end_date)
 
         cached_map: dict[datetime, HourlyPricePoint] = {}
@@ -192,11 +220,14 @@ class ReePvpcClient:
                 source="sqlite_cache",
                 degraded_mode=False,
                 data_freshness=current_now,
+                geo_id=geo_id,
+                geo_limit=geo_limit,
             )
 
         if offline:
             return self._fallback_from_stale(
                 geo_id=geo_id,
+                geo_limit=geo_limit,
                 start_date=start_date,
                 end_date=end_date,
                 cached_map=cached_map,
@@ -232,6 +263,7 @@ class ReePvpcClient:
         if errors:
             return self._fallback_from_stale(
                 geo_id=geo_id,
+                geo_limit=geo_limit,
                 start_date=start_date,
                 end_date=end_date,
                 cached_map=fetched_map,
@@ -244,12 +276,15 @@ class ReePvpcClient:
             source="apidatos.ree.es",
             degraded_mode=False,
             data_freshness=current_now,
+            geo_id=geo_id,
+            geo_limit=geo_limit,
         )
 
     def _fallback_from_stale(
         self,
         *,
         geo_id: int,
+        geo_limit: str | None = None,
         start_date: date,
         end_date: date,
         cached_map: dict[datetime, HourlyPricePoint],
@@ -278,5 +313,7 @@ class ReePvpcClient:
             source=source,
             degraded_mode=True,
             data_freshness=freshness,
+            geo_id=geo_id,
+            geo_limit=geo_limit,
             warnings=warnings,
         )
