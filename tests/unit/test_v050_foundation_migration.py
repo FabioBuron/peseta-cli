@@ -161,8 +161,8 @@ def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path
     db_path = tmp_path / "fresh_v8.db"
     db = LocalDatabase(db_path)
 
-    assert db.get_schema_version() == 8
-    assert LocalDatabase.SCHEMA_VERSION == 8
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
+    assert LocalDatabase.SCHEMA_VERSION == 9
     assert {"cache_euribor", "cache_ev_chargers", "recent_analyses", "user_profile"}.issubset(
         db.list_tables()
     )
@@ -175,7 +175,7 @@ def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path
         "potencia_max_dc_kw",
         "margen_llegada_pct",
     }.issubset(cols)
-    assert len(PROFILE_FIELDS) == 11
+    assert len(PROFILE_FIELDS) == 17
     default_profile = UserProfile()
     assert default_profile.bateria_kwh is None
     assert default_profile.consumo_ev_kwh_100km is None
@@ -189,7 +189,7 @@ def test_v6_snapshot_migrates_idempotently_to_v7_preserving_all_data(tmp_path: P
     _create_legacy_v6_db(db_path)
 
     db = LocalDatabase(db_path)
-    assert db.get_schema_version() == 8
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert {"cache_euribor", "cache_ev_chargers", "recent_analyses"}.issubset(db.list_tables())
 
     snap = db.get_user_profile()
@@ -224,7 +224,7 @@ def test_v6_snapshot_migrates_idempotently_to_v7_preserving_all_data(tmp_path: P
     assert updated.sources["margen_llegada_pct"] == "perfil"
 
     reopened = LocalDatabase(db_path)
-    assert reopened.get_schema_version() == 8
+    assert reopened.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     reloaded = reopened.get_user_profile()
     assert reloaded.profile.territorio == "canarias"
     assert reloaded.profile.bateria_kwh == Decimal("60")

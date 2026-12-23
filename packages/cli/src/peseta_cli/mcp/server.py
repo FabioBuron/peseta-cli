@@ -231,6 +231,14 @@ def optimize_fuel_route(
     liters: float | None = None,
     consumption_l_per_100km: float | None = None,
     remaining_range_km: float | None = None,
+    tank_capacity_l: float | None = None,
+    initial_fuel_pct: float | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: list[str] | None = None,
+    exclude_brands: list[str] | None = None,
     time_value_eur_h: float = 0.0,
     verify_detour: Annotated[
         bool,
@@ -275,6 +283,14 @@ def optimize_fuel_route(
         remaining_range_km=(
             Decimal(str(remaining_range_km)) if remaining_range_km is not None else None
         ),
+        tank_capacity_l=Decimal(str(tank_capacity_l)) if tank_capacity_l is not None else None,
+        initial_fuel_pct=Decimal(str(initial_fuel_pct)) if initial_fuel_pct is not None else None,
+        reserve_margin_pct=reserve_margin_pct,
+        arrival_fuel_pct=arrival_fuel_pct,
+        exclude_low_cost=exclude_low_cost,
+        major_brands_only=major_brands_only,
+        include_brands=include_brands,
+        exclude_brands=exclude_brands,
         time_value_eur_h=Decimal(str(time_value_eur_h)),
         include_qr=False,
         offline=offline,
@@ -665,6 +681,13 @@ def save_user_profile(
     consumo_ev_kwh_100km: float | None = None,
     potencia_max_dc_kw: float | None = None,
     margen_llegada_pct: int | None = None,
+    deposito_litros: float | None = None,
+    margen_reserva_pct: int | None = None,
+    excluir_low_cost: bool | None = None,
+    solo_primeras_marcas: bool | None = None,
+    marcas_preferidas: list[str] | None = None,
+    marcas_excluidas: list[str] | None = None,
+    limpiar_marcas: bool = False,
     mcp_profile_policy: str | None = None,
 ) -> dict[str, Any]:
     """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
@@ -684,6 +707,13 @@ def save_user_profile(
             Decimal(str(potencia_max_dc_kw)) if potencia_max_dc_kw is not None else None
         ),
         margen_llegada_pct=margen_llegada_pct,
+        deposito_litros=Decimal(str(deposito_litros)) if deposito_litros is not None else None,
+        margen_reserva_pct=margen_reserva_pct,
+        excluir_low_cost=excluir_low_cost,
+        solo_primeras_marcas=solo_primeras_marcas,
+        marcas_preferidas=marcas_preferidas,
+        marcas_excluidas=marcas_excluidas,
+        limpiar_marcas=limpiar_marcas,
         mcp_profile_policy=mcp_profile_policy,
     )
     response = McpToolResponse[ProfileSnapshot](
