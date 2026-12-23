@@ -716,5 +716,219 @@ def test_rich_80_col_multistop_no_ellipsis_and_tui_pilot(
     for sz in ((80, 24), (100, 30), (120, 36)):
         asyncio.run(_run_pilot(sz))
 
+
+def test_p2_1_rich_80_col_all_three_tables_padding_and_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-1: 0/1/N paradas en 80 cols sin '…', con '+km'/'km/m' y padding derecho."""
+    import re
+
+    origin = GeoPoint(lat=36.72, lon=-4.42, label="Málaga")
+    dest = GeoPoint(lat=43.26, lon=-2.93, label="Bilbao")
+
+    res_zero = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("100.00"),
+        base_duration_min=Decimal("65.0"),
+        tank_capacity_l=Decimal("50"),
+        consumption_l_per_100km=Decimal("6.0"),
+        initial_fuel_pct=Decimal("80"),
+        candidates=[_st("Z1", "REPSOL", "45", "1.450", municipality="Antequera", extra_km="1.20")],
+    )
+    res_one = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("450.00"),
+        base_duration_min=Decimal("260.0"),
+        tank_capacity_l=Decimal("45"),
+        consumption_l_per_100km=Decimal("6.8"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=[_st("O1", "SHELL", "120", "1.399", municipality="Jaén", extra_km="0.80")],
+    )
+    res_multi = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("930.39"),
+        base_duration_min=Decimal("537.1"),
+        tank_capacity_l=Decimal("45"),
+        consumption_l_per_100km=Decimal("6.8"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=[
+            _st("M1", "E.S. EL MOLINO ATARFE I", "113.4", "1.259", municipality="Atarfe"),
+            _st("M2", "BALLENOIL", "499.6", "1.219", municipality="Valdemoro"),
+        ],
+    )
+
+    for label, res, expected_col, bad_headers in (
+        ("0-stop", res_zero, "+km", ("Neto│", "Neto┃")),
+        ("1-stop", res_one, "+km/m", ("Ahorro│", "Ahorro┃")),
+        ("multi", res_multi, "+km", ("Coste│", "Coste┃")),
+    ):
+        rec = Console(width=80, record=True, force_terminal=False)
+        monkeypatch.setattr("rich.console.Console", lambda *a, _c=rec, **k: _c)
+        _print_fuel_summary(
+            FuelOptimizationBundle(
+                result=res,
+                scenario_label=label,
+                all_candidates=[],
+                qr_unicode=None,
+            )
+        )
+        rendered = rec.export_text()
+        assert "…" not in rendered, f"Ellipsis found in {label}:\n{rendered}"
+        assert expected_col in rendered, f"Missing {expected_col} in {label}:\n{rendered}"
+        assert re.search(r"\+\d+\.\dk\b", rendered) is None, f"Old +X.Yk label in {label}"
+        for line in rendered.splitlines():
+            assert len(line.rstrip()) <= 80, f"Line > 80 cols in {label}: {line!r}"
+        for bad in bad_headers:
+            assert bad not in rendered, f"Missing right padding ({bad}) in {label}:\n{rendered}"
+
+
+def test_p2_2_valhalla_cold_and_warm_cache_produce_identical_stops(
+    tmp_path: Path,
+) -> None:
+    """P2-2: polilínea curva >1000 pts produce paradas idénticas en frío y caché caliente."""
+    import math
+
+    db = LocalDatabase(tmp_path / "p2_2.db")
+    poly = [
+        (
+            36.72 + (i / 1200.0) * 6.54 + 0.08 * math.sin(i / 80.0),
+            -4.42 + (i / 1200.0) * 1.49 + 0.12 * math.cos(i / 95.0),
+        )
+        for i in range(1201)
+    ]
+    encoded = _encode_polyline6(poly)
+
+    def val_handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200,
+            json={
+                "trip": {
+                    "summary": {"length": 930.39, "time": 32226.0, "has_ferry": False},
+                    "legs": [{"summary": {"has_ferry": False}, "maneuvers": [], "shape": encoded}],
+                }
+            },
+        )
+
+    st_list = [
+        MitecoStation(
+            station_id="C1",
+            rotulo="REPSOL",
+            municipality="Atarfe",
+            province="Granada",
+            address="A-92",
+            schedule="24H",
+            lat=poly[147][0] + 0.004,
+            lon=poly[147][1] - 0.003,
+            prices={"G95E5": Decimal("1.259")},
+        ),
+        MitecoStation(
+            station_id="C2",
+            rotulo="BALLENOIL",
+            municipality="Valdemoro",
+            province="Madrid",
+            address="A-4",
+            schedule="24H",
+            lat=poly[643][0] - 0.003,
+            lon=poly[643][1] + 0.004,
+            prices={"G95E5": Decimal("1.219")},
+        ),
+    ]
+
+    class _FakeMiteco(MitecoClient):
+        def fetch_stations_for_corridor(
+            self,
+            polyline: Any,
+            fuel_type: Any,
+            *,
+            offline: bool = False,
+            now_utc: datetime | None = None,
+        ) -> MitecoFetchResult:
+            del polyline, fuel_type, offline, now_utc
+            return MitecoFetchResult(
+                stations=st_list,
+                source="miteco_fake",
+                degraded_mode=False,
+                data_freshness=datetime(2026, 12, 23, 8, 0, tzinfo=UTC),
+            )
+
+    with httpx.Client(transport=httpx.MockTransport(val_handler)) as val_hc:
+        cold = run_fuel_optimization(
+            origin=f"{poly[0][0]},{poly[0][1]}",
+            destination=f"{poly[-1][0]},{poly[-1][1]}",
+            fuel_type="G95E5",
+            tank_capacity_l=Decimal("45"),
+            consumption_l_per_100km=Decimal("6.8"),
+            initial_fuel_pct=Decimal("40"),
+            reserve_margin_pct=15,
+            arrival_fuel_pct=15,
+            include_qr=False,
+            db=db,
+            valhalla_url="https://valhalla.test",
+            valhalla_http_client=val_hc,
+            miteco_client=_FakeMiteco(db=db),
+            use_profile=False,
+        )
+        warm = run_fuel_optimization(
+            origin=f"{poly[0][0]},{poly[0][1]}",
+            destination=f"{poly[-1][0]},{poly[-1][1]}",
+            fuel_type="G95E5",
+            tank_capacity_l=Decimal("45"),
+            consumption_l_per_100km=Decimal("6.8"),
+            initial_fuel_pct=Decimal("40"),
+            reserve_margin_pct=15,
+            arrival_fuel_pct=15,
+            include_qr=False,
+            db=db,
+            valhalla_url="https://valhalla.test",
+            valhalla_http_client=val_hc,
+            miteco_client=_FakeMiteco(db=db),
+            use_profile=False,
+        )
+
+    assert cold.result.total_liters_filled == warm.result.total_liters_filled
+    assert cold.result.total_trip_net_cost_eur == warm.result.total_trip_net_cost_eur
+    assert [
+        (s.station_id, s.distance_from_origin_km, s.liters_filled, s.net_cost_eur)
+        for s in cold.result.stops
+    ] == [
+        (s.station_id, s.distance_from_origin_km, s.liters_filled, s.net_cost_eur)
+        for s in warm.result.stops
+    ]
+
+
+def test_p2_3_multistop_savings_total_equals_sum_of_stops() -> None:
+    """P2-3: sum(s.estimated_savings_eur) == total_estimated_savings_eur sin ±0.01."""
+    res = optimize_fuel_multistop(
+        origin=GeoPoint(lat=36.72, lon=-4.42, label="Málaga"),
+        destination=GeoPoint(lat=43.26, lon=-2.93, label="Bilbao"),
+        fuel_type="G95E5",
+        base_distance_km=Decimal("930.39"),
+        base_duration_min=Decimal("537.1"),
+        tank_capacity_l=Decimal("45"),
+        consumption_l_per_100km=Decimal("6.8"),
+        initial_fuel_pct=Decimal("40"),
+        reserve_margin_pct=15,
+        arrival_fuel_pct=15,
+        corridor_avg_price_eur_l=Decimal("1.4702"),
+        candidates=[
+            _st("S1", "REPSOL", "113.4", "1.259", municipality="Atarfe", extra_km="1.18"),
+            _st("S2", "SHELL", "499.2", "1.229", municipality="Valdemoro", extra_km="1.93"),
+        ],
+    )
+    assert res.is_multistop is True
+    stops_savings_sum = sum((s.estimated_savings_eur for s in res.stops), Decimal("0.00"))
+    stops_fuel_sum = sum((s.refuel_cost_eur for s in res.stops), Decimal("0.00"))
+    stops_net_sum = sum((s.net_cost_eur for s in res.stops), Decimal("0.00"))
+    assert stops_savings_sum == res.total_estimated_savings_eur
+    assert stops_fuel_sum == res.total_trip_fuel_cost_eur
+    assert stops_net_sum == res.total_trip_net_cost_eur
+
     # También comprobar que el JSON valida contra el modelo Pydantic
     FuelRouteOptimizationResult.model_validate_json(res.model_dump_json())
