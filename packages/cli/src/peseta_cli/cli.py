@@ -616,23 +616,29 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
         f"Anualizado{proj}: [bold]{report.baseline_annualized_eur:.2f} EUR/año[/bold]"
     )
 
-    table = Table(title="Comparativa 2.0TD (catálogo CNMC + PVPC)")
-    table.add_column("#", justify="right")
-    table.add_column("Comercializadora")
-    table.add_column("Tarifa")
-    table.add_column("Modalidad")
-    table.add_column("Perm.", justify="right")
-    table.add_column("Periodo (EUR)", justify="right")
-    table.add_column("Anual (EUR)", justify="right")
-    table.add_column("Ahorro/año", justify="right")
+    table = Table(title="Comparativa 2.0TD (catálogo CNMC + PVPC)", padding=(0, 1))
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Comerc.", overflow="fold")
+    table.add_column("Tarifa", overflow="fold")
+    table.add_column("Modo", overflow="fold")
+    table.add_column("Perm", justify="right", no_wrap=True)
+    table.add_column("Per.€", justify="right", no_wrap=True)
+    table.add_column("Año €", justify="right", no_wrap=True)
+    table.add_column("Ahorro", justify="right", no_wrap=True)
 
+    mode_labels = {
+        "fixed_24h": "Fija 24h",
+        "three_periods": "3 tramos",
+        "indexed": "Indexada",
+        "pvpc": "PVPC",
+    }
     for item in report.comparisons:
         perm_txt = f"{item.permanence_months}m" if item.permanence_months > 0 else "No"
         table.add_row(
             str(item.rank),
             item.marketer,
             item.tariff_name,
-            item.mode,
+            mode_labels.get(item.mode, item.mode),
             perm_txt,
             f"{item.simulated_total_eur:.2f}",
             f"{item.annualized_eur:.2f}",
@@ -686,6 +692,17 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
             f"  Coste cambio (RD 1955/2000): {popt.change_cost_eur:.2f} EUR · "
             f"Impacto: {popt.annual_savings_eur:+.2f} EUR/año · {pb_line}"
         )
+        if popt.reference_tariff_name:
+            reg_txt = (
+                f" (en tarifa regulada PVPC: {popt.regulated_annual_savings_eur:+.2f} EUR/año)"
+                if popt.regulated_annual_savings_eur is not None
+                else ""
+            )
+            console.print(
+                f"  Base potencia: {popt.reference_tariff_name} "
+                f"({popt.power_p1_eur_kw_year:.2f}/{popt.power_p2_eur_kw_year:.2f} €/kW·año)"
+                f"{reg_txt}"
+            )
     if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
         sim_best = out.best_simulation
         vb_extra = ""
@@ -1365,9 +1382,14 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         table.add_column("Ahorro", justify="right", no_wrap=True)
 
         for stop in res.stops:
+            leg_tag = (
+                "[Ida] "
+                if stop.leg_direction == "outbound"
+                else ("[Vuelta] " if stop.leg_direction == "return" else "")
+            )
             table.add_row(
                 str(stop.rank),
-                stop.rotulo,
+                f"{leg_tag}{stop.rotulo}",
                 stop.municipality,
                 f"{stop.price_eur_l:.3f}",
                 f"+{stop.extra_km:.1f}/{stop.extra_min:.0f}m",
@@ -1378,6 +1400,11 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
 
         if res.best_stop is not None:
             best = res.best_stop
+            best_leg = (
+                "[Ida] "
+                if best.leg_direction == "outbound"
+                else ("[Vuelta] " if best.leg_direction == "return" else "")
+            )
             lit_note = f" · {best.liters_filled:.1f} L" if best.liters_filled is not None else ""
             dep_note = (
                 f" ({best.arrival_fuel_pct:.0f}%->{best.departure_fuel_pct:.0f}%)"
@@ -1385,13 +1412,13 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
                 else ""
             )
             console.print(
-                f"[bold green]Parada óptima:[/bold green] {best.rotulo} ({best.municipality})"
-                f"{lit_note}{dep_note} · "
+                f"[bold green]Parada óptima:[/bold green] {best_leg}{best.rotulo} "
+                f"({best.municipality}){lit_note}{dep_note} · "
                 f"Coste neto {best.net_cost_eur:.2f} EUR · "
                 f"Ahorro {best.estimated_savings_eur:+.2f} EUR"
             )
-            console.print(f"Google Maps: {best.google_maps_url}")
-            console.print(f"Apple Maps:  {best.apple_maps_url}")
+            console.print(f"Google Maps: {res.google_maps_itinerary_url or best.google_maps_url}")
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url or best.apple_maps_url}")
 
     for warning in res.warnings:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
@@ -1705,6 +1732,35 @@ def _execute_fuel(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _format_ev_station_label(
+    operator: str,
+    name: str,
+    municipality: str,
+    leg_direction: str | None,
+) -> str:
+    """Formatea etiqueta de cargador EV evitando duplicar el operador y marcando Ida/Vuelta."""
+    loc_str = f" ({municipality})" if municipality else ""
+    op_clean = operator.strip()
+    op_head = op_clean.lower().split()[0] if op_clean else ""
+    name_low = name.lower()
+    leg_tag = (
+        "[Ida] "
+        if leg_direction == "outbound"
+        else ("[Vuelta] " if leg_direction == "return" else "")
+    )
+    if op_clean and (op_clean.lower() in name_low or (op_head and op_head in name_low)):
+        return f"{leg_tag}{name}{loc_str}"
+    return f"{leg_tag}{op_clean}: {name}{loc_str}" if op_clean else f"{leg_tag}{name}{loc_str}"
+
+
+def _short_ev_source(price_source: str) -> str:
+    if price_source == "reve_live":
+        return "reve"
+    if price_source == "cpo_curated":
+        return "cpo"
+    return price_source
+
+
 def _print_ev_summary(
     bundle: "EvRouteOptimizationBundle",
     *,
@@ -1737,42 +1793,36 @@ def _print_ev_summary(
             f"(tiempo total {res.total_trip_duration_min:.0f} min)."
         )
     elif res.stops_required >= 2:
-        table = Table(title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)")
-        table.add_column("#", justify="right")
-        table.add_column("km", justify="right")
-        table.add_column("Operador / Estación")
-        table.add_column("Potencia (ef.)", justify="right")
-        table.add_column("SoC (lleg→sal)", justify="right")
-        table.add_column("kWh", justify="right")
-        table.add_column("Carga+Desvío", justify="right")
-        table.add_column("Precio", justify="right")
-        table.add_column("Coste neto", justify="right")
-        table.add_column("Origen precio")
+        table = Table(
+            title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)",
+            padding=(0, 1),
+        )
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("km", justify="right", no_wrap=True)
+        table.add_column("Estación", overflow="fold")
+        table.add_column("kW", justify="right", no_wrap=True)
+        table.add_column("SoC", justify="right", no_wrap=True)
+        table.add_column("kWh", justify="right", no_wrap=True)
+        table.add_column("Min", justify="right", no_wrap=True)
+        table.add_column("€/kWh", justify="right", no_wrap=True)
+        table.add_column("Neto", justify="right", no_wrap=True)
+        table.add_column("Fuente", overflow="fold")
 
         for stop in res.planned_stops:
-            loc_str = f" ({stop.municipality})" if stop.municipality else ""
-            op_head = stop.operator.lower().split()[0] if stop.operator.strip() else ""
-            leg_tag = (
-                "[Ida] "
-                if stop.leg_direction == "outbound"
-                else ("[Vuelta] " if stop.leg_direction == "return" else "")
-            )
-            station_label = (
-                f"{leg_tag}{stop.name}{loc_str}"
-                if op_head and op_head in stop.name.lower()
-                else f"{leg_tag}{stop.operator}: {stop.name}{loc_str}"
+            station_label = _format_ev_station_label(
+                stop.operator, stop.name, stop.municipality, stop.leg_direction
             )
             table.add_row(
                 str(stop.rank),
                 f"{stop.distance_from_origin_km:.0f}",
                 station_label,
-                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
-                f"{stop.arrival_soc_pct:.0f}%→{stop.target_soc_pct:.0f}%",
+                f"{stop.max_power_kw:.0f}({stop.effective_power_kw:.0f})",
+                f"{stop.arrival_soc_pct:.0f}→{stop.target_soc_pct:.0f}%",
                 f"{stop.energy_added_kwh:.1f}",
-                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
-                f"{stop.price_eur_kwh:.2f} EUR/kWh",
-                f"{stop.net_cost_eur:.2f} EUR",
-                stop.price_source,
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f}",
+                f"{stop.price_eur_kwh:.2f}",
+                f"{stop.net_cost_eur:.2f}€",
+                _short_ev_source(stop.price_source),
             )
         console.print(table)
         console.print(
@@ -1789,42 +1839,48 @@ def _print_ev_summary(
         if res.apple_maps_itinerary_url:
             console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
     else:
-        table = Table(title="Top cargadores rápidos DC (1 parada, ordenados por coste neto)")
-        table.add_column("#", justify="right")
-        table.add_column("Operador / Estación")
-        table.add_column("Potencia (ef.)", justify="right")
-        table.add_column("Precio", justify="right")
-        table.add_column("kWh", justify="right")
-        table.add_column("Carga+Desvío", justify="right")
-        table.add_column("Coste neto", justify="right")
-        table.add_column("Origen precio")
+        table = Table(
+            title="Top cargadores rápidos DC (1 parada, coste neto)",
+            padding=(0, 1),
+        )
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("Estación", overflow="fold")
+        table.add_column("kW", justify="right", no_wrap=True)
+        table.add_column("€/kWh", justify="right", no_wrap=True)
+        table.add_column("kWh", justify="right", no_wrap=True)
+        table.add_column("Min", justify="right", no_wrap=True)
+        table.add_column("Neto", justify="right", no_wrap=True)
+        table.add_column("Fuente", overflow="fold")
 
         for stop in res.stops:
-            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            station_label = _format_ev_station_label(
+                stop.operator, stop.name, stop.municipality, stop.leg_direction
+            )
             table.add_row(
                 str(stop.rank),
-                f"{stop.operator}: {stop.name}{loc_str}",
-                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
-                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                station_label,
+                f"{stop.max_power_kw:.0f}({stop.effective_power_kw:.0f})",
+                f"{stop.price_eur_kwh:.2f}",
                 f"{stop.energy_added_kwh:.1f}",
-                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
-                f"{stop.net_cost_eur:.2f} EUR",
-                stop.price_source,
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f}",
+                f"{stop.net_cost_eur:.2f}€",
+                _short_ev_source(stop.price_source),
             )
         console.print(table)
 
         if res.best_stop is not None:
             best = res.best_stop
+            best_label = _format_ev_station_label(best.operator, best.name, "", best.leg_direction)
             console.print(
-                f"[bold green]Parada EV óptima:[/bold green] {best.operator} — {best.name} · "
+                f"[bold green]Parada EV óptima:[/bold green] {best_label} · "
                 f"Llega {best.arrival_soc_pct:.0f}% -> carga hasta {best.target_soc_pct:.0f}% "
                 f"(+{best.energy_added_kwh:.1f} kWh en {best.charging_min:.0f} min, "
                 f"desvío +{best.extra_km:.1f} km / +{best.extra_min:.0f} min) · "
                 f"Coste neto {best.net_cost_eur:.2f} EUR · "
                 f"Duración total {res.total_trip_duration_min:.0f} min"
             )
-            console.print(f"Google Maps: {best.google_maps_url}")
-            console.print(f"Apple Maps:  {best.apple_maps_url}")
+            console.print(f"Google Maps: {res.google_maps_itinerary_url or best.google_maps_url}")
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url or best.apple_maps_url}")
 
     comp = res.combustion_comparison
     comp_title = (
@@ -3352,16 +3408,23 @@ def _print_telco_summary(out: Any) -> None:
     )
     console.print(Panel("\n".join(summary_lines), title="Resumen Telco — peseta"))
 
-    table = Table(title=f"Top {len(out.top_combinations)} combinaciones (IVA incl.)")
-    table.add_column("#", justify="right")
-    table.add_column("Estrategia")
-    table.add_column("Operadores")
-    table.add_column("Fibra / Base")
-    table.add_column("1er año (€)", justify="right")
-    table.add_column("Def. €/mes", justify="right")
-    table.add_column("Def. €/año", justify="right")
-    table.add_column("Perm.", justify="right")
+    table = Table(
+        title=f"Top {len(out.top_combinations)} combinaciones (IVA incl.)", padding=(0, 1)
+    )
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Tipo", overflow="fold")
+    table.add_column("Oper.", overflow="fold")
+    table.add_column("Fibra / Base", overflow="fold")
+    table.add_column("1º año", justify="right", no_wrap=True)
+    table.add_column("€/mes", justify="right", no_wrap=True)
+    table.add_column("€/año", justify="right", no_wrap=True)
+    table.add_column("Perm", justify="right", no_wrap=True)
 
+    compact_strategies = {
+        "convergent_single": "Convergente",
+        "unbundled_single": "1 oper.",
+        "multi_operator_split": "Multioper.",
+    }
     for idx, combo in enumerate(out.top_combinations, start=1):
         base_txt = (
             f"{combo.fiber_offer.operator} {combo.fiber_offer.tariff_name}"
@@ -3372,7 +3435,7 @@ def _print_telco_summary(out: Any) -> None:
             base_txt += f" (+fijo {combo.landline_addon_eur_month:.2f}€)"
         table.add_row(
             str(idx),
-            combo.strategy_label,
+            compact_strategies.get(combo.strategy, combo.strategy_label),
             ", ".join(combo.operators),
             base_txt,
             f"{combo.first_year_total_eur:.2f}",
@@ -3383,12 +3446,12 @@ def _print_telco_summary(out: Any) -> None:
     console.print(table)
 
     if best.line_assignments:
-        lines_table = Table(title="Desglose de líneas móviles en la opción #1")
-        lines_table.add_column("Línea", justify="right")
-        lines_table.add_column("GB mín.", justify="right")
-        lines_table.add_column("Operador / Oferta")
-        lines_table.add_column("Tipo")
-        lines_table.add_column("€/mes", justify="right")
+        lines_table = Table(title="Desglose de líneas móviles en la opción #1", padding=(0, 1))
+        lines_table.add_column("L", justify="right", no_wrap=True)
+        lines_table.add_column("GB", justify="right", no_wrap=True)
+        lines_table.add_column("Operador / Oferta", overflow="fold")
+        lines_table.add_column("Tipo", overflow="fold")
+        lines_table.add_column("€/mes", justify="right", no_wrap=True)
         allocation_labels = {
             "included_in_bundle": "Incluida en pack",
             "convergent_extra_line": "Adicional pack",

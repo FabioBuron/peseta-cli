@@ -51,6 +51,8 @@ class PowerOptimizationResult(BaseModel):
     action: PowerAction
     power_p1_eur_kw_year: Decimal
     power_p2_eur_kw_year: Decimal
+    reference_tariff_name: str = ""
+    regulated_annual_savings_eur: Decimal | None = None
     annual_savings_eur: Decimal
     hookup_fee_eur: Decimal = _CENT_ZERO
     access_rights_eur: Decimal = _CENT_ZERO
@@ -83,6 +85,9 @@ def optimize_contracted_power(
     territory: Territory = "PENINSULA_BALEARES",
     reference_date: date | None = None,
     safety_margin_pct: Decimal | None = None,
+    reference_tariff_name: str = "",
+    regulated_power_p1_eur_kw_year: Decimal | None = None,
+    regulated_power_p2_eur_kw_year: Decimal | None = None,
     min_power_kw: Decimal = _MIN_POWER_KW,
     max_power_kw: Decimal = _MAX_POWER_KW,
 ) -> PowerOptimizationResult:
@@ -135,6 +140,21 @@ def optimize_contracted_power(
     annual_savings = round_eur(
         gross_savings * (Decimal("1") + rules.iee_rate) * (Decimal("1") + vat_rate)
     )
+    reg_annual_savings: Decimal | None = None
+    if (
+        regulated_power_p1_eur_kw_year is not None
+        and regulated_power_p2_eur_kw_year is not None
+        and (
+            regulated_power_p1_eur_kw_year != power_p1_eur_kw_year
+            or regulated_power_p2_eur_kw_year != power_p2_eur_kw_year
+        )
+    ):
+        reg_gross = (current_p1_kw - rec_p1) * regulated_power_p1_eur_kw_year + (
+            current_p2_kw - rec_p2
+        ) * regulated_power_p2_eur_kw_year
+        reg_annual_savings = round_eur(
+            reg_gross * (Decimal("1") + rules.iee_rate) * (Decimal("1") + vat_rate)
+        )
 
     hookup_fee = _CENT_ZERO
     access_fee = _CENT_ZERO
@@ -169,15 +189,26 @@ def optimize_contracted_power(
         payback_months = None
 
     confidence: PowerConfidence = "exact" if granularity == "quarter_hourly" else "orientativo"
+    p_rates = f"({power_p1_eur_kw_year:.2f}/{power_p2_eur_kw_year:.2f} €/kW·año)"
+    tariff_ref_txt = (
+        f"{reference_tariff_name} {p_rates}"
+        if reference_tariff_name
+        else f"tarifa de referencia {p_rates}"
+    )
+    reg_note = (
+        f" Equivalente en tarifa regulada PVPC: {reg_annual_savings:+.2f} EUR/año."
+        if reg_annual_savings is not None
+        else ""
+    )
     assumptions: list[str] = [
         (
             f"Optimización P1/P2 en escalones de 0,1 kW con margen de seguridad "
             f"{effective_margin:.1f}% sobre picos observados ({granularity}, {distributor})."
         ),
         (
-            f"Ahorro anual valorado con peajes/cargos de la tarifa de referencia, "
+            f"Ahorro anual valorado con peajes/cargos de {tariff_ref_txt}, "
             f"IEE ({(rules.iee_rate * _HUNDRED):.2f}%) e impuesto indirecto "
-            f"({(vat_rate * _HUNDRED):.0f}%)."
+            f"({(vat_rate * _HUNDRED):.0f}%).{reg_note}"
         ),
     ]
     warnings: list[str] = []
@@ -246,6 +277,8 @@ def optimize_contracted_power(
         action=action,
         power_p1_eur_kw_year=power_p1_eur_kw_year,
         power_p2_eur_kw_year=power_p2_eur_kw_year,
+        reference_tariff_name=reference_tariff_name,
+        regulated_annual_savings_eur=reg_annual_savings,
         annual_savings_eur=annual_savings,
         hookup_fee_eur=hookup_fee,
         access_rights_eur=access_fee,

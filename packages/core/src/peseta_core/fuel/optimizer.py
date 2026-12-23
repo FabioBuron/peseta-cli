@@ -110,6 +110,8 @@ def _build_ranked_stop(
     arrival_fuel_pct: Decimal | None = None,
     departure_fuel_pct: Decimal | None = None,
     refuel_time_min: Decimal | None = None,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
 ) -> tuple[RankedFuelStop, str]:
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)
     detour_fuel_l = ((cand.extra_km / _HUNDRED) * consumption_l_per_100km).quantize(
@@ -134,8 +136,17 @@ def _build_ranked_stop(
         liters_filled_field = None
         refuel_time_field = None
 
-    google_url = build_google_maps_dir_url(origin, destination, stop_point)
-    apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+    if round_trip and round_trip_turnaround is not None:
+        rt_wps = (
+            (stop_point, round_trip_turnaround)
+            if cand.leg_direction != "return"
+            else (round_trip_turnaround, stop_point)
+        )
+        google_url = build_google_maps_multistop_url(origin, origin, rt_wps)
+        apple_url, apple_warning = build_apple_maps_multistop_url(origin, origin, rt_wps)
+    else:
+        google_url = build_google_maps_dir_url(origin, destination, stop_point)
+        apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
     return (
         RankedFuelStop(
             rank=rank,
@@ -255,6 +266,8 @@ def _reconstruct_decimal_plan(
     consumption_l_per_100km: Decimal,
     time_value_eur_h: Decimal,
     avg_price: Decimal,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
 ) -> tuple[list[RankedFuelStop], Decimal, Decimal, Decimal, Decimal, Decimal, list[str]]:
     """Reconstruye y verifica al céntimo en Decimal la secuencia óptima de paradas."""
     stops: list[RankedFuelStop] = []
@@ -335,6 +348,8 @@ def _reconstruct_decimal_plan(
             arrival_fuel_pct=arr_pct,
             departure_fuel_pct=dep_pct,
             refuel_time_min=_REFUEL_STOP_MIN,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
         )
         if apple_warn not in warnings:
             warnings.append(apple_warn)
@@ -474,6 +489,8 @@ def optimize_fuel_multistop(
                     time_value_eur_h=time_value_eur_h,
                     avg_price=avg_price,
                     multistop_tank_mode=False,
+                    round_trip=round_trip,
+                    round_trip_turnaround=round_trip_turnaround,
                 )
                 if apple_warn not in warnings:
                     warnings.append(apple_warn)
@@ -607,6 +624,8 @@ def optimize_fuel_multistop(
             arrival_fuel_pct=arr_pct,
             departure_fuel_pct=dep_pct,
             refuel_time_min=_REFUEL_STOP_MIN,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
         )
         single_stop_plans.append((stop_obj, apple_warn))
 
@@ -861,6 +880,8 @@ def optimize_fuel_multistop(
         consumption_l_per_100km=consumption_l_per_100km,
         time_value_eur_h=time_value_eur_h,
         avg_price=avg_price,
+        round_trip=round_trip,
+        round_trip_turnaround=round_trip_turnaround,
     )
     warnings.extend(plan_warnings)
     if APPLE_MAPS_MULTISTOP_WARNING not in warnings:
@@ -1090,6 +1111,8 @@ def optimize_fuel_stops(
             time_value_eur_h=time_value_eur_h,
             avg_price=avg_price,
             multistop_tank_mode=False,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
         )
         if apple_warning not in warnings:
             warnings.append(apple_warning)
