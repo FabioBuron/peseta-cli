@@ -28,8 +28,10 @@ from peseta_cli.services.fuel import (
     _parse_direct_coords,
     _photon_geocode,
     _public_user_agent,
+    _resolve_maps_route_inputs,
+    _ResolvedEndpoint,
     _signed_offset_on_polyline,
-    _valhalla_public_route,
+    _valhalla_public_route_with_tolls,
     _ValhallaRateLimitedError,
     _validate_http_base_url,
     expand_maps_short_url,
@@ -46,7 +48,13 @@ from peseta_core.ev import (
 )
 from peseta_core.ev.optimizer import _deduplicate_ev_candidates
 from peseta_core.fiscal.rules import round_eur
-from peseta_core.fuel import FuelError, GeoPoint, parse_maps_url
+from peseta_core.fuel import (
+    FuelError,
+    GeoPoint,
+    parse_maps_url,
+    sanitize_maps_location_label,
+)
+from peseta_core.maps_url import looks_like_maps_url, validate_maps_url_security
 from peseta_core.privacy import assert_no_pii
 
 if TYPE_CHECKING:
@@ -361,6 +369,8 @@ def _valhalla_route_with_ev_stops(
     waypoints: Sequence[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
 ) -> tuple[Decimal, Decimal]:
     """Ejecuta POST /route con 1..N paradas EV `break` y `preferred_side='same'`."""
     import httpx
@@ -391,6 +401,14 @@ def _valhalla_route_with_ev_stops(
         *mid_locs,
         {"lat": dest.lat, "lon": dest.lon},
     ]
+    body: dict[str, object] = {
+        "locations": locations,
+        "costing": "auto",
+        "units": "kilometers",
+        "directions_options": {"units": "kilometers"},
+    }
+    if avoid_tolls:
+        body["costing_options"] = {"auto": {"use_tolls": 0}}
     try:
         resp = client.post(
             f"{valhalla_base_url}/route",
@@ -399,12 +417,7 @@ def _valhalla_route_with_ev_stops(
                 "X-Client-Id": "peseta-cli",
                 "Content-Type": "application/json",
             },
-            json={
-                "locations": locations,
-                "costing": "auto",
-                "units": "kilometers",
-                "directions_options": {"units": "kilometers"},
-            },
+            json=body,
         )
         if resp.status_code == 429:
             raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
@@ -445,10 +458,18 @@ def _valhalla_route_with_ev_stop(
     waypoints: Sequence[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
 ) -> tuple[Decimal, Decimal]:
     """Ejecuta POST /route con una parada EV `break` y `preferred_side='same'`."""
     return _valhalla_route_with_ev_stops(
-        origin, (stop,), dest, waypoints, valhalla_base_url, client
+        origin,
+        (stop,),
+        dest,
+        waypoints,
+        valhalla_base_url,
+        client,
+        avoid_tolls=avoid_tolls,
     )
 
 
@@ -489,6 +510,7 @@ def _verify_top_ev_candidates_with_valhalla(
 
     by_id = {c.charger_id: c for c in all_candidates}
     wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
 
     # Itinerario multi-parada (>=2): verificar paradas planificadas en una llamada Valhalla
     if pre_res.stops_required >= 2 and pre_res.planned_stops:
@@ -498,7 +520,7 @@ def _verify_top_ev_candidates_with_valhalla(
         if len(planned_cands) != len(pre_res.planned_stops):
             return all_candidates, 0, False, []
         multi_key = (
-            f"ev_detour_multi:{safe_valhalla_url}:"
+            f"ev_detour_multi:{safe_valhalla_url}:{tolls_tag}:"
             f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
             f"{','.join(c.charger_id for c in planned_cands)}|"
             f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
@@ -517,6 +539,7 @@ def _verify_top_ev_candidates_with_valhalla(
                     wp_pts,
                     safe_valhalla_url,
                     client,
+                    avoid_tolls=request.avoid_tolls,
                 )
                 db.save_route_cache(multi_key, tot_km, tot_min, [])
             except _ValhallaRateLimitedError:
@@ -602,7 +625,7 @@ def _verify_top_ev_candidates_with_valhalla(
     try:
         for idx, cand in enumerate(all_feasible[:max_calls]):
             detour_key = (
-                f"ev_detour:{safe_valhalla_url}:"
+                f"ev_detour:{safe_valhalla_url}:{tolls_tag}:"
                 f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
                 f"{cand.charger_id}|"
                 f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
@@ -621,6 +644,7 @@ def _verify_top_ev_candidates_with_valhalla(
                         wp_pts,
                         safe_valhalla_url,
                         client,
+                        avoid_tolls=request.avoid_tolls,
                     )
                     live_calls += 1
                     db.save_route_cache(detour_key, tot_km, tot_min, [])
@@ -702,8 +726,8 @@ def _persist_recent_ev_analysis(
     result: EvRouteOptimizationResult,
 ) -> None:
     """Persiste un resumen compacto cero-PII en `recent_analyses` (vertical `ruta`)."""
-    orig_lbl = result.origin.label or "Origen"
-    dest_lbl = result.destination.label or "Destino"
+    orig_lbl = sanitize_maps_location_label(result.origin.label, fallback="Origen")
+    dest_lbl = sanitize_maps_location_label(result.destination.label, fallback="Destino")
     comp = result.combustion_comparison
     summary_label = (
         f"EV {orig_lbl} -> {dest_lbl} ({result.stops_required} parada(s), "
@@ -748,6 +772,8 @@ def run_ev_route_optimization(
     soc_inicial_pct: Decimal = _DEFAULT_EV_SOC_INICIAL_PCT,
     margen_llegada_pct: int | None = None,
     valor_tiempo_eur_h: Decimal = Decimal("0.00"),
+    round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     include_qr: bool = True,
     offline: bool = False,
     use_profile: bool = True,
@@ -797,6 +823,8 @@ def run_ev_route_optimization(
             soc_inicial_pct=soc_inicial_pct,
             margen_llegada_pct=eff_margen,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            avoid_tolls=bool(avoid_tolls),
             home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
             combustion_fuel_type=cpo_catalog.default_combustion_fuel_type,
             combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -861,23 +889,51 @@ def run_ev_route_optimization(
         str(margen_llegada_pct if margen_llegada_pct is not None else prof.margen_llegada_pct)
     )
 
-    effective_url = maps_url
-    if effective_url is not None:
-        effective_url = expand_maps_short_url(effective_url, http_client=expand_http_client)
-        parse_maps_url(effective_url)
+    if offline:
+        for maybe_url in (maps_url, origin, destination):
+            if maybe_url and looks_like_maps_url(maybe_url):
+                validate_maps_url_security(maybe_url, allow_shorteners=True, allow_consent=True)
+        origin_ep = _ResolvedEndpoint(query=origin or "", coords=None)
+        dest_ep = _ResolvedEndpoint(query=destination or "", coords=None)
+        wp_eps = [_ResolvedEndpoint(query=w, coords=None) for w in (waypoints or [])]
+        url_avoid_tolls: bool | None = None
+        maps_assumptions: list[str] = []
+        maps_warnings: list[str] = []
+    else:
+        origin_ep, dest_ep, wp_eps, url_avoid_tolls, maps_assumptions, maps_warnings = (
+            _resolve_maps_route_inputs(
+                origin=origin,
+                destination=destination,
+                waypoints=waypoints or [],
+                maps_url=maps_url,
+                profile=prof,
+                expand_http_client=expand_http_client,
+            )
+        )
+    extra_assumptions.extend(maps_assumptions)
+
+    if avoid_tolls is not None:
+        resolved_avoid_tolls = avoid_tolls
+    elif url_avoid_tolls is True:
+        resolved_avoid_tolls = True
+        extra_assumptions.append("Evitación de peajes heredada del enlace de Maps.")
+    else:
+        resolved_avoid_tolls = prof.evitar_peajes if use_profile else False
 
     try:
         request = EvRouteRequest(
-            origin=origin,
-            destination=destination,
-            waypoints=waypoints or [],
-            maps_url=effective_url,
+            origin=origin_ep.query if origin_ep.query else origin,
+            destination=dest_ep.query if dest_ep.query else destination,
+            waypoints=[wp.query for wp in wp_eps],
+            maps_url=None if origin_ep.query and dest_ep.query else maps_url,
             bateria_kwh=resolved_bateria,
             consumo_ev_kwh_100km=resolved_consumo,
             potencia_max_dc_kw=resolved_potencia,
             soc_inicial_pct=soc_inicial_pct,
             margen_llegada_pct=resolved_margen,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            avoid_tolls=resolved_avoid_tolls,
         )
     except ValueError as exc:
         raise EvRouteError(str(exc), code="INVALID_EV_PARAMS") from exc
@@ -906,73 +962,118 @@ def run_ev_route_optimization(
     ).strip() or _PUBLIC_GEOCODER_BASE
     safe_geocoder_url = _validate_http_base_url(effective_geocoder, "PESETA_GEOCODER_URL")
 
-    warnings: list[str] = []
-    origin_str, dest_str, waypoints_str = _resolve_ev_endpoints(
-        request=request,
-        expand_http_client=expand_http_client,
-        initial_warnings=warnings,
-    )
+    warnings: list[str] = list(maps_warnings)
+    if offline and not (origin_ep.query and dest_ep.query):
+        origin_str, dest_str, waypoints_str = _resolve_ev_endpoints(
+            request=request,
+            expand_http_client=expand_http_client,
+            initial_warnings=warnings,
+        )
+        origin_ep = _ResolvedEndpoint(query=origin_str, coords=None)
+        dest_ep = _ResolvedEndpoint(query=dest_str, coords=None)
+        wp_eps = [_ResolvedEndpoint(query=w, coords=None) for w in waypoints_str]
 
     database = db or LocalDatabase()
 
-    all_queries = [origin_str, *waypoints_str, dest_str]
+    all_eps = [origin_ep, *wp_eps, dest_ep]
     resolved_pts: dict[str, GeoPoint] = {}
-    uncached_queries: list[str] = []
-    for q in all_queries:
-        cleaned_q = q.strip()
+    uncached_eps: list[_ResolvedEndpoint] = []
+    for ep in all_eps:
+        cleaned_q = ep.query.strip()
+        if ep.coords is not None:
+            resolved_pts[cleaned_q] = GeoPoint(
+                lat=ep.coords[0],
+                lon=ep.coords[1],
+                label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
+            )
+            continue
         if cleaned_q in resolved_pts:
             continue
         if direct := _parse_direct_coords(cleaned_q):
-            resolved_pts[cleaned_q] = direct
+            resolved_pts[cleaned_q] = (
+                GeoPoint(lat=direct.lat, lon=direct.lon, label=ep.safe_label)
+                if ep.safe_label
+                else direct
+            )
             continue
-        cached_pt = database.get_cached_geocode(cleaned_q)
-        if cached_pt is not None:
-            resolved_pts[cleaned_q] = cached_pt
-            continue
-        if cleaned_q not in uncached_queries:
-            uncached_queries.append(cleaned_q)
+        if not ep.skip_geocode_cache:
+            cached_pt = database.get_cached_geocode(cleaned_q)
+            if cached_pt is not None:
+                resolved_pts[cleaned_q] = (
+                    GeoPoint(lat=cached_pt.lat, lon=cached_pt.lon, label=ep.safe_label)
+                    if ep.safe_label
+                    else cached_pt
+                )
+                continue
+        if all(u.query.strip() != cleaned_q for u in uncached_eps):
+            uncached_eps.append(ep)
 
-    if uncached_queries:
+    if uncached_eps:
         if offline:
             raise EvRouteError(
-                f"No hay coordenadas en caché local para {uncached_queries[0]!r} "
+                f"No hay coordenadas en caché local para {uncached_eps[0].query.strip()!r} "
                 "en modo --offline.",
                 code="OFFLINE_NO_CACHE",
                 hint="Usa coordenadas 'lat,lon', ejecuta una vez con red o prueba '--demo'.",
             )
         owns_geo = geocoder_http_client is None
-        if owns_geo and len(uncached_queries) > 1:
+        if owns_geo and len(uncached_eps) > 1:
 
-            def _fetch_one(raw_q: str) -> tuple[str, GeoPoint]:
+            def _fetch_one(ep_item: _ResolvedEndpoint) -> tuple[_ResolvedEndpoint, GeoPoint]:
                 with httpx.Client(timeout=15.0) as worker_client:
-                    return raw_q, _photon_geocode(raw_q, safe_geocoder_url, worker_client)
+                    return ep_item, _photon_geocode(
+                        ep_item.query.strip(), safe_geocoder_url, worker_client
+                    )
 
-            with ThreadPoolExecutor(max_workers=min(4, len(uncached_queries))) as pool:
-                for raw_q, pt in pool.map(_fetch_one, uncached_queries):
-                    resolved_pts[raw_q] = pt
-                    database.save_geocode_cache(raw_q, pt)
+            with ThreadPoolExecutor(max_workers=min(4, len(uncached_eps))) as pool:
+                for ep_item, pt in pool.map(_fetch_one, uncached_eps):
+                    raw_q = ep_item.query.strip()
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        database.save_geocode_cache(raw_q, pt)
         else:
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
-                for raw_q in uncached_queries:
+                for ep_item in uncached_eps:
+                    raw_q = ep_item.query.strip()
                     pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
-                    resolved_pts[raw_q] = pt
-                    database.save_geocode_cache(raw_q, pt)
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        database.save_geocode_cache(raw_q, pt)
             finally:
                 if owns_geo:
                     geo_client.close()
 
-    origin_pt = resolved_pts[origin_str.strip()]
-    dest_pt = resolved_pts[dest_str.strip()]
-    wp_pts = [resolved_pts[wp.strip()] for wp in waypoints_str]
+    origin_pt = resolved_pts[origin_ep.query.strip()]
+    dest_pt = resolved_pts[dest_ep.query.strip()]
+    wp_pts = [resolved_pts[wp.query.strip()] for wp in wp_eps]
     all_pts = [origin_pt, *wp_pts, dest_pt]
 
-    route_key = f"valhalla:{safe_valhalla_url}:" + "|".join(
-        f"{p.lat:.5f},{p.lon:.5f}" for p in all_pts
-    )
-    cached_route = database.get_cached_route(route_key)
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
+    coords_key = "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in all_pts)
+    route_key = f"valhalla:{safe_valhalla_url}:{tolls_tag}:{coords_key}"
+    cached_route = database.get_cached_route_with_meta(route_key)
+    if cached_route is None and offline and not request.avoid_tolls:
+        cached_route = database.get_cached_route_with_meta(
+            f"valhalla:{safe_valhalla_url}:{coords_key}"
+        )
     if cached_route is not None:
-        dist_km, dur_min, polyline = cached_route
+        dist_km = cached_route.dist_km
+        dur_min = cached_route.dur_min
+        polyline = cached_route.polyline
+        has_toll = cached_route.has_toll
+        toll_km = cached_route.toll_km
+        toll_roads = list(cached_route.toll_roads)
     else:
         if offline:
             raise EvRouteError(
@@ -983,12 +1084,27 @@ def run_ev_route_optimization(
         owns_val = valhalla_http_client is None
         val_client = valhalla_http_client or httpx.Client(timeout=20.0)
         try:
-            dist_km, dur_min, polyline = _valhalla_public_route(
+            from peseta_cli.storage.db import compact_route_polyline
+
+            dist_km, dur_min, raw_polyline, toll_meta = _valhalla_public_route_with_tolls(
                 all_pts,
                 safe_valhalla_url,
                 val_client,
+                avoid_tolls=request.avoid_tolls,
             )
-            database.save_route_cache(route_key, dist_km, dur_min, polyline)
+            polyline = compact_route_polyline(raw_polyline)
+            has_toll = toll_meta.has_toll
+            toll_km = toll_meta.toll_km
+            toll_roads = toll_meta.toll_roads
+            database.save_route_cache(
+                route_key,
+                dist_km,
+                dur_min,
+                polyline,
+                has_toll=has_toll,
+                toll_km=toll_km,
+                toll_roads=toll_roads,
+            )
         finally:
             if owns_val:
                 val_client.close()
@@ -1003,7 +1119,14 @@ def run_ev_route_optimization(
     extra_assumptions.append(osm_attribution)
 
     # Comprobar si llega con 0 paradas antes de consultar red de cargadores
-    base_trip_kwh = (dist_km / _HUNDRED) * request.consumo_ev_kwh_100km
+    eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01")) if round_trip else dist_km
+    eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1")) if round_trip else dur_min
+    eff_toll_km = (
+        (toll_km * Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if (round_trip and toll_km is not None)
+        else toll_km
+    )
+    base_trip_kwh = (eff_dist_km / _HUNDRED) * request.consumo_ev_kwh_100km
     initial_kwh = request.bateria_kwh * (request.soc_inicial_pct / _HUNDRED)
     arrival_soc_no_stop = (
         ((initial_kwh - base_trip_kwh) / request.bateria_kwh) * _HUNDRED
@@ -1014,8 +1137,8 @@ def run_ev_route_optimization(
         result = optimize_ev_route(
             origin=origin_pt,
             destination=dest_pt,
-            base_distance_km=dist_km,
-            base_duration_min=dur_min,
+            base_distance_km=eff_dist_km,
+            base_duration_min=eff_dur_min,
             bateria_kwh=request.bateria_kwh,
             consumo_ev_kwh_100km=request.consumo_ev_kwh_100km,
             potencia_max_dc_kw=request.potencia_max_dc_kw,
@@ -1023,6 +1146,12 @@ def run_ev_route_optimization(
             soc_inicial_pct=request.soc_inicial_pct,
             margen_llegada_pct=request.margen_llegada_pct,
             valor_tiempo_eur_h=request.valor_tiempo_eur_h,
+            round_trip=round_trip,
+            round_trip_turnaround=dest_pt if round_trip else None,
+            avoid_tolls=request.avoid_tolls,
+            has_toll=has_toll,
+            toll_km=eff_toll_km,
+            toll_roads=toll_roads,
             home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
             combustion_fuel_type=prof.carburante,
             combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -1039,7 +1168,11 @@ def run_ev_route_optimization(
         dest_lbl = result.destination.label or "Destino"
         return EvRouteOptimizationBundle(
             result=result,
-            scenario_label=f"EV: {orig_lbl} → {dest_lbl}",
+            scenario_label=(
+                f"EV: {orig_lbl} ↔ {dest_lbl} (ida y vuelta)"
+                if round_trip
+                else f"EV: {orig_lbl} → {dest_lbl}"
+            ),
             all_candidates=[],
             qr_unicode=None,
         )
@@ -1053,19 +1186,62 @@ def run_ev_route_optimization(
     )
     warnings.extend(chargers_res.warnings)
 
-    candidates = _project_ev_chargers_on_corridor(
-        chargers=chargers_res.chargers,
-        polyline=polyline,
-        dist_km=dist_km,
-        corridor_radius_m=request.corridor_radius_m,
-        apply_side_heuristic=True,
-    )
+    if round_trip:
+        out_cands = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=polyline,
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
+        ret_cands = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=list(reversed(polyline)),
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
+        candidates = [
+            c.model_copy(
+                update={
+                    "charger_id": f"{c.charger_id}@ida",
+                    "route_progress": (c.route_progress / Decimal("2")).quantize(Decimal("0.0001")),
+                    "leg_direction": "outbound",
+                }
+            )
+            for c in out_cands
+        ] + [
+            c.model_copy(
+                update={
+                    "charger_id": f"{c.charger_id}@vuelta",
+                    "distance_from_origin_km": (dist_km + c.distance_from_origin_km).quantize(
+                        Decimal("0.1")
+                    ),
+                    "route_progress": ((Decimal("1") + c.route_progress) / Decimal("2")).quantize(
+                        Decimal("0.0001")
+                    ),
+                    "leg_direction": "return",
+                }
+            )
+            for c in ret_cands
+        ]
+        extra_assumptions.append(
+            "Ruta EV ida y vuelta (A -> B -> A): sentido lateral invertido en el regreso."
+        )
+    else:
+        candidates = _project_ev_chargers_on_corridor(
+            chargers=chargers_res.chargers,
+            polyline=polyline,
+            dist_km=dist_km,
+            corridor_radius_m=request.corridor_radius_m,
+            apply_side_heuristic=True,
+        )
 
     eval_candidates = candidates
     verified_count = 0
     proved_optimal = False
     verify_warnings: list[str] = []
-    if verify_detour and candidates:
+    if verify_detour and candidates and not round_trip:
         (
             eval_candidates,
             verified_count,
@@ -1112,8 +1288,8 @@ def run_ev_route_optimization(
     result = optimize_ev_route(
         origin=origin_pt,
         destination=dest_pt,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         bateria_kwh=request.bateria_kwh,
         consumo_ev_kwh_100km=request.consumo_ev_kwh_100km,
         potencia_max_dc_kw=request.potencia_max_dc_kw,
@@ -1121,6 +1297,12 @@ def run_ev_route_optimization(
         soc_inicial_pct=request.soc_inicial_pct,
         margen_llegada_pct=request.margen_llegada_pct,
         valor_tiempo_eur_h=request.valor_tiempo_eur_h,
+        round_trip=round_trip,
+        round_trip_turnaround=dest_pt if round_trip else None,
+        avoid_tolls=request.avoid_tolls,
+        has_toll=has_toll,
+        toll_km=eff_toll_km,
+        toll_roads=toll_roads,
         home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
         combustion_fuel_type=prof.carburante,
         combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -1142,7 +1324,11 @@ def run_ev_route_optimization(
     dest_lbl = result.destination.label or "Destino"
     return EvRouteOptimizationBundle(
         result=result,
-        scenario_label=f"EV: {orig_lbl} → {dest_lbl}",
+        scenario_label=(
+            f"EV: {orig_lbl} ↔ {dest_lbl} (ida y vuelta)"
+            if round_trip
+            else f"EV: {orig_lbl} → {dest_lbl}"
+        ),
         all_candidates=candidates,
         qr_unicode=qr_text,
     )

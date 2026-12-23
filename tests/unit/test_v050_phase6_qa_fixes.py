@@ -209,7 +209,7 @@ def test_sqlite_zlib_compression_legacy_json_corrupt_and_atomic_v8_migration(
         c7.execute("CREATE TABLE recent_analyses_v8 (dummy INTEGER)")
         c7.execute("PRAGMA user_version = 7")
     db7 = LocalDatabase(v7_path)
-    assert db7.get_schema_version() == 8
+    assert db7.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert "recent_analyses_v8" not in db7.list_tables()
 
 

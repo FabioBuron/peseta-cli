@@ -22,7 +22,7 @@ from peseta_core.fuel.maps import (
     build_google_maps_dir_url,
     build_google_maps_multistop_url,
 )
-from peseta_core.fuel.models import GeoPoint
+from peseta_core.fuel.models import GeoPoint, build_toll_notices
 
 _HUNDRED = Decimal("100")
 _SIXTY = Decimal("60")
@@ -340,6 +340,9 @@ def _evaluate_single_stop_decimal(
     stop_reserve_pct: Decimal,
     dest_min_kwh: Decimal,
     valor_tiempo_eur_h: Decimal,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
 ) -> tuple[RankedEvStop, str] | None:
     half_detour_km = cand.extra_km / _TWO
     leg1_km = cand.distance_from_origin_km + half_detour_km
@@ -382,8 +385,25 @@ def _evaluate_single_stop_decimal(
     )
 
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-    google_url = build_google_maps_dir_url(origin, destination, stop_point)
-    apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+    if round_trip and round_trip_turnaround is not None:
+        rt_wps = (
+            (stop_point, round_trip_turnaround)
+            if cand.leg_direction != "return"
+            else (round_trip_turnaround, stop_point)
+        )
+        google_url = build_google_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+    else:
+        google_url = build_google_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
 
     return (
         RankedEvStop(
@@ -402,6 +422,7 @@ def _evaluate_single_stop_decimal(
             connector_type=cand.connector_type,
             price_eur_kwh=cand.price_eur_kwh,
             price_source=cand.price_source,
+            leg_direction=cand.leg_direction,
             route_progress=cand.route_progress,
             distance_from_origin_km=cand.distance_from_origin_km,
             arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
@@ -460,6 +481,7 @@ def _build_exact_itinerary(
     stop_reserve_pct: Decimal,
     margen_llegada_pct: Decimal,
     valor_tiempo_eur_h: Decimal,
+    avoid_tolls: bool = False,
 ) -> (
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal] | None
 ):
@@ -548,8 +570,12 @@ def _build_exact_itinerary(
 
         end_soc_pct = end_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
         stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-        google_url = build_google_maps_dir_url(origin, destination, stop_point)
-        apple_url, _ = build_apple_maps_dir_url(origin, destination, stop_point)
+        google_url = build_google_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
+        apple_url, _ = build_apple_maps_dir_url(
+            origin, destination, stop_point, avoid_tolls=avoid_tolls
+        )
 
         ranked_stops.append(
             RankedEvStop(
@@ -568,6 +594,7 @@ def _build_exact_itinerary(
                 connector_type=cand.connector_type,
                 price_eur_kwh=cand.price_eur_kwh,
                 price_source=cand.price_source,
+                leg_direction=cand.leg_direction,
                 route_progress=cand.route_progress,
                 distance_from_origin_km=cand.distance_from_origin_km,
                 arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
@@ -628,6 +655,7 @@ def _solve_multistop_dp(
     valor_tiempo_eur_h: Decimal,
     min_stop_count: int = 2,
     max_plan_stops: int = _MAX_PLAN_STOPS,
+    avoid_tolls: bool = False,
 ) -> dict[
     int,
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal],
@@ -815,6 +843,7 @@ def _solve_multistop_dp(
             stop_reserve_pct=stop_reserve_pct,
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            avoid_tolls=avoid_tolls,
         )
         if verified is not None:
             exact_plans[k] = verified
@@ -862,6 +891,12 @@ def optimize_ev_route(
     combustion_consumption_l_100km: Decimal = Decimal("6.5"),
     combustion_price_eur_l: Decimal = Decimal("1.55"),
     max_stops: int = 5,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
+    has_toll: bool | None = None,
+    toll_km: Decimal | None = None,
+    toll_roads: Sequence[str] = (),
     data_freshness: datetime | None = None,
     source: str = "peseta-core",
     degraded_mode: bool = False,
@@ -908,6 +943,12 @@ def optimize_ev_route(
         _PCT_QUANT, rounding=ROUND_HALF_UP
     )
 
+    toll_assumptions, toll_warnings = build_toll_notices(
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=toll_roads,
+    )
     assumptions = [
         (
             f"Curva de carga DC por tramos (factor sobre min(cargador_kW, coche_DC_kW)): "
@@ -926,9 +967,10 @@ def optimize_ev_route(
             f"{combustion_price_eur_l:.3f} EUR/L)."
         ),
         f"Valor del tiempo aplicado en carga + desvío: {valor_tiempo_eur_h:.2f} EUR/h.",
+        *toll_assumptions,
         *extra_assumptions,
     ]
-    warnings = list(extra_warnings)
+    warnings = [*toll_warnings, *extra_warnings]
 
     # Caso 0: 0 paradas necesarias (llega con >= margen_llegada_pct)
     if arrival_soc_no_stop_pct >= margen_llegada_pct:
@@ -953,6 +995,11 @@ def optimize_ev_route(
             soc_inicial_pct=soc_inicial_pct,
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            avoid_tolls=avoid_tolls,
+            has_toll=has_toll,
+            toll_km=toll_km,
+            toll_roads=list(toll_roads),
             stops_required=0,
             arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
             total_trip_duration_min=base_duration_min,
@@ -1048,6 +1095,9 @@ def optimize_ev_route(
             stop_reserve_pct=stop_reserve_pct,
             dest_min_kwh=dest_min_kwh,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
+            avoid_tolls=avoid_tolls,
         )
         if single is not None:
             stop_obj, apple_warning = single
@@ -1103,6 +1153,7 @@ def optimize_ev_route(
             valor_tiempo_eur_h=valor_tiempo_eur_h,
             min_stop_count=2,
             max_plan_stops=dp_max_stops,
+            avoid_tolls=avoid_tolls,
         )
         if ranked_single:
             cand_2 = multi_plans.get(2)
@@ -1205,12 +1256,41 @@ def optimize_ev_route(
             "Algunos precios EUR/kWh proceden del catálogo curado CPO (pago por uso sin "
             "suscripción, price_source='cpo_curated'); confirma la tarifa vigente en la app."
         )
+    low_arr_stops = [s for s in planned_stops if s.arrival_soc_pct < margen_llegada_pct]
+    if low_arr_stops:
+        min_arr = min(s.arrival_soc_pct for s in low_arr_stops)
+        warnings.append(
+            f"Alguna parada intermedia llega al {min_arr:.1f}% SoC (por debajo del margen de "
+            f"destino {margen_llegada_pct:.0f}%, respetando la reserva intermedia de "
+            f"{stop_reserve_pct:.0f}%)."
+        )
 
-    stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
-    google_itinerary = build_google_maps_multistop_url(origin, destination, stop_points)
-    apple_itinerary, apple_warning = build_apple_maps_multistop_url(
-        origin, destination, stop_points
-    )
+    if round_trip and round_trip_turnaround is not None:
+        out_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+            for s in planned_stops
+            if s.leg_direction != "return"
+        ]
+        ret_pts = [
+            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+            for s in planned_stops
+            if s.leg_direction == "return"
+        ]
+        rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
+        google_itinerary = build_google_maps_multistop_url(
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
+        )
+        apple_itinerary, apple_warning = build_apple_maps_multistop_url(
+            origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
+        )
+    else:
+        stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
+        google_itinerary = build_google_maps_multistop_url(
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
+        )
+        apple_itinerary, apple_warning = build_apple_maps_multistop_url(
+            origin, destination, stop_points, avoid_tolls=avoid_tolls
+        )
     if apple_warning not in warnings:
         warnings.append(apple_warning)
 
@@ -1242,6 +1322,11 @@ def optimize_ev_route(
         soc_inicial_pct=soc_inicial_pct,
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=valor_tiempo_eur_h,
+        round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=list(toll_roads),
         stops_required=len(planned_stops),
         arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
         total_trip_duration_min=total_trip_duration,

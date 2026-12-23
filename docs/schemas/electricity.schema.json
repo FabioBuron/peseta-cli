@@ -153,6 +153,202 @@
       "title": "BillSimulationResult",
       "type": "object"
     },
+    "PowerOptimizationResult": {
+      "description": "Recomendación independiente de potencia P1/P2 con costes RD 1955/2000 y payback.",
+      "properties": {
+        "access_rights_eur": {
+          "default": "0.00",
+          "title": "Access Rights Eur",
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "downsize",
+            "upsize",
+            "adjust",
+            "optimal"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "annual_savings_eur": {
+          "title": "Annual Savings Eur",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "change_cost_eur": {
+          "default": "0.00",
+          "title": "Change Cost Eur",
+          "type": "string"
+        },
+        "change_cost_tax_rate": {
+          "default": "0.00",
+          "title": "Change Cost Tax Rate",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "exact",
+            "orientativo"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "current_p1_kw": {
+          "title": "Current P1 Kw",
+          "type": "string"
+        },
+        "current_p2_kw": {
+          "title": "Current P2 Kw",
+          "type": "string"
+        },
+        "delta_p1_kw": {
+          "title": "Delta P1 Kw",
+          "type": "string"
+        },
+        "delta_p2_kw": {
+          "title": "Delta P2 Kw",
+          "type": "string"
+        },
+        "distributor": {
+          "enum": [
+            "datadis",
+            "i_de",
+            "edistribucion",
+            "ufd",
+            "eredes",
+            "generic"
+          ],
+          "title": "Distributor",
+          "type": "string"
+        },
+        "extension_exemption_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extension Exemption Note"
+        },
+        "extension_rights_eur": {
+          "default": "0.00",
+          "title": "Extension Rights Eur",
+          "type": "string"
+        },
+        "granularity": {
+          "enum": [
+            "hourly",
+            "quarter_hourly"
+          ],
+          "title": "Granularity",
+          "type": "string"
+        },
+        "hookup_fee_eur": {
+          "default": "0.00",
+          "title": "Hookup Fee Eur",
+          "type": "string"
+        },
+        "observed_max_p1_kw": {
+          "title": "Observed Max P1 Kw",
+          "type": "string"
+        },
+        "observed_max_p2_kw": {
+          "title": "Observed Max P2 Kw",
+          "type": "string"
+        },
+        "payback_months": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payback Months"
+        },
+        "power_p1_eur_kw_year": {
+          "title": "Power P1 Eur Kw Year",
+          "type": "string"
+        },
+        "power_p2_eur_kw_year": {
+          "title": "Power P2 Eur Kw Year",
+          "type": "string"
+        },
+        "recommended_p1_kw": {
+          "title": "Recommended P1 Kw",
+          "type": "string"
+        },
+        "recommended_p2_kw": {
+          "title": "Recommended P2 Kw",
+          "type": "string"
+        },
+        "reference_tariff_name": {
+          "default": "",
+          "title": "Reference Tariff Name",
+          "type": "string"
+        },
+        "regulated_annual_savings_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regulated Annual Savings Eur"
+        },
+        "safety_margin_pct": {
+          "title": "Safety Margin Pct",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "granularity",
+        "distributor",
+        "safety_margin_pct",
+        "confidence",
+        "current_p1_kw",
+        "current_p2_kw",
+        "observed_max_p1_kw",
+        "observed_max_p2_kw",
+        "recommended_p1_kw",
+        "recommended_p2_kw",
+        "delta_p1_kw",
+        "delta_p2_kw",
+        "action",
+        "power_p1_eur_kw_year",
+        "power_p2_eur_kw_year",
+        "annual_savings_eur",
+        "summary"
+      ],
+      "title": "PowerOptimizationResult",
+      "type": "object"
+    },
     "PowerRecommendation": {
       "description": "Recomendación de potencia contratada en múltiplos de 0,1 kW.",
       "properties": {
@@ -555,6 +751,17 @@
     "is_annual_projection": {
       "title": "Is Annual Projection",
       "type": "boolean"
+    },
+    "power_optimization": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PowerOptimizationResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "projection_note": {
       "anyOf": [

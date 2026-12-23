@@ -215,6 +215,34 @@ class _SegurosDualGroup(_PesetaHelpGroup):
             ctx.allow_interspersed_args = saved_interspersed
 
 
+class _RutaDualGroup(_PesetaHelpGroup):
+    """Permite `peseta ruta [ORIGEN] [DESTINO]` plano y el subcomando `peseta ruta cerca`."""
+
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
+        params = super().get_params(ctx)
+        if ctx.command is not self:
+            return [p for p in params if p.name not in {"origen", "destino"}]
+        return params
+
+    def collect_usage_pieces(self, ctx: "ClickContext") -> list[str]:
+        return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
+
+    def parse_args(self, ctx: "ClickContext", args: list[str]) -> list[str]:
+        if args and args[0] in self.commands:
+            saved = self.params
+            self.params = [p for p in saved if p.name not in {"origen", "destino"}]
+            try:
+                return super().parse_args(ctx, args)
+            finally:
+                self.params = saved
+        saved_interspersed = ctx.allow_interspersed_args
+        ctx.allow_interspersed_args = True
+        try:
+            return TyperCommand.parse_args(cast("TyperCommand", self), ctx, args)
+        finally:
+            ctx.allow_interspersed_args = saved_interspersed
+
+
 app = typer.Typer(
     cls=_PesetaRootGroup,
     name="peseta",
@@ -279,7 +307,15 @@ hipoteca_app = typer.Typer(
     rich_markup_mode=None,
 )
 
+ruta_app = typer.Typer(
+    cls=_RutaDualGroup,
+    name="ruta",
+    help="Optimiza repostaje en ruta, búsqueda local (`cerca`) o recarga EV.",
+    no_args_is_help=False,
+    rich_markup_mode=None,
+)
 app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
+app.add_typer(ruta_app, name="ruta", rich_help_panel=_PANEL_MAIN)
 app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
 app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
@@ -580,23 +616,29 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
         f"Anualizado{proj}: [bold]{report.baseline_annualized_eur:.2f} EUR/año[/bold]"
     )
 
-    table = Table(title="Comparativa 2.0TD (catálogo CNMC + PVPC)")
-    table.add_column("#", justify="right")
-    table.add_column("Comercializadora")
-    table.add_column("Tarifa")
-    table.add_column("Modalidad")
-    table.add_column("Perm.", justify="right")
-    table.add_column("Periodo (EUR)", justify="right")
-    table.add_column("Anual (EUR)", justify="right")
-    table.add_column("Ahorro/año", justify="right")
+    table = Table(title="Comparativa 2.0TD (catálogo CNMC + PVPC)", padding=(0, 1))
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Comerc.", overflow="fold")
+    table.add_column("Tarifa", overflow="fold")
+    table.add_column("Modo", overflow="fold")
+    table.add_column("Perm", justify="right", no_wrap=True)
+    table.add_column("Per.€", justify="right", no_wrap=True)
+    table.add_column("Año €", justify="right", no_wrap=True)
+    table.add_column("Ahorro", justify="right", no_wrap=True)
 
+    mode_labels = {
+        "fixed_24h": "Fija 24h",
+        "three_periods": "3 tramos",
+        "indexed": "Indexada",
+        "pvpc": "PVPC",
+    }
     for item in report.comparisons:
         perm_txt = f"{item.permanence_months}m" if item.permanence_months > 0 else "No"
         table.add_row(
             str(item.rank),
             item.marketer,
             item.tariff_name,
-            item.mode,
+            mode_labels.get(item.mode, item.mode),
             perm_txt,
             f"{item.simulated_total_eur:.2f}",
             f"{item.annualized_eur:.2f}",
@@ -623,6 +665,44 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
         f"Potencia ({power.confidence}) {power_sav:.2f} EUR = "
         f"[bold]{combined_sav:.2f} EUR/año[/bold]"
     )
+    if out.power_optimization is not None:
+        popt = out.power_optimization
+        action_labels = {
+            "downsize": "Bajar potencia",
+            "upsize": "Subir potencia",
+            "adjust": "Ajustar P1/P2",
+            "optimal": "Óptima (sin cambio)",
+        }
+        gran_lbl = "cuartohorario 15m" if popt.granularity == "quarter_hourly" else "horario 60m"
+        pb_line = (
+            f"Amortización: {popt.payback_months:.1f} meses"
+            if popt.payback_months is not None
+            else "Amortización: N/A"
+        )
+        console.print("[bold cyan]Optimización de Potencia P1/P2[/bold cyan]")
+        console.print(
+            f"  Origen: {popt.distributor} ({gran_lbl}, margen {popt.safety_margin_pct:.1f}%) · "
+            f"Acción: [bold]{action_labels.get(popt.action, popt.action)}[/bold]"
+        )
+        console.print(
+            f"  Picos: P1 {popt.observed_max_p1_kw:.2f} kW · P2 {popt.observed_max_p2_kw:.2f} kW · "
+            f"Rec.: {popt.recommended_p1_kw:.1f}/{popt.recommended_p2_kw:.1f} kW"
+        )
+        console.print(
+            f"  Coste cambio (RD 1955/2000): {popt.change_cost_eur:.2f} EUR · "
+            f"Impacto: {popt.annual_savings_eur:+.2f} EUR/año · {pb_line}"
+        )
+        if popt.reference_tariff_name:
+            reg_txt = (
+                f" (en tarifa regulada PVPC: {popt.regulated_annual_savings_eur:+.2f} EUR/año)"
+                if popt.regulated_annual_savings_eur is not None
+                else ""
+            )
+            console.print(
+                f"  Base potencia: {popt.reference_tariff_name} "
+                f"({popt.power_p1_eur_kw_year:.2f}/{popt.power_p2_eur_kw_year:.2f} €/kW·año)"
+                f"{reg_txt}"
+            )
     if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
         sim_best = out.best_simulation
         vb_extra = ""
@@ -665,6 +745,7 @@ def _execute_electricity(
     importe_actual: Decimal | None = None,
     power_p1: Decimal | None = None,
     power_p2: Decimal | None = None,
+    margen_potencia_pct: Decimal | None = None,
     postal_code: str | None = None,
     territorio: str | None = None,
     bono_social: str | None = None,
@@ -737,6 +818,16 @@ def _execute_electricity(
             hint="Indica valores positivos en kW (ej. --potencia-p1 4.6).",
             json_output=json_output,
         )
+    if margen_potencia_pct is not None and (
+        margen_potencia_pct < Decimal("0") or margen_potencia_pct > Decimal("50")
+    ):
+        _fail(
+            "El margen de seguridad de potencia debe estar entre 0% y 50%.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--margen-potencia-pct 15'.",
+            json_output=json_output,
+        )
     if dias < 1 or top_n < 1:
         _fail(
             "--dias y --top deben ser mayores o iguales que 1.",
@@ -796,6 +887,7 @@ def _execute_electricity(
             current_bill_eur=importe_actual,
             power_p1_kw=power_p1,
             power_p2_kw=power_p2,
+            power_margin_pct=margen_potencia_pct,
             postal_code=postal_code,
             territorio=territorio,
             bono_social=bono_social,
@@ -882,7 +974,10 @@ def luz_command(
             "--datadis-hourly",
             exists=True,
             dir_okay=False,
-            help="CSV horario de consumo (kWh) exportado de Datadis.",
+            help=(
+                "CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD, E-REDES; "
+                "sin almacenar CUPS)."
+            ),
         ),
     ] = None,
     maximetro: Annotated[
@@ -922,6 +1017,13 @@ def luz_command(
     potencia_p2: Annotated[
         Decimal | None,
         typer.Option("--potencia-p2", "--power-p2", help="Potencia contratada P2 (kW)."),
+    ] = None,
+    margen_potencia_pct: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--margen-potencia-pct",
+            help="Margen de seguridad P1/P2 en % (defecto: 15% horario, 5% cuartohorario).",
+        ),
     ] = None,
     cp: Annotated[
         str | None,
@@ -1051,6 +1153,7 @@ def luz_command(
         importe_actual=importe_actual,
         power_p1=potencia_p1,
         power_p2=potencia_p2,
+        margen_potencia_pct=margen_potencia_pct,
         postal_code=cp,
         territorio=territorio,
         bono_social=bono_social,
@@ -1166,7 +1269,7 @@ def simulate_electricity_command(
 
 
 def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
-    """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
+    """Renderiza el resumen legible de carburantes (0, 1 o N paradas) a 80 cols sin '…'."""
     from rich.console import Console
     from rich.table import Table
 
@@ -1174,48 +1277,162 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     res = bundle.result
 
     console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
-    console.print(
-        f"Combustible: {res.fuel_type} · Litros: {res.liters_to_refuel} L · "
-        f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
-        f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
-    )
-
-    table = Table(title="Paradas recomendadas por coste neto real")
-    table.add_column("#", justify="right")
-    table.add_column("Estación")
-    table.add_column("Municipio")
-    table.add_column("Precio €/L", justify="right")
-    table.add_column("Desvío", justify="right")
-    table.add_column("Coste neto", justify="right")
-    table.add_column("Ahorro", justify="right")
-
-    for stop in res.stops:
-        table.add_row(
-            str(stop.rank),
-            stop.rotulo,
-            stop.municipality,
-            f"{stop.price_eur_l:.3f}",
-            f"+{stop.extra_km:.1f} km / +{stop.extra_min:.1f} min",
-            f"{stop.net_cost_eur:.2f} EUR",
-            f"{stop.estimated_savings_eur:+.2f} EUR",
-        )
-    console.print(table)
-
-    if res.best_stop is not None:
-        best = res.best_stop
+    if res.tank_capacity_l is not None:
         console.print(
-            f"[bold green]Parada óptima:[/bold green] {best.rotulo} ({best.municipality}) · "
-            f"Coste neto {best.net_cost_eur:.2f} EUR · "
-            f"Ahorro {best.estimated_savings_eur:+.2f} EUR"
+            f"Combustible: {res.fuel_type} · Depósito: {res.tank_capacity_l:.0f} L "
+            f"(inicio {res.initial_fuel_pct:.0f}%, res. {res.reserve_margin_pct}%, "
+            f"lleg. >={res.arrival_fuel_pct}%)"
         )
-        console.print(f"Google Maps: {best.google_maps_url}")
-        console.print(f"Apple Maps:  {best.apple_maps_url}")
+        console.print(
+            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
+            f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+        )
+    else:
+        console.print(
+            f"Combustible: {res.fuel_type} · Litros: {res.liters_to_refuel} L · "
+            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
+            f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+        )
+    if res.brand_filter_applied:
+        console.print(
+            f"[dim]Filtro marcas: {res.brand_filter_applied} "
+            f"({res.stations_excluded_by_brand} estación(es) descartada(s))[/dim]"
+        )
+    if res.brand_discounts_applied:
+        disc_txt = ", ".join(f"{k}:{v}" for k, v in sorted(res.brand_discounts_applied.items()))
+        console.print(f"[dim]Descuentos fidelización: {disc_txt}[/dim]")
+    if res.avoid_tolls and res.has_toll is False:
+        console.print(
+            "[dim]Peajes: evitados (use_tolls=0) · Enlaces Maps incluyen avoid=tolls.[/dim]"
+        )
+    elif res.avoid_tolls and res.has_toll is True:
+        console.print(
+            "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
+        )
+
+    if res.stops_required == 0 and res.tank_capacity_l is not None:
+        console.print(
+            f"[bold green]0 paradas necesarias:[/bold green] llegas con "
+            f"~{res.final_fuel_pct:.1f}% de depósito "
+            f"(>= {res.arrival_fuel_pct}% requerido)."
+        )
+        if res.stops:
+            table = Table(title="Paradas opcionales si deseas repostar")
+            table.add_column("#", justify="right", no_wrap=True)
+            table.add_column("Estación", overflow="fold")
+            table.add_column("Loc.", overflow="fold")
+            table.add_column("€/L", justify="right", no_wrap=True)
+            table.add_column("+km", justify="right", no_wrap=True)
+            table.add_column("Neto", justify="right", no_wrap=True)
+            for stop in res.stops:
+                table.add_row(
+                    str(stop.rank),
+                    stop.rotulo,
+                    stop.municipality,
+                    f"{stop.price_eur_l:.3f}",
+                    f"+{stop.extra_km:.1f}",
+                    f"{stop.net_cost_eur:.2f}€",
+                )
+            console.print(table)
+    elif res.is_multistop:
+        table = Table(
+            title=f"Itinerario óptimo ({res.stops_required} paradas)",
+        )
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("Km", justify="right", no_wrap=True)
+        table.add_column("Estación / Loc.", overflow="fold")
+        table.add_column("€/L", justify="right", no_wrap=True)
+        table.add_column("L", justify="right", no_wrap=True)
+        table.add_column("Dep.", justify="right", no_wrap=True)
+        table.add_column("+km", justify="right", no_wrap=True)
+        table.add_column("Coste", justify="right", no_wrap=True)
+        for stop in res.stops:
+            arr_s = f"{stop.arrival_fuel_pct:.0f}" if stop.arrival_fuel_pct is not None else "?"
+            dep_s = f"{stop.departure_fuel_pct:.0f}" if stop.departure_fuel_pct is not None else "?"
+            lit_s = f"{stop.liters_filled:.1f}" if stop.liters_filled is not None else "—"
+            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            leg_tag = (
+                "[Ida] "
+                if stop.leg_direction == "outbound"
+                else ("[Vuelta] " if stop.leg_direction == "return" else "")
+            )
+            table.add_row(
+                str(stop.rank),
+                f"{stop.distance_from_origin_km:.0f}",
+                f"{leg_tag}{stop.rotulo}{loc_str}",
+                f"{stop.price_eur_l:.3f}",
+                lit_s,
+                f"{arr_s}->{dep_s}%",
+                f"+{stop.extra_km:.1f}",
+                f"{stop.net_cost_eur:.2f}€",
+            )
+        console.print(table)
+        console.print(
+            f"[bold green]Totales ({res.stops_required} paradas):[/bold green] "
+            f"{res.total_liters_filled:.1f} L · "
+            f"combustible {res.total_trip_fuel_cost_eur:.2f} EUR · "
+            f"neto {res.total_trip_net_cost_eur:.2f} EUR · "
+            f"ahorro vs media {res.total_estimated_savings_eur:+.2f} EUR · "
+            f"llegada ~{res.final_fuel_pct:.1f}%"
+        )
+        if res.google_maps_itinerary_url:
+            console.print(f"Google Maps: {res.google_maps_itinerary_url}")
+        if res.apple_maps_itinerary_url:
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
+    else:
+        table = Table(title="Paradas recomendadas por coste neto real")
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("Estación", overflow="fold")
+        table.add_column("Loc.", overflow="fold")
+        table.add_column("€/L", justify="right", no_wrap=True)
+        table.add_column("+km/m", justify="right", no_wrap=True)
+        table.add_column("Neto", justify="right", no_wrap=True)
+        table.add_column("Ahorro", justify="right", no_wrap=True)
+
+        for stop in res.stops:
+            leg_tag = (
+                "[Ida] "
+                if stop.leg_direction == "outbound"
+                else ("[Vuelta] " if stop.leg_direction == "return" else "")
+            )
+            table.add_row(
+                str(stop.rank),
+                f"{leg_tag}{stop.rotulo}",
+                stop.municipality,
+                f"{stop.price_eur_l:.3f}",
+                f"+{stop.extra_km:.1f}/{stop.extra_min:.0f}m",
+                f"{stop.net_cost_eur:.2f}€",
+                f"{stop.estimated_savings_eur:+.2f}€",
+            )
+        console.print(table)
+
+        if res.best_stop is not None:
+            best = res.best_stop
+            best_leg = (
+                "[Ida] "
+                if best.leg_direction == "outbound"
+                else ("[Vuelta] " if best.leg_direction == "return" else "")
+            )
+            lit_note = f" · {best.liters_filled:.1f} L" if best.liters_filled is not None else ""
+            dep_note = (
+                f" ({best.arrival_fuel_pct:.0f}%->{best.departure_fuel_pct:.0f}%)"
+                if best.arrival_fuel_pct is not None and best.departure_fuel_pct is not None
+                else ""
+            )
+            console.print(
+                f"[bold green]Parada óptima:[/bold green] {best_leg}{best.rotulo} "
+                f"({best.municipality}){lit_note}{dep_note} · "
+                f"Coste neto {best.net_cost_eur:.2f} EUR · "
+                f"Ahorro {best.estimated_savings_eur:+.2f} EUR"
+            )
+            console.print(f"Google Maps: {res.google_maps_itinerary_url or best.google_maps_url}")
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url or best.apple_maps_url}")
 
     for warning in res.warnings:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
     if bundle.qr_unicode:
-        typer.echo("\nEscanea en tu móvil (Google Maps con parada inyectada):")
+        typer.echo("\nEscanea en tu móvil (Google Maps con parada(s) inyectada(s)):")
         typer.echo(bundle.qr_unicode)
 
 
@@ -1277,7 +1494,21 @@ def _execute_fuel(
     liters: Decimal | None = None,
     consumption: Decimal | None = None,
     range_km: Decimal | None = None,
+    tank_liters: Decimal | None = None,
+    initial_fuel_pct: Decimal | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: list[str] | None = None,
+    exclude_brands: list[str] | None = None,
+    brand_discounts: list[str] | None = None,
+    ignore_discounts: bool = False,
+    round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     time_value: Decimal = Decimal("0.00"),
+    max_stops: int | None = None,
+    stop_penalty_eur: Decimal = Decimal("2.00"),
     demo: bool = False,
     json_output: bool = False,
     no_qr: bool = False,
@@ -1347,10 +1578,60 @@ def _execute_fuel(
             hint="Usa un valor en EUR/hora >= 0.",
             json_output=json_output,
         )
+    if tank_liters is not None and (tank_liters <= Decimal("0") or tank_liters > Decimal("250")):
+        _fail(
+            "El depósito (--deposito-litros) debe estar entre > 0 y 250 L.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--deposito-litros 45'.",
+            json_output=json_output,
+        )
+    if initial_fuel_pct is not None and (
+        initial_fuel_pct <= Decimal("0") or initial_fuel_pct > Decimal("100")
+    ):
+        _fail(
+            "El combustible inicial (--combustible-inicial-pct) debe estar entre > 0 y 100 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--combustible-inicial-pct 40'.",
+            json_output=json_output,
+        )
+    if reserve_margin_pct is not None and not (5 <= reserve_margin_pct <= 40):
+        _fail(
+            "El margen de reserva (--margen-reserva-pct) debe estar entre 5 y 40 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--margen-reserva-pct 15'.",
+            json_output=json_output,
+        )
+    if arrival_fuel_pct is not None and not (5 <= arrival_fuel_pct <= 50):
+        _fail(
+            "El nivel de llegada (--nivel-llegada-pct) debe estar entre 5 y 50 %.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--nivel-llegada-pct 15'.",
+            json_output=json_output,
+        )
+    if max_stops is not None and not (1 <= max_stops <= 20):
+        _fail(
+            "El máximo de paradas (--max-paradas) debe estar entre 1 y 20.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--max-paradas 3' o omítelo para cálculo automático.",
+            json_output=json_output,
+        )
+    if stop_penalty_eur < Decimal("0"):
+        _fail(
+            "La penalización por parada (--penalizacion-parada) no puede ser negativa.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa un valor en EUR/parada >= 0 (defecto 2.00; 0 = óptimo puro).",
+            json_output=json_output,
+        )
 
     from peseta_cli.clients.vps import VpsRateLimitedError
     from peseta_cli.services.fuel import run_fuel_optimization
-    from peseta_core.fuel import FuelError
+    from peseta_core.fuel import FuelBrandConflictError, FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
 
     try:
@@ -1368,7 +1649,21 @@ def _execute_fuel(
                     liters_to_refuel=liters,
                     consumption_l_per_100km=consumption,
                     remaining_range_km=range_km,
+                    tank_capacity_l=tank_liters,
+                    initial_fuel_pct=initial_fuel_pct,
+                    reserve_margin_pct=reserve_margin_pct,
+                    arrival_fuel_pct=arrival_fuel_pct,
+                    exclude_low_cost=exclude_low_cost,
+                    major_brands_only=major_brands_only,
+                    include_brands=include_brands,
+                    exclude_brands=exclude_brands,
+                    brand_discounts=brand_discounts,
+                    ignore_discounts=ignore_discounts,
+                    round_trip=round_trip,
+                    avoid_tolls=avoid_tolls,
                     time_value_eur_h=time_value,
+                    max_stops=max_stops,
+                    stop_penalty_eur=stop_penalty_eur,
                     include_qr=not no_qr and not json_output,
                     offline=offline,
                     verify_detour=verify_detour,
@@ -1384,7 +1679,21 @@ def _execute_fuel(
                 liters_to_refuel=liters,
                 consumption_l_per_100km=consumption,
                 remaining_range_km=range_km,
+                tank_capacity_l=tank_liters,
+                initial_fuel_pct=initial_fuel_pct,
+                reserve_margin_pct=reserve_margin_pct,
+                arrival_fuel_pct=arrival_fuel_pct,
+                exclude_low_cost=exclude_low_cost,
+                major_brands_only=major_brands_only,
+                include_brands=include_brands,
+                exclude_brands=exclude_brands,
+                brand_discounts=brand_discounts,
+                ignore_discounts=ignore_discounts,
+                round_trip=round_trip,
+                avoid_tolls=avoid_tolls,
                 time_value_eur_h=time_value,
+                max_stops=max_stops,
+                stop_penalty_eur=stop_penalty_eur,
                 include_qr=not no_qr and not json_output,
                 offline=offline,
                 verify_detour=verify_detour,
@@ -1393,6 +1702,28 @@ def _execute_fuel(
             from peseta_core.reporting import render_markdown_report
 
             _write_markdown_report(report_md, render_markdown_report(fuel=bundle.result))
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de Google Maps o Apple Maps, "
+                "o indica 'ORIGEN DESTINO'."
+            ),
+            json_output=json_output,
+            cause=exc,
+        )
+    except FuelBrandConflictError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="CONFLICTING_BRAND_FILTERS",
+            hint="Revisa --sin-low-cost / --incluir-low-cost, --solo-primeras-marcas / "
+            "--todas-las-marcas, --marca y --excluir-marca (o tu perfil guardado).",
+            json_output=json_output,
+            cause=exc,
+        )
     except VpsRateLimitedError as exc:
         _fail_rate_limited(
             exc,
@@ -1424,6 +1755,35 @@ def _execute_fuel(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _format_ev_station_label(
+    operator: str,
+    name: str,
+    municipality: str,
+    leg_direction: str | None,
+) -> str:
+    """Formatea etiqueta de cargador EV evitando duplicar el operador y marcando Ida/Vuelta."""
+    loc_str = f" ({municipality})" if municipality else ""
+    op_clean = operator.strip()
+    op_head = op_clean.lower().split()[0] if op_clean else ""
+    name_low = name.lower()
+    leg_tag = (
+        "[Ida] "
+        if leg_direction == "outbound"
+        else ("[Vuelta] " if leg_direction == "return" else "")
+    )
+    if op_clean and (op_clean.lower() in name_low or (op_head and op_head in name_low)):
+        return f"{leg_tag}{name}{loc_str}"
+    return f"{leg_tag}{op_clean}: {name}{loc_str}" if op_clean else f"{leg_tag}{name}{loc_str}"
+
+
+def _short_ev_source(price_source: str) -> str:
+    if price_source == "reve_live":
+        return "reve"
+    if price_source == "cpo_curated":
+        return "cpo"
+    return price_source
+
+
 def _print_ev_summary(
     bundle: "EvRouteOptimizationBundle",
     *,
@@ -1448,6 +1808,14 @@ def _print_ev_summary(
         f"Margen llegada: {res.margen_llegada_pct:.0f}% · "
         f"Fuente: {res.source}"
     )
+    if res.avoid_tolls and res.has_toll is False:
+        console.print(
+            "[dim]Peajes: evitados (use_tolls=0) · Enlaces Maps incluyen avoid=tolls.[/dim]"
+        )
+    elif res.avoid_tolls and res.has_toll is True:
+        console.print(
+            "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
+        )
 
     if res.stops_required == 0:
         console.print(
@@ -1456,37 +1824,36 @@ def _print_ev_summary(
             f"(tiempo total {res.total_trip_duration_min:.0f} min)."
         )
     elif res.stops_required >= 2:
-        table = Table(title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)")
-        table.add_column("#", justify="right")
-        table.add_column("km", justify="right")
-        table.add_column("Operador / Estación")
-        table.add_column("Potencia (ef.)", justify="right")
-        table.add_column("SoC (lleg→sal)", justify="right")
-        table.add_column("kWh", justify="right")
-        table.add_column("Carga+Desvío", justify="right")
-        table.add_column("Precio", justify="right")
-        table.add_column("Coste neto", justify="right")
-        table.add_column("Origen precio")
+        table = Table(
+            title=f"Itinerario EV óptimo ({res.stops_required} paradas DC)",
+            padding=(0, 1),
+        )
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("km", justify="right", no_wrap=True)
+        table.add_column("Estación", overflow="fold")
+        table.add_column("kW", justify="right", no_wrap=True)
+        table.add_column("SoC", justify="right", no_wrap=True)
+        table.add_column("kWh", justify="right", no_wrap=True)
+        table.add_column("Min", justify="right", no_wrap=True)
+        table.add_column("€/kWh", justify="right", no_wrap=True)
+        table.add_column("Neto", justify="right", no_wrap=True)
+        table.add_column("Fuente", overflow="fold")
 
         for stop in res.planned_stops:
-            loc_str = f" ({stop.municipality})" if stop.municipality else ""
-            op_head = stop.operator.lower().split()[0] if stop.operator.strip() else ""
-            station_label = (
-                f"{stop.name}{loc_str}"
-                if op_head and op_head in stop.name.lower()
-                else f"{stop.operator}: {stop.name}{loc_str}"
+            station_label = _format_ev_station_label(
+                stop.operator, stop.name, stop.municipality, stop.leg_direction
             )
             table.add_row(
                 str(stop.rank),
                 f"{stop.distance_from_origin_km:.0f}",
                 station_label,
-                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
-                f"{stop.arrival_soc_pct:.0f}%→{stop.target_soc_pct:.0f}%",
+                f"{stop.max_power_kw:.0f}({stop.effective_power_kw:.0f})",
+                f"{stop.arrival_soc_pct:.0f}→{stop.target_soc_pct:.0f}%",
                 f"{stop.energy_added_kwh:.1f}",
-                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
-                f"{stop.price_eur_kwh:.2f} EUR/kWh",
-                f"{stop.net_cost_eur:.2f} EUR",
-                stop.price_source,
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f}",
+                f"{stop.price_eur_kwh:.2f}",
+                f"{stop.net_cost_eur:.2f}€",
+                _short_ev_source(stop.price_source),
             )
         console.print(table)
         console.print(
@@ -1503,42 +1870,48 @@ def _print_ev_summary(
         if res.apple_maps_itinerary_url:
             console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
     else:
-        table = Table(title="Top cargadores rápidos DC (1 parada, ordenados por coste neto)")
-        table.add_column("#", justify="right")
-        table.add_column("Operador / Estación")
-        table.add_column("Potencia (ef.)", justify="right")
-        table.add_column("Precio", justify="right")
-        table.add_column("kWh", justify="right")
-        table.add_column("Carga+Desvío", justify="right")
-        table.add_column("Coste neto", justify="right")
-        table.add_column("Origen precio")
+        table = Table(
+            title="Top cargadores rápidos DC (1 parada, coste neto)",
+            padding=(0, 1),
+        )
+        table.add_column("#", justify="right", no_wrap=True)
+        table.add_column("Estación", overflow="fold")
+        table.add_column("kW", justify="right", no_wrap=True)
+        table.add_column("€/kWh", justify="right", no_wrap=True)
+        table.add_column("kWh", justify="right", no_wrap=True)
+        table.add_column("Min", justify="right", no_wrap=True)
+        table.add_column("Neto", justify="right", no_wrap=True)
+        table.add_column("Fuente", overflow="fold")
 
         for stop in res.stops:
-            loc_str = f" ({stop.municipality})" if stop.municipality else ""
+            station_label = _format_ev_station_label(
+                stop.operator, stop.name, stop.municipality, stop.leg_direction
+            )
             table.add_row(
                 str(stop.rank),
-                f"{stop.operator}: {stop.name}{loc_str}",
-                f"{stop.max_power_kw:.0f} kW ({stop.effective_power_kw:.0f})",
-                f"{stop.price_eur_kwh:.2f} EUR/kWh",
+                station_label,
+                f"{stop.max_power_kw:.0f}({stop.effective_power_kw:.0f})",
+                f"{stop.price_eur_kwh:.2f}",
                 f"{stop.energy_added_kwh:.1f}",
-                f"{stop.charging_min:.0f}+{stop.extra_min:.0f} min",
-                f"{stop.net_cost_eur:.2f} EUR",
-                stop.price_source,
+                f"{stop.charging_min:.0f}+{stop.extra_min:.0f}",
+                f"{stop.net_cost_eur:.2f}€",
+                _short_ev_source(stop.price_source),
             )
         console.print(table)
 
         if res.best_stop is not None:
             best = res.best_stop
+            best_label = _format_ev_station_label(best.operator, best.name, "", best.leg_direction)
             console.print(
-                f"[bold green]Parada EV óptima:[/bold green] {best.operator} — {best.name} · "
+                f"[bold green]Parada EV óptima:[/bold green] {best_label} · "
                 f"Llega {best.arrival_soc_pct:.0f}% -> carga hasta {best.target_soc_pct:.0f}% "
                 f"(+{best.energy_added_kwh:.1f} kWh en {best.charging_min:.0f} min, "
                 f"desvío +{best.extra_km:.1f} km / +{best.extra_min:.0f} min) · "
                 f"Coste neto {best.net_cost_eur:.2f} EUR · "
                 f"Duración total {res.total_trip_duration_min:.0f} min"
             )
-            console.print(f"Google Maps: {best.google_maps_url}")
-            console.print(f"Apple Maps:  {best.apple_maps_url}")
+            console.print(f"Google Maps: {res.google_maps_itinerary_url or best.google_maps_url}")
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url or best.apple_maps_url}")
 
     comp = res.combustion_comparison
     comp_title = (
@@ -1578,6 +1951,8 @@ def _execute_ev_route(
     soc_inicial: Decimal = Decimal("80"),
     margen_llegada: int | None = None,
     valor_tiempo: Decimal = Decimal("0.00"),
+    round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     comparar_combustion: bool = False,
     demo: bool = False,
     json_output: bool = False,
@@ -1653,7 +2028,7 @@ def _execute_ev_route(
 
     from peseta_cli.services.ev_route import run_ev_route_optimization
     from peseta_core.ev import EvRouteError
-    from peseta_core.fuel import FuelError
+    from peseta_core.fuel import FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
 
     try:
@@ -1669,9 +2044,23 @@ def _execute_ev_route(
             soc_inicial_pct=soc_inicial,
             margen_llegada_pct=margen_llegada,
             valor_tiempo_eur_h=valor_tiempo,
+            round_trip=round_trip,
+            avoid_tolls=avoid_tolls,
             include_qr=not no_qr and not json_output,
             offline=offline,
             verify_detour=verify_detour,
+        )
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de Google Maps o Apple Maps, "
+                "o indica 'ORIGEN DESTINO'."
+            ),
+            json_output=json_output,
+            cause=exc,
         )
     except EvRouteError as exc:
         err_code = exc.code
@@ -1701,8 +2090,80 @@ def _execute_ev_route(
     _print_ev_summary(bundle, highlight_combustion=comparar_combustion)
 
 
-@app.command("ruta", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_MAIN)
+def _print_nearby_fuel_summary(bundle: Any) -> None:
+    """Renderiza el resumen local de `peseta ruta cerca` en 80 cols sin '…'."""
+    from rich.console import Console
+    from rich.table import Table
+
+    console = Console()
+    res = bundle.result
+    mode_lbl = "solo ida (1x)" if res.one_way_detour else "ida y vuelta (2x)"
+    console.print(
+        f"[bold cyan]Gasolineras cerca de {res.location.label or 'ubicación'}[/bold cyan] "
+        f"(radio {res.radius_km:.1f} km · {res.fuel_type} · {res.liters_to_refuel} L · {mode_lbl})"
+    )
+    if res.brand_filter_applied:
+        console.print(
+            f"[dim]Filtro marcas: {res.brand_filter_applied} "
+            f"({res.stations_excluded_by_brand} descartada(s))[/dim]"
+        )
+    has_disc = bool(res.brand_discounts_applied)
+    if has_disc:
+        disc_txt = ", ".join(f"{k}:{v}" for k, v in sorted(res.brand_discounts_applied.items()))
+        console.print(f"[dim]Descuentos fidelización: {disc_txt}[/dim]")
+    table = Table(title=f"Top gasolineras ({res.candidate_count} en radio)")
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Estación / Loc.", overflow="fold")
+    table.add_column("Poste", justify="right", no_wrap=True)
+    if has_disc:
+        table.add_column("Efec.", justify="right", no_wrap=True)
+    table.add_column("+km", justify="right", no_wrap=True)
+    table.add_column("Neto", justify="right", no_wrap=True)
+    table.add_column("Ahorro", justify="right", no_wrap=True)
+    for stop in res.stops:
+        pump_p = stop.pump_price_eur_l if stop.pump_price_eur_l is not None else stop.price_eur_l
+        eff_p = (
+            stop.effective_price_eur_l
+            if stop.effective_price_eur_l is not None
+            else stop.price_eur_l
+        )
+        loc_s = f" ({stop.municipality})" if stop.municipality else ""
+        row: list[str] = [str(stop.rank), f"{stop.rotulo}{loc_s}", f"{pump_p:.3f}"]
+        if has_disc:
+            row.append(f"{eff_p:.3f}")
+        row.extend(
+            [
+                f"+{stop.extra_km:.1f}",
+                f"{stop.net_cost_eur:.2f}€",
+                f"{stop.estimated_savings_eur:+.2f}€",
+            ]
+        )
+        table.add_row(*row)
+    console.print(table)
+    if res.best_stop is not None:
+        best = res.best_stop
+        pump_b = best.pump_price_eur_l or best.price_eur_l
+        eff_b = best.effective_price_eur_l or best.price_eur_l
+        disc_note = (
+            f" (poste {pump_b:.3f}, dto. -{best.discount_applied_eur_l:.3f} -> {eff_b:.3f} €/L)"
+            if best.discount_applied_eur_l > Decimal("0")
+            else f" ({eff_b:.3f} €/L)"
+        )
+        console.print(
+            f"[bold green]Mejor opción:[/bold green] {best.rotulo}{disc_note} · "
+            f"Neto {best.net_cost_eur:.2f} EUR · Ahorro {best.estimated_savings_eur:+.2f} EUR"
+        )
+        console.print(f"Google Maps: {best.google_maps_url}")
+    for warn in res.warnings:
+        console.print(f"[yellow]Aviso: {warn}[/yellow]")
+    if bundle.qr_unicode:
+        typer.echo("\nEscanea en tu móvil (Google Maps):")
+        typer.echo(bundle.qr_unicode)
+
+
+@ruta_app.callback(invoke_without_command=True)
 def ruta_command(
+    ctx: typer.Context,
     origen: Annotated[
         str | None,
         typer.Argument(
@@ -1755,10 +2216,112 @@ def ruta_command(
         Decimal | None,
         typer.Option("--autonomia", "--range-km", help="Autonomía restante opcional (km)."),
     ] = None,
+    deposito_litros: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--deposito-litros",
+            help="Capacidad del depósito (L) para planificar multi-parada (defecto desde perfil).",
+        ),
+    ] = None,
+    combustible_inicial_pct: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--combustible-inicial-pct",
+            help="Nivel inicial de depósito (%, >0-100; activa alcance en modo depósito).",
+        ),
+    ] = None,
+    margen_reserva_pct: Annotated[
+        int | None,
+        typer.Option(
+            "--margen-reserva-pct",
+            help="Margen de reserva en paradas intermedias (5-40%, defecto perfil o 15%).",
+        ),
+    ] = None,
+    nivel_llegada_pct: Annotated[
+        int | None,
+        typer.Option(
+            "--nivel-llegada-pct",
+            help="Nivel mínimo de combustible al llegar a destino (5-50%, defecto 15%).",
+        ),
+    ] = None,
+    sin_low_cost: Annotated[
+        bool | None,
+        typer.Option(
+            "--sin-low-cost/--incluir-low-cost",
+            help="Excluye gasolineras low-cost/hipermercados (o anula perfil guardado).",
+        ),
+    ] = None,
+    solo_primeras_marcas: Annotated[
+        bool | None,
+        typer.Option(
+            "--solo-primeras-marcas/--todas-las-marcas",
+            help="Permite solo primeras marcas (o anula perfil guardado).",
+        ),
+    ] = None,
+    marca: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--marca",
+            help="Filtrar por marca (repetible o comas, ej. --marca repsol,moeve).",
+        ),
+    ] = None,
+    excluir_marca: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--excluir-marca",
+            help="Excluir marca (repetible o comas, ej. --excluir-marca petroprix,plenergy).",
+        ),
+    ] = None,
+    descuento: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--descuento",
+            help="Descuento fidelización clave:valor (ej. waylet:0.10, carrefour:8%).",
+        ),
+    ] = None,
+    sin_descuentos: Annotated[
+        bool,
+        typer.Option("--sin-descuentos", help="Ignora descuentos guardados en el perfil."),
+    ] = False,
+    ida_y_vuelta: Annotated[
+        bool,
+        typer.Option(
+            "--ida-y-vuelta",
+            help="Planifica trayecto completo A->B->A (combustión y --ev).",
+        ),
+    ] = False,
+    sin_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--sin-peajes",
+            help="Evita autopistas de peaje (Valhalla use_tolls=0) en combustión y --ev.",
+        ),
+    ] = False,
+    con_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--con-peajes",
+            help="Permite peajes anulando puntualmente un perfil guardado con evitar_peajes=True.",
+        ),
+    ] = False,
     valor_tiempo: Annotated[
         Decimal,
         typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
     ] = Decimal("0.00"),
+    max_paradas: Annotated[
+        int | None,
+        typer.Option(
+            "--max-paradas",
+            help="Máximo de paradas permitidas en modo depósito (1-20; sin tope por defecto).",
+        ),
+    ] = None,
+    penalizacion_parada: Annotated[
+        Decimal,
+        typer.Option(
+            "--penalizacion-parada",
+            help="Fricción anti-microparadas en EUR/parada para el DP (defecto 2.00; 0 = puro).",
+        ),
+    ] = Decimal("2.00"),
     ev: Annotated[
         bool,
         typer.Option(
@@ -1854,6 +2417,17 @@ def ruta_command(
     ] = False,
 ) -> None:
     """Encuentra la parada más rentable en ruta (combustión o --ev, ORIGEN DESTINO o Maps URL)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    if sin_peajes and con_peajes:
+        _fail(
+            "No puedes combinar --sin-peajes y --con-peajes a la vez.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa solo '--sin-peajes' o '--con-peajes'.",
+            json_output=json_output,
+        )
+    avoid_tolls_override: bool | None = True if sin_peajes else (False if con_peajes else None)
     if ev:
         _execute_ev_route(
             origen=origen,
@@ -1868,6 +2442,8 @@ def ruta_command(
             soc_inicial=soc_inicial,
             margen_llegada=margen_llegada,
             valor_tiempo=valor_tiempo,
+            round_trip=ida_y_vuelta,
+            avoid_tolls=avoid_tolls_override,
             comparar_combustion=comparar_combustion,
             demo=demo,
             json_output=json_output,
@@ -1887,7 +2463,21 @@ def ruta_command(
         liters=litros,
         consumption=consumo,
         range_km=autonomia,
+        tank_liters=deposito_litros,
+        initial_fuel_pct=combustible_inicial_pct,
+        reserve_margin_pct=margen_reserva_pct,
+        arrival_fuel_pct=nivel_llegada_pct,
+        exclude_low_cost=sin_low_cost,
+        major_brands_only=solo_primeras_marcas,
+        include_brands=marca,
+        exclude_brands=excluir_marca,
+        brand_discounts=descuento,
+        ignore_discounts=sin_descuentos,
+        round_trip=ida_y_vuelta,
+        avoid_tolls=avoid_tolls_override,
         time_value=valor_tiempo,
+        max_stops=max_paradas,
+        stop_penalty_eur=penalizacion_parada,
         demo=demo,
         json_output=json_output,
         no_qr=sin_qr,
@@ -1897,6 +2487,176 @@ def ruta_command(
         open_tui=tui,
         no_input=no_input,
     )
+
+
+@ruta_app.command("cerca", cls=_PesetaHelpCommand)
+def ruta_cerca_command(
+    ubicacion: Annotated[
+        str | None,
+        typer.Argument(
+            help=(
+                "Ciudad, dirección, 'lat,lon' o URL de lugar/pin de Google Maps (corta o larga)."
+            ),
+        ),
+    ] = None,
+    carburante: Annotated[
+        str | None,
+        typer.Option("--carburante", "--fuel", help="Combustible (G95E5, G98E5, GOA, GOA+, GLP)."),
+    ] = None,
+    litros: Annotated[
+        Decimal | None,
+        typer.Option("--litros", "--liters", help="Litros a repostar (defecto perfil o 45 L)."),
+    ] = None,
+    radio_km: Annotated[
+        Decimal,
+        typer.Option("--radio-km", help="Radio de búsqueda en km (defecto 10 km)."),
+    ] = Decimal("10"),
+    consumo: Annotated[
+        Decimal | None,
+        typer.Option("--consumo", "--consumption", help="Consumo medio L/100km."),
+    ] = None,
+    valor_tiempo: Annotated[
+        Decimal,
+        typer.Option("--valor-tiempo", "--time-value", help="Valor del tiempo en EUR/hora."),
+    ] = Decimal("0.00"),
+    solo_ida: Annotated[
+        bool,
+        typer.Option(
+            "--solo-ida",
+            help="Computa solo desvío de ida (1x) en lugar de ida y vuelta (2x).",
+        ),
+    ] = False,
+    sin_low_cost: Annotated[
+        bool | None,
+        typer.Option("--sin-low-cost/--incluir-low-cost", help="Excluye low-cost/hipermercados."),
+    ] = None,
+    solo_primeras_marcas: Annotated[
+        bool | None,
+        typer.Option("--solo-primeras-marcas/--todas-las-marcas", help="Solo primeras marcas."),
+    ] = None,
+    marca: Annotated[
+        list[str] | None,
+        typer.Option("--marca", help="Filtrar por marca (repetible o comas)."),
+    ] = None,
+    excluir_marca: Annotated[
+        list[str] | None,
+        typer.Option("--excluir-marca", help="Excluir marca (repetible o comas)."),
+    ] = None,
+    descuento: Annotated[
+        list[str] | None,
+        typer.Option("--descuento", help="Descuento fidelización clave:valor (ej. waylet:0.10)."),
+    ] = None,
+    sin_descuentos: Annotated[
+        bool,
+        typer.Option("--sin-descuentos", help="Ignora descuentos guardados en el perfil."),
+    ] = False,
+    verificar_desvio: Annotated[
+        bool,
+        typer.Option(
+            "--verificar-desvio", help="Verifica distancia real por carretera (Valhalla)."
+        ),
+    ] = False,
+    top: Annotated[
+        int,
+        typer.Option("--top", help="Máximo de estaciones mostradas (defecto 5)."),
+    ] = 5,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Escenario local Madrid 100% offline."),
+    ] = False,
+    sin_qr: Annotated[
+        bool,
+        typer.Option("--sin-qr", "--no-qr", help="No renderiza código QR en terminal."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve NearbyFuelResult en JSON estricto."),
+    ] = False,
+) -> None:
+    """Busca la gasolinera más barata cerca considerando desvío real y descuentos."""
+    if not demo and (not ubicacion or not ubicacion.strip()):
+        _fail(
+            "Debes indicar una ubicación para 'peseta ruta cerca' o usar --demo.",
+            code=2,
+            error_code="MISSING_INPUT",
+            hint="Ejemplo: 'peseta ruta cerca \"Palencia\" --descuento waylet:0.10'.",
+            json_output=json_output,
+        )
+    if radio_km <= Decimal("0") or (litros is not None and litros <= Decimal("0")):
+        _fail(
+            "El radio (--radio-km) y litros (--litros) deben ser mayores que 0.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--radio-km 10 --litros 45'.",
+            json_output=json_output,
+        )
+    if valor_tiempo < Decimal("0") or top < 1:
+        _fail(
+            "El valor del tiempo debe ser >= 0 y --top >= 1.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa '--valor-tiempo 0 --top 5'.",
+            json_output=json_output,
+        )
+
+    from peseta_cli.services.fuel import run_nearby_fuel
+    from peseta_core.fuel import FuelBrandConflictError, FuelError, MapUrlParseError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        bundle = run_nearby_fuel(
+            location_query=ubicacion,
+            demo=demo,
+            fuel_type=carburante,
+            liters_to_refuel=litros,
+            radius_km=radio_km,
+            consumption_l_per_100km=consumo,
+            one_way_detour=solo_ida,
+            time_value_eur_h=valor_tiempo,
+            exclude_low_cost=sin_low_cost,
+            major_brands_only=solo_primeras_marcas,
+            include_brands=marca,
+            exclude_brands=excluir_marca,
+            brand_discounts=descuento,
+            ignore_discounts=sin_descuentos,
+            verify_detour=verificar_desvio,
+            top_n=top,
+            include_qr=not sin_qr and not json_output,
+        )
+    except MapUrlParseError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_MAPS_URL",
+            hint=(
+                "Usa un enlace oficial https:// de lugar/pin de Google Maps o indica "
+                "una ciudad/coordenadas."
+            ),
+            json_output=json_output,
+            cause=exc,
+        )
+    except FuelBrandConflictError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="CONFLICTING_BRAND_FILTERS",
+            hint="Revisa --sin-low-cost, --marca, --excluir-marca y --descuento.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        _fail(
+            f"Error buscando gasolineras cercanas: {exc}",
+            code=1,
+            error_code="NEARBY_FUEL_FAILED",
+            hint="Prueba a ampliar --radio-km, relajar filtros o usar --demo.",
+            json_output=json_output,
+            cause=exc,
+        )
+    if json_output:
+        typer.echo(bundle.result.model_dump_json(indent=2))
+    else:
+        _print_nearby_fuel_summary(bundle)
 
 
 @fuel_app.command("optimize")
@@ -2734,16 +3494,23 @@ def _print_telco_summary(out: Any) -> None:
     )
     console.print(Panel("\n".join(summary_lines), title="Resumen Telco — peseta"))
 
-    table = Table(title=f"Top {len(out.top_combinations)} combinaciones (IVA incl.)")
-    table.add_column("#", justify="right")
-    table.add_column("Estrategia")
-    table.add_column("Operadores")
-    table.add_column("Fibra / Base")
-    table.add_column("1er año (€)", justify="right")
-    table.add_column("Def. €/mes", justify="right")
-    table.add_column("Def. €/año", justify="right")
-    table.add_column("Perm.", justify="right")
+    table = Table(
+        title=f"Top {len(out.top_combinations)} combinaciones (IVA incl.)", padding=(0, 1)
+    )
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Tipo", overflow="fold")
+    table.add_column("Oper.", overflow="fold")
+    table.add_column("Fibra / Base", overflow="fold")
+    table.add_column("1º año", justify="right", no_wrap=True)
+    table.add_column("€/mes", justify="right", no_wrap=True)
+    table.add_column("€/año", justify="right", no_wrap=True)
+    table.add_column("Perm", justify="right", no_wrap=True)
 
+    compact_strategies = {
+        "convergent_single": "Convergente",
+        "unbundled_single": "1 oper.",
+        "multi_operator_split": "Multioper.",
+    }
     for idx, combo in enumerate(out.top_combinations, start=1):
         base_txt = (
             f"{combo.fiber_offer.operator} {combo.fiber_offer.tariff_name}"
@@ -2754,7 +3521,7 @@ def _print_telco_summary(out: Any) -> None:
             base_txt += f" (+fijo {combo.landline_addon_eur_month:.2f}€)"
         table.add_row(
             str(idx),
-            combo.strategy_label,
+            compact_strategies.get(combo.strategy, combo.strategy_label),
             ", ".join(combo.operators),
             base_txt,
             f"{combo.first_year_total_eur:.2f}",
@@ -2765,12 +3532,12 @@ def _print_telco_summary(out: Any) -> None:
     console.print(table)
 
     if best.line_assignments:
-        lines_table = Table(title="Desglose de líneas móviles en la opción #1")
-        lines_table.add_column("Línea", justify="right")
-        lines_table.add_column("GB mín.", justify="right")
-        lines_table.add_column("Operador / Oferta")
-        lines_table.add_column("Tipo")
-        lines_table.add_column("€/mes", justify="right")
+        lines_table = Table(title="Desglose de líneas móviles en la opción #1", padding=(0, 1))
+        lines_table.add_column("L", justify="right", no_wrap=True)
+        lines_table.add_column("GB", justify="right", no_wrap=True)
+        lines_table.add_column("Operador / Oferta", overflow="fold")
+        lines_table.add_column("Tipo", overflow="fold")
+        lines_table.add_column("€/mes", justify="right", no_wrap=True)
         allocation_labels = {
             "included_in_bundle": "Incluida en pack",
             "convergent_extra_line": "Adicional pack",
@@ -2786,6 +3553,45 @@ def _print_telco_summary(out: Any) -> None:
                 f"{item.monthly_eur:.2f}",
             )
         console.print(lines_table)
+
+    if out.commitment_analysis is not None:
+        ca = out.commitment_analysis
+        verdict_labels = {
+            "switch_now": "Cambiar hoy",
+            "wait_end_of_commitment": "Esperar fin permanencia",
+            "stay_current": "Mantener tarifa actual",
+        }
+        cm_lines = [
+            f"Veredicto: {verdict_labels.get(ca.recommendation, ca.recommendation)}",
+            (
+                f"Ahorro: {ca.monthly_savings_eur:+.2f} EUR/mes | "
+                f"Penalización: {ca.cancellation_penalty_eur:.2f} EUR"
+                + (
+                    f" | Amort.: {ca.break_even_months:.1f} m"
+                    if ca.break_even_months is not None
+                    else ""
+                )
+            ),
+            (
+                f"Cambiar hoy — 12m: {ca.switch_now_net_12m_eur:+.2f} EUR | "
+                f"24m: {ca.switch_now_net_24m_eur:+.2f} EUR"
+            ),
+        ]
+        if (
+            ca.remaining_commitment_months is not None
+            and ca.wait_net_12m_eur is not None
+            and ca.wait_net_24m_eur is not None
+            and ca.net_advantage_switch_now_vs_wait_eur is not None
+        ):
+            cm_lines.append(
+                f"Esperar {ca.remaining_commitment_months}m — "
+                f"12m: {ca.wait_net_12m_eur:+.2f} EUR | "
+                f"24m: {ca.wait_net_24m_eur:+.2f} EUR"
+            )
+            adv = ca.net_advantage_switch_now_vs_wait_eur
+            cm_lines.append(f"Ventaja cambiar hoy vs esperar: {adv:+.2f} EUR")
+        cm_lines.append(ca.proration_note)
+        console.print(Panel("\n".join(cm_lines), title="Simulador de Permanencia"))
 
     for warn in out.warnings:
         console.print(f"[yellow]Aviso:[/yellow] {warn}")
@@ -2861,9 +3667,31 @@ def telco_command(
         typer.Option(
             "--actual",
             "--gasto-actual",
+            "--importe-actual",
             help="Cuota mensual actual en EUR (IVA incl.) para ahorro.",
         ),
     ] = None,
+    penalizacion_baja: Annotated[
+        str | None,
+        typer.Option(
+            "--penalizacion-baja",
+            help="Penalización por baja anticipada en EUR (requiere --importe-actual).",
+        ),
+    ] = None,
+    meses_permanencia: Annotated[
+        int | None,
+        typer.Option(
+            "--meses-permanencia",
+            help="Meses restantes de permanencia (0..60, art. 67 LGTel).",
+        ),
+    ] = None,
+    penalizacion_fija: Annotated[
+        bool,
+        typer.Option(
+            "--penalizacion-fija",
+            help="Tratar la penalización como fija en lugar de prorrateable.",
+        ),
+    ] = False,
     sin_permanencia: Annotated[
         bool,
         typer.Option("--sin-permanencia", help="Excluir ofertas con permanencia (>0 meses)."),
@@ -2975,6 +3803,53 @@ def telco_command(
                 json_output=json_output,
             )
 
+    parsed_penalty: Decimal | None = None
+    if penalizacion_baja is not None:
+        try:
+            parsed_penalty = Decimal(penalizacion_baja.strip().replace(",", "."))
+        except InvalidOperation as exc:
+            _fail(
+                f"Importe inválido para --penalizacion-baja: '{penalizacion_baja}'.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Usa un importe numérico >= 0 en euros, ej. --penalizacion-baja 120",
+                json_output=json_output,
+                cause=exc,
+            )
+        if parsed_penalty < 0:
+            _fail(
+                "La penalización (--penalizacion-baja) no puede ser negativa.",
+                code=2,
+                error_code="INVALID_AMOUNT",
+                hint="Indica un importe >= 0 en euros, ej. --penalizacion-baja 120",
+                json_output=json_output,
+            )
+
+    if meses_permanencia is not None and not (0 <= meses_permanencia <= 60):
+        _fail(
+            "Los meses de permanencia (--meses-permanencia) deben estar entre 0 y 60.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--meses-permanencia 5'.",
+            json_output=json_output,
+        )
+    if parsed_penalty is not None and parsed_penalty > 0 and parsed_actual is None and not demo:
+        _fail(
+            "Para simular permanencia (--penalizacion-baja) indica tu cuota actual.",
+            code=2,
+            error_code="MISSING_CURRENT_AMOUNT",
+            hint="Añade '--importe-actual 78' (o '--actual 78').",
+            json_output=json_output,
+        )
+    if meses_permanencia is not None and (parsed_penalty is None or parsed_penalty <= 0):
+        _fail(
+            "Indica --penalizacion-baja (> 0) junto con --meses-permanencia.",
+            code=2,
+            error_code="MISSING_PENALTY_AMOUNT",
+            hint="Ejemplo: '--penalizacion-baja 120 --meses-permanencia 5'.",
+            json_output=json_output,
+        )
+
     try:
         parsed_networks = normalize_telco_networks(red) if red else None
         parsed_excluded_networks = normalize_telco_networks(excluir_red) if excluir_red else None
@@ -2994,6 +3869,9 @@ def telco_command(
             single_operator_only=solo_un_operador,
             streaming_services=parsed_streaming,
             current_monthly_eur=parsed_actual,
+            cancellation_penalty_eur=parsed_penalty,
+            remaining_commitment_months=meses_permanencia,
+            fixed_penalty=penalizacion_fija,
             top_n=top,
             offline=offline,
         )
@@ -3881,6 +4759,35 @@ def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
             else "— (defecto 150 kW)",
         ),
         ("margen_llegada_pct", f"{prof.margen_llegada_pct} %"),
+        (
+            "deposito_litros",
+            f"{prof.deposito_litros} L"
+            if prof.deposito_litros is not None
+            else "— (sin configurar)",
+        ),
+        (
+            "margen_reserva_pct",
+            f"{prof.margen_reserva_pct} %"
+            if prof.margen_reserva_pct is not None
+            else "— (defecto 15 %)",
+        ),
+        ("excluir_low_cost", "sí" if prof.excluir_low_cost else "no"),
+        ("solo_primeras_marcas", "sí" if prof.solo_primeras_marcas else "no"),
+        (
+            "marcas_preferidas",
+            ", ".join(prof.marcas_preferidas) if prof.marcas_preferidas else "— (todas)",
+        ),
+        (
+            "marcas_excluidas",
+            ", ".join(prof.marcas_excluidas) if prof.marcas_excluidas else "— (ninguna)",
+        ),
+        (
+            "descuentos_marca",
+            ", ".join(f"{k}:{v}" for k, v in sorted(prof.descuentos_marca.items()))
+            if prof.descuentos_marca
+            else "— (ninguno)",
+        ),
+        ("evitar_peajes", "sí" if prof.evitar_peajes else "no"),
     )
     for field_name, formatted in rows:
         src = snapshot.sources.get(field_name, "fabrica")
@@ -4046,6 +4953,68 @@ def configurar_perfil_command(
         int | None,
         typer.Option("--margen-llegada", help="Margen mínimo SoC en destino (5-50 %)."),
     ] = None,
+    deposito_litros: Annotated[
+        Decimal | None,
+        typer.Option("--deposito-litros", help="Capacidad del depósito (L, > 0 y <= 250)."),
+    ] = None,
+    margen_reserva_pct: Annotated[
+        int | None,
+        typer.Option("--margen-reserva-pct", help="Margen de reserva en ruta (5-40 %)."),
+    ] = None,
+    sin_low_cost: Annotated[
+        bool | None,
+        typer.Option(
+            "--sin-low-cost/--incluir-low-cost",
+            help="Excluir low-cost/hipermercados por defecto en peseta ruta.",
+        ),
+    ] = None,
+    solo_primeras_marcas: Annotated[
+        bool | None,
+        typer.Option(
+            "--solo-primeras-marcas/--todas-las-marcas",
+            help="Permitir solo primeras marcas por defecto en peseta ruta.",
+        ),
+    ] = None,
+    marca: Annotated[
+        list[str] | None,
+        typer.Option("--marca", help="Marcas preferidas (repetible o comas)."),
+    ] = None,
+    excluir_marca: Annotated[
+        list[str] | None,
+        typer.Option("--excluir-marca", help="Marcas excluidas (repetible o comas)."),
+    ] = None,
+    limpiar_marcas: Annotated[
+        bool,
+        typer.Option("--limpiar-marcas", help="Borra todos los filtros de marca del perfil."),
+    ] = False,
+    descuento: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--descuento",
+            help="Descuento fidelización clave:valor (ej. waylet:0.10,carrefour:8%).",
+        ),
+    ] = None,
+    limpiar_descuentos: Annotated[
+        bool,
+        typer.Option(
+            "--limpiar-descuentos",
+            help="Borra todos los descuentos de fidelización del perfil.",
+        ),
+    ] = False,
+    sin_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--sin-peajes",
+            help="Evita peajes por defecto en peseta ruta (combustión y --ev).",
+        ),
+    ] = False,
+    con_peajes: Annotated[
+        bool,
+        typer.Option(
+            "--con-peajes",
+            help="Permite peajes por defecto en peseta ruta (combustión y --ev).",
+        ),
+    ] = False,
     politica_mcp: Annotated[
         str | None,
         typer.Option(
@@ -4059,11 +5028,22 @@ def configurar_perfil_command(
     ] = False,
 ) -> None:
     """Guarda preferencias personales en SQLite local (actualización parcial segura)."""
+    if sin_peajes and con_peajes:
+        _fail(
+            "No puedes combinar --sin-peajes y --con-peajes a la vez.",
+            code=2,
+            error_code="CONFLICTING_OPTIONS",
+            hint="Usa solo '--sin-peajes' o '--con-peajes'.",
+            json_output=json_output,
+        )
+    evitar_peajes_opt: bool | None = True if sin_peajes else (False if con_peajes else None)
     from peseta_cli.services.profile import configure_profile
+    from peseta_core.fuel import FuelDiscountValidationError, parse_brand_discounts
     from peseta_core.privacy import PiiLeakError
     from peseta_core.profile import ProfileValidationError
 
     try:
+        parsed_disc = parse_brand_discounts(descuento) if descuento is not None else None
         snap = configure_profile(
             territorio=territorio,
             bono_social=bono_social,
@@ -4076,9 +5056,19 @@ def configurar_perfil_command(
             consumo_ev_kwh_100km=consumo_ev,
             potencia_max_dc_kw=potencia_dc,
             margen_llegada_pct=margen_llegada,
+            deposito_litros=deposito_litros,
+            margen_reserva_pct=margen_reserva_pct,
+            excluir_low_cost=sin_low_cost,
+            solo_primeras_marcas=solo_primeras_marcas,
+            marcas_preferidas=marca,
+            marcas_excluidas=excluir_marca,
+            limpiar_marcas=limpiar_marcas,
+            descuentos_marca=parsed_disc,
+            limpiar_descuentos=limpiar_descuentos,
+            evitar_peajes=evitar_peajes_opt,
             mcp_profile_policy=politica_mcp,
         )
-    except ProfileValidationError as exc:
+    except (ProfileValidationError, FuelDiscountValidationError) as exc:
         _fail(
             f"Error de validación en perfil: {exc}",
             code=2,

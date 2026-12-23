@@ -243,6 +243,7 @@ def test_structured_json_errors_on_stderr_and_empty_stdout(
         ["gas", "--json"],
         ["gas", "--kwh", "-5", "--json"],
         ["ruta", "Palencia", "--json"],
+        ["ruta", "http://169.254.169.254/latest/meta-data", "--json"],
         ["ruta", "--demo", "--tui", "--json"],
         ["seguros", "--json"],
         ["informe", "--json"],
@@ -256,7 +257,6 @@ def test_structured_json_errors_on_stderr_and_empty_stdout(
         assert env.error.code and env.error.message and env.error.hint
 
     code1_cases = [
-        ["ruta", "http://169.254.169.254/latest/meta-data", "--json"],
         ["luz", "https://no-cnmc.example/bad", "--json"],
         ["luz", "https://no-cnmc.example/bad", "--offline", "--json"],
     ]

@@ -121,6 +121,8 @@ class EvRouteRequest(BaseModel):
     soc_inicial_pct: Decimal = Field(default=Decimal("80"), gt=Decimal("0"), le=Decimal("100"))
     margen_llegada_pct: Decimal = Field(default=Decimal("15"), ge=Decimal("5"), le=Decimal("50"))
     valor_tiempo_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    round_trip: bool = False
+    avoid_tolls: bool = False
     corridor_radius_m: int = Field(default=5000, ge=500, le=20000)
 
     @model_validator(mode="after")
@@ -152,6 +154,7 @@ class EvChargerCandidate(BaseModel):
     status: str | None = None
     price_eur_kwh: Decimal = Field(gt=Decimal("0"))
     price_source: EvPriceSource = "cpo_curated"
+    leg_direction: Literal["outbound", "return"] | None = None
     route_progress: Decimal = Field(ge=Decimal("0"), le=Decimal("1"))
     distance_from_origin_km: Decimal = Field(ge=Decimal("0"))
     extra_km: Decimal = Field(ge=Decimal("0"))
@@ -176,6 +179,7 @@ class RankedEvStop(BaseModel):
     connector_type: str
     price_eur_kwh: Decimal
     price_source: EvPriceSource
+    leg_direction: Literal["outbound", "return"] | None = None
     route_progress: Decimal
     distance_from_origin_km: Decimal
     arrival_soc_pct: Decimal
@@ -231,6 +235,11 @@ class EvRouteOptimizationResult(BaseModel):
     soc_inicial_pct: Decimal
     margen_llegada_pct: Decimal
     valor_tiempo_eur_h: Decimal
+    round_trip: bool = False
+    avoid_tolls: bool = False
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: list[str] = Field(default_factory=list)
     stops_required: int = Field(ge=0)
     arrival_soc_without_stop_pct: Decimal
     total_trip_duration_min: Decimal

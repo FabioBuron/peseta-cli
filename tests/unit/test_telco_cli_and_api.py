@@ -151,7 +151,7 @@ def test_cli_telco_demo_manual_and_validation_exit_codes(
     res_human = runner.invoke(app, ["telco", "--demo"])
     assert res_human.exit_code == 0, res_human.output
     assert "Resumen Telco" in res_human.stdout
-    assert "Def. €/año" in res_human.stdout
+    assert "€/año" in res_human.stdout
 
     res_json = runner.invoke(app, ["telco", "--demo", "--json"])
     assert res_json.exit_code == 0, res_json.stderr

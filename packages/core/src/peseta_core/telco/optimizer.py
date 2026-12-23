@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from peseta_core.telco.models import (
@@ -14,6 +14,8 @@ from peseta_core.telco.models import (
     StreamingServiceOffer,
     TelcoCatalogSource,
     TelcoCombination,
+    TelcoCommitmentAnalysis,
+    TelcoCommitmentRecommendation,
     TelcoError,
     TelcoLineAssignment,
     TelcoNetwork,
@@ -456,6 +458,115 @@ def _offer_matches_network_filters(
     return True
 
 
+def compute_commitment_analysis(
+    *,
+    current_monthly_eur: Decimal,
+    best_offer_monthly_eur: Decimal,
+    cancellation_penalty_eur: Decimal,
+    remaining_commitment_months: int | None = None,
+    fixed_penalty: bool = False,
+) -> TelcoCommitmentAnalysis:
+    """Evalúa si conviene asumir hoy la penalización o esperar al fin de permanencia."""
+    curr = round_telco_eur(current_monthly_eur)
+    best_m = round_telco_eur(best_offer_monthly_eur)
+    penalty = round_telco_eur(cancellation_penalty_eur)
+    monthly_savings = round_telco_eur(curr - best_m)
+
+    if fixed_penalty:
+        monthly_decay: Decimal | None = _ZERO
+        proration_note = (
+            "Penalización tratada como importe fijo no prorrateable (--penalizacion-fija)."
+        )
+    elif remaining_commitment_months is not None and remaining_commitment_months > 0:
+        monthly_decay = round_telco_eur(penalty / Decimal(remaining_commitment_months))
+        proration_note = (
+            "Estimación de prorrateo lineal por meses restantes conforme al art. 67 de la "
+            f"Ley 11/2022 General de Telecomunicaciones (~{monthly_decay:.2f} EUR/mes)."
+        )
+    else:
+        monthly_decay = None
+        proration_note = (
+            "Sin meses restantes indicados: se compara frente a un horizonte de 12 y 24 meses. "
+            "Según el art. 67 de la Ley 11/2022 (LGTel), las penalizaciones deben ser "
+            "proporcionales al tiempo restante."
+        )
+
+    break_even: Decimal | None = None
+    if monthly_savings > _ZERO:
+        break_even = (penalty / monthly_savings).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+    switch_12m = round_telco_eur(monthly_savings * _TWELVE - penalty)
+    switch_24m = round_telco_eur(monthly_savings * Decimal("24") - penalty)
+
+    wait_12m: Decimal | None = None
+    wait_24m: Decimal | None = None
+    net_advantage: Decimal | None = None
+    if remaining_commitment_months is not None:
+        m_rem = Decimal(remaining_commitment_months)
+        wait_12m = round_telco_eur(
+            monthly_savings * Decimal(max(0, 12 - remaining_commitment_months))
+        )
+        wait_24m = round_telco_eur(
+            monthly_savings * Decimal(max(0, 24 - remaining_commitment_months))
+        )
+        net_advantage = round_telco_eur(monthly_savings * m_rem - penalty)
+
+    recommendation: TelcoCommitmentRecommendation
+    if monthly_savings <= _ZERO:
+        recommendation = "stay_current"
+        summary = (
+            f"Mantén tu tarifa actual ({curr:.2f} EUR/mes): la mejor oferta "
+            f"({best_m:.2f} EUR/mes) no reduce tu cuota mensual."
+        )
+    elif remaining_commitment_months is not None:
+        assert net_advantage is not None
+        if net_advantage > _ZERO:
+            recommendation = "switch_now"
+            summary = (
+                f"Cambiar hoy compensa: ahorras {monthly_savings:.2f} EUR/mes y superas la "
+                f"penalización de {penalty:.2f} EUR en {break_even:.1f} meses "
+                f"(+{net_advantage:.2f} EUR frente a esperar {remaining_commitment_months} m)."
+            )
+        else:
+            recommendation = "wait_end_of_commitment"
+            summary = (
+                f"Conviene esperar {remaining_commitment_months} meses al fin de permanencia: "
+                f"cambiar hoy supone {net_advantage:.2f} EUR respecto a esperar "
+                f"(amortización: {break_even:.1f} meses)."
+            )
+    elif switch_12m > _ZERO:
+        recommendation = "switch_now"
+        summary = (
+            f"Cambiar hoy amortiza la penalización de {penalty:.2f} EUR en {break_even:.1f} meses "
+            f"(ahorro neto 12m: {switch_12m:+.2f} EUR)."
+        )
+    else:
+        recommendation = "wait_end_of_commitment"
+        summary = (
+            f"Cambiar hoy no amortiza los {penalty:.2f} EUR en 12 meses "
+            f"(amortización: {break_even:.1f} meses, neto 12m: {switch_12m:+.2f} EUR)."
+        )
+
+    return TelcoCommitmentAnalysis(
+        current_monthly_eur=curr,
+        best_offer_monthly_eur=best_m,
+        monthly_savings_eur=monthly_savings,
+        cancellation_penalty_eur=penalty,
+        remaining_commitment_months=remaining_commitment_months,
+        fixed_penalty=fixed_penalty,
+        estimated_monthly_penalty_decay_eur=monthly_decay,
+        break_even_months=break_even,
+        switch_now_net_12m_eur=switch_12m,
+        switch_now_net_24m_eur=switch_24m,
+        wait_net_12m_eur=wait_12m,
+        wait_net_24m_eur=wait_24m,
+        net_advantage_switch_now_vs_wait_eur=net_advantage,
+        recommendation=recommendation,
+        proration_note=proration_note,
+        summary=summary,
+    )
+
+
 def optimize_telco_bundle(
     request: TelcoOptimizationRequest,
     offers: Sequence[TelcoTariffOffer],
@@ -703,6 +814,25 @@ def optimize_telco_bundle(
     else:
         annual_savings = _ZERO
 
+    commitment_analysis: TelcoCommitmentAnalysis | None = None
+    if (
+        request.cancellation_penalty_eur is not None
+        and request.cancellation_penalty_eur > _ZERO
+        and request.current_monthly_eur is not None
+    ):
+        best_eff_monthly = (
+            best_overall.first_year_monthly_avg_eur
+            if request.include_promos
+            else best_overall.definitive_monthly_eur
+        )
+        commitment_analysis = compute_commitment_analysis(
+            current_monthly_eur=request.current_monthly_eur,
+            best_offer_monthly_eur=best_eff_monthly,
+            cancellation_penalty_eur=request.cancellation_penalty_eur,
+            remaining_commitment_months=request.remaining_commitment_months,
+            fixed_penalty=request.fixed_penalty,
+        )
+
     assumptions = [
         "Todos los precios incluyen IVA (21% peninsular/Baleares) y cuota de línea.",
         (
@@ -738,6 +868,8 @@ def optimize_telco_bundle(
             "Sin cuota mensual actual (--actual); el ahorro frente a tu factura "
             "se muestra a 0,00 €."
         )
+    if commitment_analysis is not None:
+        assumptions.append(commitment_analysis.proration_note)
 
     warnings: list[str] = []
     if request.include_historical and any(
@@ -769,6 +901,7 @@ def optimize_telco_bundle(
         best_split=best_split,
         split_vs_single_annual_delta_eur=split_delta,
         annual_savings_eur=annual_savings,
+        commitment_analysis=commitment_analysis,
         top_combinations=ranked[: request.max_combinations],
         candidate_count_evaluated=evaluated,
         assumptions=assumptions,

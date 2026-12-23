@@ -1,6 +1,7 @@
 """Contratos Pydantic v2 y excepciones para optimización de carburantes en ruta."""
 
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -75,8 +76,21 @@ class FuelRouteRequest(BaseModel):
     liters_to_refuel: Decimal = Field(default=Decimal("40"), gt=Decimal("0"))
     consumption_l_per_100km: Decimal = Field(default=Decimal("6.5"), gt=Decimal("0"))
     remaining_range_km: Decimal | None = Field(default=None, gt=Decimal("0"))
+    tank_capacity_l: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("250"))
+    initial_fuel_pct: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("100"))
+    reserve_margin_pct: int | None = Field(default=None, ge=5, le=40)
+    arrival_fuel_pct: int | None = Field(default=None, ge=5, le=50)
+    exclude_low_cost: bool = False
+    major_brands_only: bool = False
+    include_brands: list[str] = Field(default_factory=list)
+    exclude_brands: list[str] = Field(default_factory=list)
+    brand_discounts: dict[str, str] = Field(default_factory=dict)
+    round_trip: bool = False
+    avoid_tolls: bool = False
     corridor_radius_m: int = Field(default=4000, ge=500, le=20000)
     time_value_eur_h: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    max_stops: int | None = Field(default=None, ge=1, le=20)
+    stop_penalty_eur: Decimal = Field(default=Decimal("2.00"), ge=Decimal("0"))
 
     @model_validator(mode="after")
     def _validate_route_inputs(self) -> "FuelRouteRequest":
@@ -101,6 +115,9 @@ class StationCandidate(BaseModel):
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
     price_eur_l: Decimal = Field(gt=Decimal("0"))
+    pump_price_eur_l: Decimal | None = None
+    discount_applied_eur_l: Decimal = Decimal("0.000")
+    leg_direction: Literal["outbound", "return"] | None = None
     route_progress: Decimal = Field(ge=Decimal("0"), le=Decimal("1"))
     distance_from_origin_km: Decimal = Field(ge=Decimal("0"))
     extra_km: Decimal = Field(ge=Decimal("0"))
@@ -120,6 +137,11 @@ class RankedFuelStop(BaseModel):
     lat: float
     lon: float
     price_eur_l: Decimal
+    pump_price_eur_l: Decimal | None = None
+    discount_applied_eur_l: Decimal = Decimal("0.000")
+    effective_price_eur_l: Decimal | None = None
+    leg_direction: Literal["outbound", "return"] | None = None
+    distance_straight_km: Decimal | None = None
     route_progress: Decimal
     distance_from_origin_km: Decimal
     extra_km: Decimal
@@ -130,6 +152,10 @@ class RankedFuelStop(BaseModel):
     time_penalty_eur: Decimal
     net_cost_eur: Decimal
     estimated_savings_eur: Decimal
+    liters_filled: Decimal | None = None
+    arrival_fuel_pct: Decimal | None = None
+    departure_fuel_pct: Decimal | None = None
+    refuel_time_min: Decimal | None = None
     google_maps_url: str
     apple_maps_url: str
 
@@ -145,6 +171,27 @@ class FuelRouteOptimizationResult(BaseModel):
     liters_to_refuel: Decimal
     consumption_l_per_100km: Decimal
     remaining_range_km: Decimal | None = None
+    tank_capacity_l: Decimal | None = None
+    initial_fuel_pct: Decimal | None = None
+    reserve_margin_pct: int | None = None
+    arrival_fuel_pct: int | None = None
+    final_fuel_pct: Decimal | None = None
+    is_multistop: bool = False
+    stops_required: int = 1
+    total_liters_filled: Decimal = Decimal("0.000")
+    total_trip_fuel_cost_eur: Decimal = Decimal("0.00")
+    total_trip_net_cost_eur: Decimal = Decimal("0.00")
+    total_estimated_savings_eur: Decimal = Decimal("0.00")
+    google_maps_itinerary_url: str | None = None
+    apple_maps_itinerary_url: str | None = None
+    brand_filter_applied: str | None = None
+    stations_excluded_by_brand: int = 0
+    brand_discounts_applied: dict[str, str] = Field(default_factory=dict)
+    round_trip: bool = False
+    avoid_tolls: bool = False
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: list[str] = Field(default_factory=list)
     corridor_avg_price_eur_l: Decimal
     candidate_count: int
     best_stop: RankedFuelStop | None = None
@@ -171,6 +218,84 @@ class DemoFuelScenario(BaseModel):
     candidates: list[StationCandidate]
 
 
+class NearbyFuelResult(BaseModel):
+    """Resultado de búsqueda y optimización local (`peseta ruta cerca`)."""
+
+    location: GeoPoint
+    fuel_type: FuelType
+    liters_to_refuel: Decimal
+    consumption_l_per_100km: Decimal
+    radius_km: Decimal
+    one_way_detour: bool = False
+    time_value_eur_h: Decimal = Decimal("0.00")
+    brand_filter_applied: str | None = None
+    stations_excluded_by_brand: int = 0
+    brand_discounts_applied: dict[str, str] = Field(default_factory=dict)
+    area_avg_price_eur_l: Decimal
+    candidate_count: int
+    best_stop: RankedFuelStop | None = None
+    stops: list[RankedFuelStop] = Field(default_factory=list)
+    data_freshness: datetime | None = None
+    source: str
+    degraded_mode: bool = False
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+def build_toll_notices(
+    *,
+    avoid_tolls: bool,
+    has_toll: bool | None,
+    toll_km: Decimal | None,
+    toll_roads: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """Construye avisos y supuestos honestos sobre peajes para rutas de combustión y EV."""
+    assumptions: list[str] = []
+    warnings: list[str] = []
+    km_str = (
+        f"{toll_km:.1f}".replace(".", ",") if toll_km is not None and toll_km > Decimal("0") else ""
+    )
+    roads_part = f" ({', '.join(toll_roads)})" if toll_roads else ""
+
+    if has_toll is True and not avoid_tolls:
+        if km_str:
+            warnings.append(
+                f"La ruta incluye ~{km_str} km de peaje{roads_part}, no sumados al coste. "
+                "Usa --sin-peajes para evitarlos."
+            )
+        else:
+            warnings.append(
+                f"La ruta incluye tramos de peaje{roads_part}, no sumados al coste. "
+                "Usa --sin-peajes para evitarlos."
+            )
+    elif avoid_tolls and has_toll is False:
+        assumptions.append(
+            "Ruta calculada evitando peajes (Valhalla use_tolls=0); "
+            "los enlaces de Google/Apple Maps incluyen avoid=tolls ('Evitar peajes')."
+        )
+    elif avoid_tolls and has_toll is True:
+        assumptions.append(
+            "Ruta calculada intentando evitar peajes (Valhalla use_tolls=0); "
+            "los enlaces de Google/Apple Maps incluyen avoid=tolls ('Evitar peajes')."
+        )
+        if km_str:
+            warnings.append(
+                f"No se pudo evitar por completo el peaje con --sin-peajes: "
+                f"quedan ~{km_str} km de peaje{roads_part}, no sumados al coste."
+            )
+        else:
+            warnings.append(
+                f"No se pudo evitar por completo el peaje con --sin-peajes: "
+                f"quedan tramos de peaje{roads_part}, no sumados al coste."
+            )
+    elif avoid_tolls and has_toll is None:
+        assumptions.append(
+            "Modo --sin-peajes solicitado (los enlaces de Google/Apple Maps incluyen avoid=tolls); "
+            "el proveedor actual no informó metadatos de peaje."
+        )
+    return assumptions, warnings
+
+
 __all__ = [
     "DemoFuelScenario",
     "FuelError",
@@ -179,7 +304,9 @@ __all__ = [
     "FuelType",
     "GeoPoint",
     "MapUrlParseError",
+    "NearbyFuelResult",
     "RankedFuelStop",
     "StationCandidate",
+    "build_toll_notices",
     "normalize_fuel_type",
 ]

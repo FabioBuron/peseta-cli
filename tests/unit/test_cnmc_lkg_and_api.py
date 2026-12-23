@@ -197,7 +197,7 @@ def test_cnmc_lkg_resilience_and_fastapi_endpoints() -> None:
             json={"maps_url": "https://consent.google.com/m?continue=https://maps.google.com"},
         )
         assert bad_url_resp.status_code == 422
-        assert "--from" in bad_url_resp.json()["detail"]
+        assert "ruta reconocible" in bad_url_resp.json()["detail"]
 
 
 def test_server_miteco_worker_failover_on_503() -> None:

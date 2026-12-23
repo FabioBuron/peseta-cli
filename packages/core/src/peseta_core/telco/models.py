@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 TelcoOfferKind = Literal["fiber_only", "mobile_only", "convergent"]
 TelcoStrategyKind = Literal["convergent_single", "unbundled_single", "multi_operator_split"]
+TelcoCommitmentRecommendation = Literal["switch_now", "wait_end_of_commitment", "stay_current"]
 TelcoCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
 TelcoNetwork = Literal["movistar", "orange", "vodafone", "masorange", "digi", "adamo", "avatel"]
 StreamingServiceId = Literal["netflix", "dazn", "prime", "max", "disney", "movistar_plus"]
@@ -271,6 +272,9 @@ class TelcoOptimizationRequest(BaseModel):
     single_operator_only: bool = False
     streaming_services: list[StreamingServiceId] = Field(default_factory=list)
     current_monthly_eur: Decimal | None = Field(default=None, gt=Decimal("0"))
+    cancellation_penalty_eur: Decimal | None = Field(default=None, ge=Decimal("0"))
+    remaining_commitment_months: int | None = Field(default=None, ge=0, le=60)
+    fixed_penalty: bool = False
     max_combinations: int = Field(default=5, ge=1, le=20)
 
     @model_validator(mode="after")
@@ -284,6 +288,19 @@ class TelcoOptimizationRequest(BaseModel):
             raise TelcoError(
                 f"No puedes incluir y excluir la misma red física a la vez: {', '.join(overlap)}."
             )
+        if (
+            self.cancellation_penalty_eur is not None
+            and self.cancellation_penalty_eur > Decimal("0")
+            and self.current_monthly_eur is None
+        ):
+            raise TelcoError(
+                "Para simular permanencia (--penalizacion-baja) debes indicar tu cuota actual "
+                "(--importe-actual / --actual)."
+            )
+        if self.remaining_commitment_months is not None and (
+            self.cancellation_penalty_eur is None or self.cancellation_penalty_eur == Decimal("0")
+        ):
+            raise TelcoError("Indica --penalizacion-baja (> 0) junto con --meses-permanencia.")
         return self
 
 
@@ -330,6 +347,27 @@ class TelcoCombination(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class TelcoCommitmentAnalysis(BaseModel):
+    """Análisis económico de penalización por permanencia: cambiar hoy vs esperar."""
+
+    current_monthly_eur: Decimal
+    best_offer_monthly_eur: Decimal
+    monthly_savings_eur: Decimal
+    cancellation_penalty_eur: Decimal
+    remaining_commitment_months: int | None = None
+    fixed_penalty: bool = False
+    estimated_monthly_penalty_decay_eur: Decimal | None = None
+    break_even_months: Decimal | None = None
+    switch_now_net_12m_eur: Decimal
+    switch_now_net_24m_eur: Decimal
+    wait_net_12m_eur: Decimal | None = None
+    wait_net_24m_eur: Decimal | None = None
+    net_advantage_switch_now_vs_wait_eur: Decimal | None = None
+    recommendation: TelcoCommitmentRecommendation
+    proration_note: str
+    summary: str
+
+
 class TelcoOptimizationOutput(BaseModel):
     """Salida JSON estructurada y versionada del optimizador `peseta telco`."""
 
@@ -345,6 +383,7 @@ class TelcoOptimizationOutput(BaseModel):
     best_split: TelcoCombination | None = None
     split_vs_single_annual_delta_eur: Decimal | None = None
     annual_savings_eur: Decimal
+    commitment_analysis: TelcoCommitmentAnalysis | None = None
     top_combinations: list[TelcoCombination]
     candidate_count_evaluated: int = Field(ge=1)
     assumptions: list[str] = Field(default_factory=list)

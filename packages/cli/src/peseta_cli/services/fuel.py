@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import math
 import os
 import re
 import time
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
-from typing import TYPE_CHECKING
+from decimal import ROUND_HALF_UP, Decimal
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from pydantic import BaseModel
@@ -20,16 +23,31 @@ from peseta_cli import __version__
 from peseta_core.data import load_demo_profile
 from peseta_core.fiscal.rules import round_eur
 from peseta_core.fuel import (
+    BRAND_FILTER_ASSUMPTION,
+    FuelBrandFilter,
     FuelError,
     FuelRouteOptimizationResult,
     FuelRouteRequest,
     GeoPoint,
+    MapUrlParseError,
+    NearbyFuelResult,
     StationCandidate,
+    apply_brand_filter,
+    apply_discounts_to_candidates,
+    is_street_address_like,
     normalize_fuel_type,
     optimize_fuel_stops,
+    optimize_nearby_fuel,
+    parse_brand_discounts,
+    parse_brand_inputs,
+    parse_google_maps_url,
     parse_maps_url,
+    sanitize_maps_location_label,
+    validate_brand_filter,
 )
+from peseta_core.maps_url import looks_like_maps_url, validate_maps_url_security
 from peseta_core.privacy import assert_no_pii
+from peseta_core.privacy.redactor import contains_pii
 from peseta_core.profile import profile_fuel_to_core
 
 if TYPE_CHECKING:
@@ -244,18 +262,75 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
         raise FuelError(f"Error geocodificando {cleaned!r} con Photon: {exc}") from exc
 
 
-def _valhalla_public_route(
+@dataclass(frozen=True, slots=True)
+class ValhallaTollMetadata:
+    """Metadatos de peaje extraídos de una única respuesta POST /route de Valhalla."""
+
+    has_toll: bool
+    toll_km: Decimal
+    toll_roads: list[str]
+
+
+def _extract_valhalla_toll_metadata(trip: dict[str, Any]) -> ValhallaTollMetadata:
+    """Extrae has_toll, km de peaje (Decimal) y nombres únicos de vías desde maniobras Valhalla."""
+    summary = trip.get("summary")
+    has_toll = bool(summary.get("has_toll")) if isinstance(summary, dict) else False
+    toll_km = Decimal("0")
+    roads: set[str] = set()
+    legs = trip.get("legs")
+    if isinstance(legs, list):
+        for leg in legs:
+            if not isinstance(leg, dict):
+                continue
+            leg_summary = leg.get("summary")
+            if isinstance(leg_summary, dict) and leg_summary.get("has_toll"):
+                has_toll = True
+            maneuvers = leg.get("maneuvers")
+            if not isinstance(maneuvers, list):
+                continue
+            for man in maneuvers:
+                if not isinstance(man, dict) or not man.get("toll"):
+                    continue
+                has_toll = True
+                raw_len = man.get("length")
+                if raw_len is not None:
+                    with contextlib.suppress(ValueError, TypeError, ArithmeticError):
+                        toll_km += Decimal(str(raw_len))
+                street_names = man.get("street_names")
+                if isinstance(street_names, list):
+                    for name in street_names:
+                        cleaned = str(name).strip()
+                        if cleaned:
+                            roads.add(cleaned)
+    return ValhallaTollMetadata(
+        has_toll=has_toll,
+        toll_km=toll_km.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        toll_roads=sorted(roads),
+    )
+
+
+def _valhalla_public_route_with_tolls(
     points: list[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
-) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
-    """Ejecuta estrictamente una única llamada POST /route contra Valhalla."""
+    *,
+    avoid_tolls: bool = False,
+) -> tuple[Decimal, Decimal, list[tuple[float, float]], ValhallaTollMetadata]:
+    """Ejecuta una única llamada POST /route contra Valhalla extrayendo metadatos de peaje."""
     import httpx
 
     impossible_msg = (
         "No existe una ruta continua por carretera entre el origen y el destino "
         "(requiere ferry o no es alcanzable por carretera)."
     )
+    body: dict[str, object] = {
+        "locations": [{"lat": p.lat, "lon": p.lon} for p in points],
+        "costing": "auto",
+        "units": "kilometers",
+        "directions_options": {"units": "kilometers", "directions_type": "maneuvers"},
+    }
+    if avoid_tolls:
+        body["costing_options"] = {"auto": {"use_tolls": 0}}
     try:
         resp = client.post(
             f"{valhalla_base_url}/route",
@@ -264,13 +339,10 @@ def _valhalla_public_route(
                 "X-Client-Id": "peseta-cli",
                 "Content-Type": "application/json",
             },
-            json={
-                "locations": [{"lat": p.lat, "lon": p.lon} for p in points],
-                "costing": "auto",
-                "units": "kilometers",
-                "directions_options": {"units": "kilometers"},
-            },
+            json=body,
         )
+        if resp.status_code == 429:
+            raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
         if resp.status_code == 400:
             raise FuelError(impossible_msg)
         resp.raise_for_status()
@@ -317,46 +389,73 @@ def _valhalla_public_route(
 
         dist_km = Decimal(str(summary["length"])).quantize(Decimal("0.01"))
         dur_min = (Decimal(str(summary["time"])) / Decimal("60")).quantize(Decimal("0.1"))
-        return dist_km, dur_min, polyline
+        toll_meta = _extract_valhalla_toll_metadata(trip)
+        return dist_km, dur_min, polyline, toll_meta
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
         raise FuelError(f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}") from exc
 
 
-def _valhalla_route_with_stop(
+def _valhalla_public_route(
+    points: list[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
+) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
+    """Ejecuta estrictamente una única llamada POST /route contra Valhalla."""
+    dist_km, dur_min, polyline, _ = _valhalla_public_route_with_tolls(
+        points, valhalla_base_url, client, avoid_tolls=avoid_tolls
+    )
+    return dist_km, dur_min, polyline
+
+
+def _valhalla_route_with_stops(
     origin: GeoPoint,
-    stop: StationCandidate,
+    stops: Sequence[StationCandidate],
     dest: GeoPoint,
     waypoints: list[GeoPoint],
     valhalla_base_url: str,
     client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
 ) -> tuple[Decimal, Decimal]:
-    """Ejecuta POST /route con parada tipo 'break' y preferred_side='same'."""
+    """Ejecuta POST /route con 1..N paradas 'break' y preferred_side='same'."""
     import httpx
 
-    stop_loc: dict[str, object] = {
-        "lat": stop.lat,
-        "lon": stop.lon,
-        "type": "break",
-        "preferred_side": "same",
-    }
+    ordered_mids: list[tuple[float, dict[str, object]]] = []
     if waypoints:
-        insert_idx = min(len(waypoints), int(float(stop.route_progress) * (len(waypoints) + 1)))
-        mid_locs: list[dict[str, object]] = []
-        for p in waypoints[:insert_idx]:
-            mid_locs.append({"lat": p.lat, "lon": p.lon})
-        mid_locs.append(stop_loc)
-        for p in waypoints[insert_idx:]:
-            mid_locs.append({"lat": p.lat, "lon": p.lon})
-    else:
-        mid_locs = [stop_loc]
+        for idx, wp in enumerate(waypoints, start=1):
+            ordered_mids.append((idx / (len(waypoints) + 1), {"lat": wp.lat, "lon": wp.lon}))
+    for stop in stops:
+        ordered_mids.append(
+            (
+                float(stop.route_progress),
+                {
+                    "lat": stop.lat,
+                    "lon": stop.lon,
+                    "type": "break",
+                    "preferred_side": "same",
+                },
+            )
+        )
+    ordered_mids.sort(key=lambda item: item[0])
+    mid_locs = [item[1] for item in ordered_mids]
 
     locations: list[dict[str, object]] = [
         {"lat": origin.lat, "lon": origin.lon},
         *mid_locs,
         {"lat": dest.lat, "lon": dest.lon},
     ]
+    body: dict[str, object] = {
+        "locations": locations,
+        "costing": "auto",
+        "units": "kilometers",
+        "directions_options": {"units": "kilometers"},
+    }
+    if avoid_tolls:
+        body["costing_options"] = {"auto": {"use_tolls": 0}}
     try:
         resp = client.post(
             f"{valhalla_base_url}/route",
@@ -365,12 +464,7 @@ def _valhalla_route_with_stop(
                 "X-Client-Id": "peseta-cli",
                 "Content-Type": "application/json",
             },
-            json={
-                "locations": locations,
-                "costing": "auto",
-                "units": "kilometers",
-                "directions_options": {"units": "kilometers"},
-            },
+            json=body,
         )
         if resp.status_code == 429:
             raise _ValhallaRateLimitedError("Valhalla devolvió HTTP 429 (límite temporal).")
@@ -405,6 +499,28 @@ def _valhalla_route_with_stop(
         ) from exc
 
 
+def _valhalla_route_with_stop(
+    origin: GeoPoint,
+    stop: StationCandidate,
+    dest: GeoPoint,
+    waypoints: list[GeoPoint],
+    valhalla_base_url: str,
+    client: httpx.Client,
+    *,
+    avoid_tolls: bool = False,
+) -> tuple[Decimal, Decimal]:
+    """Ejecuta POST /route con parada tipo 'break' y preferred_side='same'."""
+    return _valhalla_route_with_stops(
+        origin,
+        (stop,),
+        dest,
+        waypoints,
+        valhalla_base_url,
+        client,
+        avoid_tolls=avoid_tolls,
+    )
+
+
 def _verify_top_candidates_with_valhalla(
     *,
     all_candidates: list[StationCandidate],
@@ -420,7 +536,7 @@ def _verify_top_candidates_with_valhalla(
     valhalla_http_client: httpx.Client | None,
     max_calls: int = 5,
 ) -> tuple[list[StationCandidate], int, bool, list[str]]:
-    """Verifica desvíos reales en Valhalla con Branch-and-Bound exacto (máx. 5 paradas)."""
+    """Verifica desvíos reales en Valhalla (Branch-and-Bound 1 parada o multi-parada en 1 req)."""
     import httpx
 
     pre_res = optimize_fuel_stops(
@@ -433,10 +549,102 @@ def _verify_top_candidates_with_valhalla(
         consumption_l_per_100km=request.consumption_l_per_100km,
         candidates=all_candidates,
         remaining_range_km=request.remaining_range_km,
+        tank_capacity_l=request.tank_capacity_l,
+        initial_fuel_pct=request.initial_fuel_pct,
+        reserve_margin_pct=request.reserve_margin_pct,
+        arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         max_stops=len(all_candidates),
     )
     by_id = {c.station_id: c for c in all_candidates}
+    wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
+
+    if request.tank_capacity_l is not None:
+        if pre_res.stops_required == 0:
+            return all_candidates, 0, False, []
+        if pre_res.is_multistop and len(pre_res.stops) >= 2:
+            planned_cands = [by_id[s.station_id] for s in pre_res.stops if s.station_id in by_id]
+            if len(planned_cands) != len(pre_res.stops):
+                return all_candidates, 0, False, []
+            multi_key = (
+                f"fuel_detour_multi:{safe_valhalla_url}:{tolls_tag}:"
+                f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
+                f"{','.join(c.station_id for c in planned_cands)}|"
+                f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
+            )
+            cached_multi = db.get_cached_route(multi_key)
+            if cached_multi is not None:
+                tot_km, tot_min, _ = cached_multi
+            else:
+                owns_val = valhalla_http_client is None
+                client = valhalla_http_client or httpx.Client(timeout=20.0)
+                try:
+                    tot_km, tot_min = _valhalla_route_with_stops(
+                        origin_pt,
+                        planned_cands,
+                        dest_pt,
+                        wp_pts,
+                        safe_valhalla_url,
+                        client,
+                        avoid_tolls=request.avoid_tolls,
+                    )
+                    db.save_route_cache(multi_key, tot_km, tot_min, [])
+                except _ValhallaRateLimitedError:
+                    return (
+                        all_candidates,
+                        0,
+                        False,
+                        [
+                            "Valhalla limitó temporalmente (HTTP 429) verificando itinerario "
+                            "multi-parada."
+                        ],
+                    )
+                except FuelError as exc:
+                    return (
+                        all_candidates,
+                        0,
+                        False,
+                        [f"No se pudo verificar el itinerario multi-parada en Valhalla ({exc})."],
+                    )
+                finally:
+                    if owns_val:
+                        client.close()
+
+            total_extra_km = max(Decimal("0.00"), (tot_km - base_dist_km).quantize(Decimal("0.01")))
+            total_extra_min = max(Decimal("0.0"), (tot_min - base_dur_min).quantize(Decimal("0.1")))
+            est_km_sum = sum((c.extra_km for c in planned_cands), Decimal("0.00"))
+            est_min_sum = sum((c.extra_min for c in planned_cands), Decimal("0.0"))
+            count = Decimal(len(planned_cands))
+            updated_multi: list[StationCandidate] = []
+            rem_km = total_extra_km
+            rem_min = total_extra_min
+            for idx, cand in enumerate(planned_cands):
+                if idx == len(planned_cands) - 1:
+                    share_km = max(Decimal("0.00"), rem_km)
+                    share_min = max(Decimal("0.0"), rem_min)
+                else:
+                    w_km = (
+                        (cand.extra_km / est_km_sum)
+                        if est_km_sum > Decimal("0")
+                        else (Decimal("1") / count)
+                    )
+                    w_min = (
+                        (cand.extra_min / est_min_sum)
+                        if est_min_sum > Decimal("0")
+                        else (Decimal("1") / count)
+                    )
+                    share_km = (total_extra_km * w_km).quantize(Decimal("0.01"))
+                    share_min = (total_extra_min * w_min).quantize(Decimal("0.1"))
+                    rem_km -= share_km
+                    rem_min -= share_min
+                updated_multi.append(
+                    cand.model_copy(update={"extra_km": share_km, "extra_min": share_min})
+                )
+            return updated_multi, len(updated_multi), False, []
+
     all_reachable = [by_id[s.station_id] for s in pre_res.stops if s.station_id in by_id]
     if not all_reachable:
         return all_candidates, 0, False, []
@@ -445,7 +653,6 @@ def _verify_top_candidates_with_valhalla(
     lb_by_id = {
         c.station_id: round_eur(request.liters_to_refuel * c.price_eur_l) for c in all_reachable
     }
-    wp_part = "|wp:" + "|".join(f"{p.lat:.5f},{p.lon:.5f}" for p in wp_pts) if wp_pts else ""
     verified: list[StationCandidate] = []
     best_verified_net_cost: Decimal | None = None
     proved_optimal = False
@@ -459,7 +666,7 @@ def _verify_top_candidates_with_valhalla(
     try:
         for idx, cand in enumerate(all_reachable[:max_calls]):
             detour_key = (
-                f"detour:{safe_valhalla_url}:"
+                f"detour:{safe_valhalla_url}:{tolls_tag}:"
                 f"{origin_pt.lat:.5f},{origin_pt.lon:.5f}|"
                 f"{cand.station_id}|"
                 f"{dest_pt.lat:.5f},{dest_pt.lon:.5f}{wp_part}"
@@ -478,6 +685,7 @@ def _verify_top_candidates_with_valhalla(
                         wp_pts,
                         safe_valhalla_url,
                         client,
+                        avoid_tolls=request.avoid_tolls,
                     )
                     live_calls += 1
                     db.save_route_cache(detour_key, tot_km, tot_min, [])
@@ -782,6 +990,236 @@ def _project_miteco_stations_on_corridor(
     return candidates
 
 
+def _build_round_trip_fuel_candidates(
+    *,
+    request: FuelRouteRequest,
+    stations: list[object],
+    polyline: list[tuple[float, float]],
+    dist_km: Decimal,
+    apply_side_heuristic: bool = False,
+) -> list[StationCandidate]:
+    """Proyecta estaciones sobre ida [0, D] y vuelta [D, 2D] invirtiendo sentido lateral."""
+    out_cands = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=stations,
+        polyline=polyline,
+        dist_km=dist_km,
+        apply_side_heuristic=apply_side_heuristic,
+    )
+    ret_cands = _project_miteco_stations_on_corridor(
+        request=request,
+        stations=stations,
+        polyline=list(reversed(polyline)),
+        dist_km=dist_km,
+        apply_side_heuristic=apply_side_heuristic,
+    )
+    combined: list[StationCandidate] = []
+    for c in out_cands:
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@ida",
+                    "route_progress": (c.route_progress / Decimal("2")).quantize(Decimal("0.0001")),
+                    "leg_direction": "outbound",
+                }
+            )
+        )
+    for c in ret_cands:
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@vuelta",
+                    "distance_from_origin_km": (dist_km + c.distance_from_origin_km).quantize(
+                        Decimal("0.1")
+                    ),
+                    "route_progress": ((Decimal("1") + c.route_progress) / Decimal("2")).quantize(
+                        Decimal("0.0001")
+                    ),
+                    "leg_direction": "return",
+                }
+            )
+        )
+    return combined
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedEndpoint:
+    """Extremo de ruta ya validado y sanitizado contra PII/URLs crudas."""
+
+    query: str
+    coords: tuple[float, float] | None
+    safe_label: str = ""
+    skip_geocode_cache: bool = False
+
+
+def _endpoint_from_maps_place(
+    raw_place: str | None,
+    coords: tuple[float, float] | None,
+    *,
+    fallback: str,
+) -> _ResolvedEndpoint:
+    safe_lbl = sanitize_maps_location_label(raw_place, fallback=fallback)
+    if coords is not None:
+        return _ResolvedEndpoint(
+            query=f"{coords[0]:.6f},{coords[1]:.6f}",
+            coords=coords,
+            safe_label=safe_lbl,
+            skip_geocode_cache=True,
+        )
+    if not raw_place or not raw_place.strip():
+        raise MapUrlParseError(
+            "La URL de Maps no contiene coordenadas ni nombre de lugar reconocible."
+        )
+    cleaned = raw_place.strip()
+    skip_cache = is_street_address_like(cleaned) or contains_pii(cleaned)
+    return _ResolvedEndpoint(
+        query=cleaned,
+        coords=None,
+        safe_label=safe_lbl,
+        skip_geocode_cache=skip_cache,
+    )
+
+
+def _expand_and_parse_maps_input(
+    raw_url: str,
+    *,
+    expand_http_client: httpx.Client | None,
+) -> Any:
+    """Valida seguridad anti-SSRF, expande acortadores y parsea ruta o pin Maps."""
+    expanded = expand_maps_short_url(raw_url, http_client=expand_http_client)
+    return parse_google_maps_url(expanded)
+
+
+def _resolve_maps_route_inputs(
+    *,
+    origin: str | None,
+    destination: str | None,
+    waypoints: Sequence[str],
+    maps_url: str | None,
+    profile: object | None,
+    expand_http_client: httpx.Client | None,
+) -> tuple[
+    _ResolvedEndpoint,
+    _ResolvedEndpoint,
+    list[_ResolvedEndpoint],
+    bool | None,
+    list[str],
+    list[str],
+]:
+    """Resuelve 1-arg URL ruta, 2-arg con pins o ruta móvil sin origen, o texto normal."""
+    warnings: list[str] = []
+    assumptions: list[str] = []
+    url_avoid_tolls: bool | None = None
+    extra_wp_eps = [_ResolvedEndpoint(query=w, coords=None) for w in waypoints]
+
+    if maps_url is not None and not (origin and destination):
+        parsed = _expand_and_parse_maps_input(maps_url, expand_http_client=expand_http_client)
+        warnings.extend(parsed.warnings)
+        if parsed.kind == "place":
+            raise MapUrlParseError(
+                "El enlace de Maps corresponde a un lugar o pin, no a una ruta. "
+                'Usa \'peseta ruta "Origen" "<url>"\' o \'peseta ruta cerca "<url>"\'.'
+            )
+        if parsed.origin is None and parsed.origin_coords is None:
+            cp = getattr(profile, "codigo_postal", None) if profile is not None else None
+            if cp:
+                cp_str = str(cp).strip()
+                origin_ep = _ResolvedEndpoint(
+                    query=cp_str,
+                    coords=None,
+                    safe_label=f"CP {cp_str}",
+                    skip_geocode_cache=True,
+                )
+                assumptions.append(
+                    f"Origen deducido desde el código postal del perfil ({cp_str}) "
+                    "porque el enlace de Maps usa 'Mi ubicación'."
+                )
+            else:
+                raise MapUrlParseError(
+                    "El enlace de Google Maps usa 'Mi ubicación' y no incluye origen. "
+                    'Indica tu punto de salida: peseta ruta "Tu ciudad" "<url>".'
+                )
+        else:
+            origin_ep = _endpoint_from_maps_place(
+                parsed.origin,
+                parsed.origin_coords,
+                fallback="Origen (Maps)",
+            )
+        dest_ep = _endpoint_from_maps_place(
+            parsed.destination,
+            parsed.destination_coords,
+            fallback="Destino (Maps)",
+        )
+        wp_eps = [
+            _endpoint_from_maps_place(
+                wp,
+                parsed.waypoint_coords[i] if i < len(parsed.waypoint_coords) else None,
+                fallback=f"Parada {i + 1}",
+            )
+            for i, wp in enumerate(parsed.waypoints)
+        ]
+        wp_eps.extend(extra_wp_eps)
+        url_avoid_tolls = parsed.avoid_tolls
+        return origin_ep, dest_ep, wp_eps, url_avoid_tolls, assumptions, warnings
+
+    if not (origin and destination):
+        raise MapUrlParseError(
+            "Debes indicar origen y destino, o bien una URL oficial de Google/Apple Maps."
+        )
+
+    if looks_like_maps_url(origin):
+        parsed_o = _expand_and_parse_maps_input(origin, expand_http_client=expand_http_client)
+        warnings.extend(parsed_o.warnings)
+        if parsed_o.kind != "place":
+            raise MapUrlParseError(
+                "El argumento ORIGEN contiene una ruta completa de Maps. "
+                'Pásala como único argumento: peseta ruta "<url>".'
+            )
+        origin_ep = _endpoint_from_maps_place(
+            parsed_o.place,
+            parsed_o.place_coords,
+            fallback="Origen (Maps)",
+        )
+    else:
+        origin_ep = _ResolvedEndpoint(query=origin, coords=None)
+
+    wp_eps = []
+    if looks_like_maps_url(destination):
+        parsed_d = _expand_and_parse_maps_input(destination, expand_http_client=expand_http_client)
+        warnings.extend(parsed_d.warnings)
+        if parsed_d.kind == "place":
+            dest_ep = _endpoint_from_maps_place(
+                parsed_d.place,
+                parsed_d.place_coords,
+                fallback="Destino (Maps)",
+            )
+        elif parsed_d.origin is None and parsed_d.origin_coords is None:
+            dest_ep = _endpoint_from_maps_place(
+                parsed_d.destination,
+                parsed_d.destination_coords,
+                fallback="Destino (Maps)",
+            )
+            wp_eps.extend(
+                _endpoint_from_maps_place(
+                    wp,
+                    parsed_d.waypoint_coords[i] if i < len(parsed_d.waypoint_coords) else None,
+                    fallback=f"Parada {i + 1}",
+                )
+                for i, wp in enumerate(parsed_d.waypoints)
+            )
+            url_avoid_tolls = parsed_d.avoid_tolls
+        else:
+            raise MapUrlParseError(
+                "El argumento DESTINO contiene una ruta completa con origen y destino. "
+                'Pásala como único argumento: peseta ruta "<url>".'
+            )
+    else:
+        dest_ep = _ResolvedEndpoint(query=destination, coords=None)
+
+    wp_eps.extend(extra_wp_eps)
+    return origin_ep, dest_ep, wp_eps, url_avoid_tolls, assumptions, warnings
+
+
 def _resolve_route_endpoints(
     *,
     request: FuelRouteRequest,
@@ -815,36 +1253,69 @@ def render_qr_unicode(url: str, *, compact_border: int = 1) -> str:
     return buf.getvalue().rstrip("\n")
 
 
+def _filter_candidates_by_brand(
+    candidates: list[StationCandidate],
+    brand_filter: FuelBrandFilter,
+) -> tuple[list[StationCandidate], str | None, int, list[str]]:
+    """Aplica filtros de marca devolviendo candidatas válidas, resumen, descartes y supuestos."""
+    if not brand_filter.is_active:
+        return candidates, None, 0, []
+    brand_res = apply_brand_filter(candidates, brand_filter)
+    summary = brand_res.active_summary
+    if brand_res.total_before > 0 and not brand_res.kept:
+        raise FuelError(
+            f"Ninguna gasolinera en el corredor cumple el filtro de marcas '{summary}' "
+            f"({brand_res.excluded_count} estación(es) descartada(s)). Relaja el filtro "
+            "(ej. --incluir-low-cost, --todas-las-marcas o amplía --marca)."
+        )
+    assumptions = [
+        f"Filtro de marcas aplicado ({summary}): {brand_res.excluded_count} de "
+        f"{brand_res.total_before} estación(es) descartada(s).",
+        BRAND_FILTER_ASSUMPTION,
+    ]
+    return brand_res.kept, summary, brand_res.excluded_count, assumptions
+
+
 def _save_recent_fuel_analysis(
     database: LocalDatabase,
     result: FuelRouteOptimizationResult,
 ) -> None:
     """Persiste el ahorro puntual por ruta (NO anualizado) en recent_analyses."""
-    route_sav = (
-        max(Decimal("0.00"), result.best_stop.estimated_savings_eur)
-        if result.best_stop is not None
-        else Decimal("0.00")
-    )
+    if result.is_multistop:
+        route_sav = max(Decimal("0.00"), result.total_estimated_savings_eur)
+    elif result.stops_required == 0:
+        route_sav = Decimal("0.00")
+    elif result.best_stop is not None:
+        route_sav = max(Decimal("0.00"), result.best_stop.estimated_savings_eur)
+    else:
+        route_sav = Decimal("0.00")
     summary_payload = {
         "fuel_type": result.fuel_type,
         "base_distance_km": str(result.base_distance_km),
         "liters_to_refuel": str(result.liters_to_refuel),
+        "is_multistop": result.is_multistop,
+        "stops_required": result.stops_required,
+        "brand_filter_applied": result.brand_filter_applied,
+        "stations_excluded_by_brand": result.stations_excluded_by_brand,
         "best_stop_rotulo": result.best_stop.rotulo if result.best_stop else None,
         "best_stop_municipality": result.best_stop.municipality if result.best_stop else None,
         "best_stop_price_eur_l": str(result.best_stop.price_eur_l) if result.best_stop else None,
         "best_stop_net_cost_eur": str(result.best_stop.net_cost_eur) if result.best_stop else None,
+        "total_trip_net_cost_eur": str(result.total_trip_net_cost_eur),
         "route_savings_eur": str(route_sav),
         "unit": "EUR/ruta",
         "annualized": False,
         "data_freshness": result.data_freshness.isoformat() if result.data_freshness else None,
     }
+    stops_label = f", {result.stops_required} paradas" if result.is_multistop else ""
     database.save_recent_analysis(
         "ruta",
         source=result.source,
         degraded_mode=result.degraded_mode,
         estimated_annual_savings_eur=route_sav,
         summary_label=(
-            f"Ruta {result.fuel_type} ({result.base_distance_km} km, ahorro puntual por ruta)"
+            f"Ruta {result.fuel_type} ({result.base_distance_km} km{stops_label}, "
+            "ahorro puntual por ruta)"
         ),
         payload_json=json.dumps(summary_payload, separators=(",", ":"), ensure_ascii=False),
     )
@@ -967,24 +1438,49 @@ def _run_ors_miteco_fallback(
     ors_http_client: httpx.Client | None,
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
+    brand_filter: FuelBrandFilter | None = None,
     vps_fallback: bool = False,
+    resolved_origin_ep: _ResolvedEndpoint | None = None,
+    resolved_dest_ep: _ResolvedEndpoint | None = None,
+    resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
+    initial_assumptions: Sequence[str] = (),
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
     from peseta_cli.clients.miteco import MitecoClient
 
-    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
-        request=request,
-        expand_http_client=expand_http_client,
-        initial_warnings=initial_warnings,
-    )
+    if resolved_origin_ep is not None and resolved_dest_ep is not None:
+        origin_ep = resolved_origin_ep
+        dest_ep = resolved_dest_ep
+        wp_eps = list(resolved_wp_eps or ())
+    else:
+        origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+            request=request,
+            expand_http_client=expand_http_client,
+            initial_warnings=initial_warnings,
+        )
+        origin_ep = _ResolvedEndpoint(query=origin_str, coords=None)
+        dest_ep = _ResolvedEndpoint(query=dest_str, coords=None)
+        wp_eps = [_ResolvedEndpoint(query=wp, coords=None) for wp in waypoints_str]
+
+    def _resolve_ors_ep(ep: _ResolvedEndpoint, client: httpx.Client) -> GeoPoint:
+        if ep.coords is not None:
+            return GeoPoint(
+                lat=ep.coords[0],
+                lon=ep.coords[1],
+                label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
+            )
+        pt = _ors_geocode(ep.query, ors_api_key, client)
+        if ep.safe_label:
+            return GeoPoint(lat=pt.lat, lon=pt.lon, label=ep.safe_label)
+        return pt
 
     owns_ors = ors_http_client is None
     client = ors_http_client or httpx.Client(timeout=15.0)
     try:
-        origin_pt = _ors_geocode(origin_str, ors_api_key, client)
-        dest_pt = _ors_geocode(dest_str, ors_api_key, client)
-        wp_pts = [_ors_geocode(wp, ors_api_key, client) for wp in waypoints_str]
+        origin_pt = _resolve_ors_ep(origin_ep, client)
+        dest_pt = _resolve_ors_ep(dest_ep, client)
+        wp_pts = [_resolve_ors_ep(wp, client) for wp in wp_eps]
         dist_km, dur_min, polyline = _ors_route([origin_pt, *wp_pts, dest_pt], ors_api_key, client)
     finally:
         if owns_ors:
@@ -999,11 +1495,31 @@ def _run_ors_miteco_fallback(
         miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
 
-    candidates = _project_miteco_stations_on_corridor(
-        request=request,
-        stations=list(miteco_res.stations),
-        polyline=polyline,
-        dist_km=dist_km,
+    if request.round_trip:
+        candidates = _build_round_trip_fuel_candidates(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=False,
+        )
+        eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01"))
+        eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1"))
+    else:
+        candidates = _project_miteco_stations_on_corridor(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+        )
+        eff_dist_km = dist_km
+        eff_dur_min = dur_min
+    active_brand_filter = brand_filter or FuelBrandFilter()
+    candidates, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
+        candidates, active_brand_filter
+    )
+    candidates, discount_assumptions = apply_discounts_to_candidates(
+        candidates, request.brand_discounts
     )
 
     warnings = [
@@ -1015,18 +1531,33 @@ def _run_ors_miteco_fallback(
         origin=origin_pt,
         destination=dest_pt,
         fuel_type=request.fuel_type,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         liters_to_refuel=request.liters_to_refuel,
         consumption_l_per_100km=request.consumption_l_per_100km,
         candidates=candidates,
         remaining_range_km=request.remaining_range_km,
+        tank_capacity_l=request.tank_capacity_l,
+        initial_fuel_pct=request.initial_fuel_pct,
+        reserve_margin_pct=request.reserve_margin_pct,
+        arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         data_freshness=miteco_res.data_freshness,
         source=f"fallback:ors+{miteco_res.source}",
         degraded_mode=True,
+        brand_filter_applied=brand_label,
+        stations_excluded_by_brand=brand_excluded,
+        brand_discounts_applied=request.brand_discounts,
+        round_trip=request.round_trip,
+        round_trip_turnaround=dest_pt if request.round_trip else None,
+        avoid_tolls=request.avoid_tolls,
         extra_assumptions=[
+            *initial_assumptions,
             "Desvío estimado linealmente (2x distancia al corredor ORS) sin grafo Valhalla.",
+            *brand_assumptions,
+            *discount_assumptions,
         ],
         extra_warnings=warnings,
     )
@@ -1044,8 +1575,13 @@ def _run_valhalla_direct_fallback(
     geocoder_http_client: httpx.Client | None,
     expand_http_client: httpx.Client | None,
     initial_warnings: list[str],
+    brand_filter: FuelBrandFilter | None = None,
     vps_fallback: bool = False,
     verify_detour: bool = False,
+    resolved_origin_ep: _ResolvedEndpoint | None = None,
+    resolved_dest_ep: _ResolvedEndpoint | None = None,
+    resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
+    initial_assumptions: Sequence[str] = (),
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
@@ -1054,73 +1590,134 @@ def _run_valhalla_direct_fallback(
     safe_valhalla_url = _validate_http_base_url(valhalla_base_url, "PESETA_VALHALLA_URL")
     safe_geocoder_url = _validate_http_base_url(geocoder_base_url, "PESETA_GEOCODER_URL")
 
-    origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
-        request=request,
-        expand_http_client=expand_http_client,
-        initial_warnings=initial_warnings,
-    )
+    if resolved_origin_ep is not None and resolved_dest_ep is not None:
+        origin_ep = resolved_origin_ep
+        dest_ep = resolved_dest_ep
+        wp_eps = list(resolved_wp_eps or ())
+    else:
+        origin_str, dest_str, waypoints_str = _resolve_route_endpoints(
+            request=request,
+            expand_http_client=expand_http_client,
+            initial_warnings=initial_warnings,
+        )
+        origin_ep = _ResolvedEndpoint(query=origin_str, coords=None)
+        dest_ep = _ResolvedEndpoint(query=dest_str, coords=None)
+        wp_eps = [_ResolvedEndpoint(query=wp, coords=None) for wp in waypoints_str]
 
-    all_queries = [origin_str, *waypoints_str, dest_str]
+    all_eps = [origin_ep, *wp_eps, dest_ep]
     resolved_pts: dict[str, GeoPoint] = {}
-    uncached_queries: list[str] = []
-    for q in all_queries:
-        cleaned_q = q.strip()
+    uncached_eps: list[_ResolvedEndpoint] = []
+    for ep in all_eps:
+        cleaned_q = ep.query.strip()
+        if ep.coords is not None:
+            resolved_pts[cleaned_q] = GeoPoint(
+                lat=ep.coords[0],
+                lon=ep.coords[1],
+                label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
+            )
+            continue
         if cleaned_q in resolved_pts:
             continue
         if direct := _parse_direct_coords(cleaned_q):
-            resolved_pts[cleaned_q] = direct
+            resolved_pts[cleaned_q] = (
+                GeoPoint(lat=direct.lat, lon=direct.lon, label=ep.safe_label)
+                if ep.safe_label
+                else direct
+            )
             continue
-        cached_pt = db.get_cached_geocode(cleaned_q)
-        if cached_pt is not None:
-            resolved_pts[cleaned_q] = cached_pt
-            continue
-        if cleaned_q not in uncached_queries:
-            uncached_queries.append(cleaned_q)
+        if not ep.skip_geocode_cache:
+            cached_pt = db.get_cached_geocode(cleaned_q)
+            if cached_pt is not None:
+                resolved_pts[cleaned_q] = (
+                    GeoPoint(lat=cached_pt.lat, lon=cached_pt.lon, label=ep.safe_label)
+                    if ep.safe_label
+                    else cached_pt
+                )
+                continue
+        if all(u.query.strip() != cleaned_q for u in uncached_eps):
+            uncached_eps.append(ep)
 
-    if uncached_queries:
+    if uncached_eps:
         owns_geo = geocoder_http_client is None
-        if owns_geo and len(uncached_queries) > 1:
+        if owns_geo and len(uncached_eps) > 1:
 
-            def _fetch_one(raw_q: str) -> tuple[str, GeoPoint]:
+            def _fetch_one(ep_item: _ResolvedEndpoint) -> tuple[_ResolvedEndpoint, GeoPoint]:
                 with httpx.Client(timeout=15.0) as worker_client:
-                    return raw_q, _photon_geocode(raw_q, safe_geocoder_url, worker_client)
+                    return ep_item, _photon_geocode(
+                        ep_item.query.strip(), safe_geocoder_url, worker_client
+                    )
 
-            with ThreadPoolExecutor(max_workers=min(4, len(uncached_queries))) as pool:
-                for raw_q, pt in pool.map(_fetch_one, uncached_queries):
-                    resolved_pts[raw_q] = pt
-                    db.save_geocode_cache(raw_q, pt)
+            with ThreadPoolExecutor(max_workers=min(4, len(uncached_eps))) as pool:
+                for ep_item, pt in pool.map(_fetch_one, uncached_eps):
+                    raw_q = ep_item.query.strip()
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        db.save_geocode_cache(raw_q, pt)
         else:
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
-                for raw_q in uncached_queries:
+                for ep_item in uncached_eps:
+                    raw_q = ep_item.query.strip()
                     pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
-                    resolved_pts[raw_q] = pt
-                    db.save_geocode_cache(raw_q, pt)
+                    safe_pt = (
+                        GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
+                        if ep_item.safe_label
+                        else pt
+                    )
+                    resolved_pts[raw_q] = safe_pt
+                    if not ep_item.skip_geocode_cache:
+                        db.save_geocode_cache(raw_q, pt)
             finally:
                 if owns_geo:
                     geo_client.close()
 
-    origin_pt = resolved_pts[origin_str.strip()]
-    dest_pt = resolved_pts[dest_str.strip()]
-    wp_pts = [resolved_pts[wp.strip()] for wp in waypoints_str]
+    origin_pt = resolved_pts[origin_ep.query.strip()]
+    dest_pt = resolved_pts[dest_ep.query.strip()]
+    wp_pts = [resolved_pts[wp.query.strip()] for wp in wp_eps]
     all_pts = [origin_pt, *wp_pts, dest_pt]
 
-    route_key = f"valhalla:{safe_valhalla_url}:" + "|".join(
+    tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
+    route_key = f"valhalla:{safe_valhalla_url}:{tolls_tag}:" + "|".join(
         f"{p.lat:.5f},{p.lon:.5f}" for p in all_pts
     )
-    cached_route = db.get_cached_route(route_key)
+    cached_route = db.get_cached_route_with_meta(route_key)
     if cached_route is not None:
-        dist_km, dur_min, polyline = cached_route
+        dist_km = cached_route.dist_km
+        dur_min = cached_route.dur_min
+        polyline = cached_route.polyline
+        has_toll = cached_route.has_toll
+        toll_km = cached_route.toll_km
+        toll_roads = list(cached_route.toll_roads)
     else:
         owns_val = valhalla_http_client is None
         val_client = valhalla_http_client or httpx.Client(timeout=20.0)
         try:
-            dist_km, dur_min, polyline = _valhalla_public_route(
+            from peseta_cli.storage.db import compact_route_polyline
+
+            dist_km, dur_min, raw_polyline, toll_meta = _valhalla_public_route_with_tolls(
                 all_pts,
                 safe_valhalla_url,
                 val_client,
+                avoid_tolls=request.avoid_tolls,
             )
-            db.save_route_cache(route_key, dist_km, dur_min, polyline)
+            polyline = compact_route_polyline(raw_polyline)
+            has_toll = toll_meta.has_toll
+            toll_km = toll_meta.toll_km
+            toll_roads = toll_meta.toll_roads
+            db.save_route_cache(
+                route_key,
+                dist_km,
+                dur_min,
+                polyline,
+                has_toll=has_toll,
+                toll_km=toll_km,
+                toll_roads=toll_roads,
+            )
         finally:
             if owns_val:
                 val_client.close()
@@ -1139,12 +1736,32 @@ def _run_valhalla_direct_fallback(
             "local de gasolineras. Reintenta más tarde."
         )
 
-    candidates = _project_miteco_stations_on_corridor(
-        request=request,
-        stations=list(miteco_res.stations),
-        polyline=polyline,
-        dist_km=dist_km,
-        apply_side_heuristic=True,
+    if request.round_trip:
+        candidates = _build_round_trip_fuel_candidates(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=True,
+        )
+        eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01"))
+        eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1"))
+    else:
+        candidates = _project_miteco_stations_on_corridor(
+            request=request,
+            stations=list(miteco_res.stations),
+            polyline=polyline,
+            dist_km=dist_km,
+            apply_side_heuristic=True,
+        )
+        eff_dist_km = dist_km
+        eff_dur_min = dur_min
+    active_brand_filter = brand_filter or FuelBrandFilter()
+    candidates, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
+        candidates, active_brand_filter
+    )
+    candidates, discount_assumptions = apply_discounts_to_candidates(
+        candidates, request.brand_discounts
     )
 
     is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
@@ -1165,7 +1782,7 @@ def _run_valhalla_direct_fallback(
     verified_count = 0
     proved_optimal = False
     verify_warnings: list[str] = []
-    if verify_detour and candidates:
+    if verify_detour and candidates and not request.round_trip:
         corridor_avg_price = (
             sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
         ).quantize(Decimal("0.0001"))
@@ -1186,6 +1803,11 @@ def _run_valhalla_direct_fallback(
             is_public_fossgis=is_public_fossgis,
             db=db,
             valhalla_http_client=valhalla_http_client,
+        )
+    elif verify_detour and request.round_trip:
+        verify_warnings.append(
+            "En modo --ida-y-vuelta se estima el desvío por calzada invertida en la vuelta "
+            "(sin verificación Valhalla por tramo)."
         )
 
     if verified_count > 0 and not verify_warnings and proved_optimal:
@@ -1246,24 +1868,53 @@ def _run_valhalla_direct_fallback(
         effective_degraded = miteco_res.degraded_mode
 
     source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+    rt_assumptions = (
+        ["Ruta ida y vuelta (A -> B -> A): sentido lateral invertido en el tramo de regreso."]
+        if request.round_trip
+        else []
+    )
+    eff_toll_km = (
+        (toll_km * Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if (request.round_trip and toll_km is not None)
+        else toll_km
+    )
     result = optimize_fuel_stops(
         origin=origin_pt,
         destination=dest_pt,
         fuel_type=request.fuel_type,
-        base_distance_km=dist_km,
-        base_duration_min=dur_min,
+        base_distance_km=eff_dist_km,
+        base_duration_min=eff_dur_min,
         liters_to_refuel=request.liters_to_refuel,
         consumption_l_per_100km=request.consumption_l_per_100km,
         candidates=eval_candidates,
         remaining_range_km=request.remaining_range_km,
+        tank_capacity_l=request.tank_capacity_l,
+        initial_fuel_pct=request.initial_fuel_pct,
+        reserve_margin_pct=request.reserve_margin_pct,
+        arrival_fuel_pct=request.arrival_fuel_pct,
         time_value_eur_h=request.time_value_eur_h,
+        stop_friction_eur=request.stop_penalty_eur,
+        max_itinerary_stops=request.max_stops,
         corridor_avg_price_eur_l=corridor_avg_price,
         data_freshness=miteco_res.data_freshness,
         source=f"{source_prefix}:{source_engine}+{miteco_res.source}",
         degraded_mode=effective_degraded,
+        brand_filter_applied=brand_label,
+        stations_excluded_by_brand=brand_excluded,
+        brand_discounts_applied=request.brand_discounts,
+        round_trip=request.round_trip,
+        round_trip_turnaround=dest_pt if request.round_trip else None,
+        avoid_tolls=request.avoid_tolls,
+        has_toll=has_toll,
+        toll_km=eff_toll_km,
+        toll_roads=toll_roads,
         extra_assumptions=[
+            *initial_assumptions,
             osm_attribution,
             detour_assumption,
+            *rt_assumptions,
+            *brand_assumptions,
+            *discount_assumptions,
         ],
         extra_warnings=warnings,
     )
@@ -1281,7 +1932,21 @@ def run_fuel_optimization(
     liters_to_refuel: Decimal | None = None,
     consumption_l_per_100km: Decimal | None = None,
     remaining_range_km: Decimal | None = None,
+    tank_capacity_l: Decimal | None = None,
+    initial_fuel_pct: Decimal | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: Sequence[str] | None = None,
+    exclude_brands: Sequence[str] | None = None,
+    brand_discounts: Sequence[str] | Mapping[str, str] | None = None,
+    ignore_discounts: bool = False,
+    round_trip: bool = False,
+    avoid_tolls: bool | None = None,
     time_value_eur_h: Decimal = Decimal("0.00"),
+    max_stops: int | None = None,
+    stop_penalty_eur: Decimal = Decimal("2.00"),
     include_qr: bool = True,
     offline: bool = False,
     use_profile: bool = True,
@@ -1303,30 +1968,71 @@ def run_fuel_optimization(
         if demo_profile.fuel_demo is None:
             raise FuelError("El perfil demo.json no contiene escenario fuel_demo.")
         scen = demo_profile.fuel_demo
+        demo_brand_filter = validate_brand_filter(
+            FuelBrandFilter(
+                exclude_low_cost=bool(exclude_low_cost),
+                major_brands_only=bool(major_brands_only),
+                include_brands=parse_brand_inputs(include_brands),
+                exclude_brands=parse_brand_inputs(exclude_brands),
+            )
+        )
+        demo_cands, brand_label, brand_excluded, brand_assumptions = _filter_candidates_by_brand(
+            list(scen.candidates), demo_brand_filter
+        )
+        demo_discounts = {} if ignore_discounts else parse_brand_discounts(brand_discounts)
+        demo_cands, demo_disc_notes = apply_discounts_to_candidates(demo_cands, demo_discounts)
         result = optimize_fuel_stops(
             origin=scen.origin,
             destination=scen.destination,
             fuel_type=scen.fuel_type,
-            base_distance_km=scen.base_distance_km,
-            base_duration_min=scen.base_duration_min,
+            base_distance_km=(
+                (scen.base_distance_km * Decimal("2")).quantize(Decimal("0.01"))
+                if round_trip
+                else scen.base_distance_km
+            ),
+            base_duration_min=(
+                (scen.base_duration_min * Decimal("2")).quantize(Decimal("0.1"))
+                if round_trip
+                else scen.base_duration_min
+            ),
             liters_to_refuel=scen.liters_to_refuel,
             consumption_l_per_100km=scen.consumption_l_per_100km,
             remaining_range_km=scen.remaining_range_km,
-            candidates=scen.candidates,
+            tank_capacity_l=tank_capacity_l,
+            initial_fuel_pct=initial_fuel_pct,
+            reserve_margin_pct=reserve_margin_pct,
+            arrival_fuel_pct=arrival_fuel_pct,
+            time_value_eur_h=time_value_eur_h,
+            stop_friction_eur=stop_penalty_eur,
+            max_itinerary_stops=max_stops,
+            candidates=demo_cands,
             data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
             source="demo.json (offline)",
             degraded_mode=False,
+            brand_filter_applied=brand_label,
+            stations_excluded_by_brand=brand_excluded,
+            brand_discounts_applied=demo_discounts,
+            round_trip=round_trip,
+            round_trip_turnaround=scen.destination if round_trip else None,
+            avoid_tolls=bool(avoid_tolls),
             extra_assumptions=[
                 "Escenario --demo 100% offline con estación en sentido contrario "
-                "y otra fuera de autonomía."
+                "y otra fuera de autonomía.",
+                *brand_assumptions,
+                *demo_disc_notes,
             ],
         )
         assert_no_pii(result.model_dump_json(), context="fuel --demo output")
-        qr_text = (
-            render_qr_unicode(result.best_stop.google_maps_url)
-            if (include_qr and result.best_stop is not None)
-            else None
+        qr_target = (
+            result.google_maps_itinerary_url
+            if result.is_multistop
+            else (
+                result.best_stop.google_maps_url
+                if (result.best_stop is not None and result.stops_required > 0)
+                else None
+            )
         )
+        qr_text = render_qr_unicode(qr_target) if (include_qr and qr_target) else None
         return FuelOptimizationBundle(
             result=result,
             scenario_label=scen.scenario_name,
@@ -1341,47 +2047,124 @@ def run_fuel_optimization(
         profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
     else:
         profile_snap = factory_profile_snapshot()
+    prof = profile_snap.profile
     resolved_fuel = (
         normalize_fuel_type(fuel_type)
         if fuel_type is not None
-        else profile_fuel_to_core(profile_snap.profile.carburante)
+        else profile_fuel_to_core(prof.carburante)
     )
-    resolved_liters = (
-        liters_to_refuel if liters_to_refuel is not None else profile_snap.profile.litros_repostaje
-    )
+    resolved_liters = liters_to_refuel if liters_to_refuel is not None else prof.litros_repostaje
     resolved_consumption = (
-        consumption_l_per_100km
-        if consumption_l_per_100km is not None
-        else profile_snap.profile.consumo_l_100km
+        consumption_l_per_100km if consumption_l_per_100km is not None else prof.consumo_l_100km
     )
-
-    effective_url = maps_url
-    if effective_url is not None:
-        effective_url = expand_maps_short_url(effective_url, http_client=expand_http_client)
-        # Validar tempranamente que no sea consent.google.com ni carezca de origen
-        parse_maps_url(effective_url)
-
-    request = FuelRouteRequest(
-        origin=origin,
-        destination=destination,
-        waypoints=waypoints or [],
-        maps_url=effective_url,
-        fuel_type=resolved_fuel,
-        liters_to_refuel=resolved_liters,
-        consumption_l_per_100km=resolved_consumption,
-        remaining_range_km=remaining_range_km,
-        time_value_eur_h=time_value_eur_h,
+    resolved_tank = tank_capacity_l if tank_capacity_l is not None else prof.deposito_litros
+    # Si el usuario pide explícitamente parámetros de multi-parada sin depósito, fallar limpio.
+    if resolved_tank is None and max_stops is not None:
+        raise FuelError(
+            "Para fijar --max-paradas debes indicar --deposito-litros "
+            "(o guardarlo en 'peseta perfil configurar --deposito-litros N')."
+        )
+    if resolved_tank is None and (
+        initial_fuel_pct is not None
+        or reserve_margin_pct is not None
+        or arrival_fuel_pct is not None
+    ):
+        raise FuelError(
+            "Para planificar por nivel de depósito debes indicar --deposito-litros "
+            "(o guardarlo en 'peseta perfil configurar --deposito-litros N')."
+        )
+    resolved_reserve = (
+        reserve_margin_pct
+        if reserve_margin_pct is not None
+        else (prof.margen_reserva_pct if prof.margen_reserva_pct is not None else 15)
     )
+    resolved_initial_pct = initial_fuel_pct if initial_fuel_pct is not None else None
+    resolved_arrival_pct = arrival_fuel_pct if arrival_fuel_pct is not None else None
+
+    brand_filter = validate_brand_filter(
+        FuelBrandFilter(
+            exclude_low_cost=(
+                exclude_low_cost if exclude_low_cost is not None else prof.excluir_low_cost
+            ),
+            major_brands_only=(
+                major_brands_only if major_brands_only is not None else prof.solo_primeras_marcas
+            ),
+            include_brands=(
+                parse_brand_inputs(include_brands)
+                if include_brands is not None
+                else list(prof.marcas_preferidas)
+            ),
+            exclude_brands=(
+                parse_brand_inputs(exclude_brands)
+                if exclude_brands is not None
+                else list(prof.marcas_excluidas)
+            ),
+        )
+    )
+    if ignore_discounts:
+        resolved_discounts: dict[str, str] = {}
+    else:
+        resolved_discounts = dict(prof.descuentos_marca)
+        if brand_discounts:
+            resolved_discounts.update(parse_brand_discounts(brand_discounts))
 
     if offline:
+        # Validar seguridad anti-SSRF antes de rechazar modo offline
+        for maybe_url in (maps_url, origin, destination):
+            if maybe_url and looks_like_maps_url(maybe_url):
+                validate_maps_url_security(maybe_url, allow_shorteners=True, allow_consent=True)
         raise FuelError(
             "El cálculo real de rutas requiere conexión a internet; usa --demo para probar offline."
         )
 
+    origin_ep, dest_ep, wp_eps, url_avoid_tolls, maps_assumptions, maps_warnings = (
+        _resolve_maps_route_inputs(
+            origin=origin,
+            destination=destination,
+            waypoints=waypoints or [],
+            maps_url=maps_url,
+            profile=prof,
+            expand_http_client=expand_http_client,
+        )
+    )
+
+    if avoid_tolls is not None:
+        resolved_avoid_tolls = avoid_tolls
+    elif url_avoid_tolls is True:
+        resolved_avoid_tolls = True
+        maps_assumptions.append("Evitación de peajes heredada del enlace de Maps.")
+    else:
+        resolved_avoid_tolls = prof.evitar_peajes if use_profile else False
+
+    request = FuelRouteRequest(
+        origin=origin_ep.query,
+        destination=dest_ep.query,
+        waypoints=[wp.query for wp in wp_eps],
+        maps_url=None,
+        fuel_type=resolved_fuel,
+        liters_to_refuel=resolved_liters,
+        consumption_l_per_100km=resolved_consumption,
+        remaining_range_km=remaining_range_km,
+        tank_capacity_l=resolved_tank,
+        initial_fuel_pct=resolved_initial_pct,
+        reserve_margin_pct=resolved_reserve if resolved_tank is not None else None,
+        arrival_fuel_pct=resolved_arrival_pct if resolved_tank is not None else None,
+        exclude_low_cost=brand_filter.exclude_low_cost,
+        major_brands_only=brand_filter.major_brands_only,
+        include_brands=brand_filter.include_brands,
+        exclude_brands=brand_filter.exclude_brands,
+        brand_discounts=resolved_discounts,
+        round_trip=round_trip,
+        avoid_tolls=resolved_avoid_tolls,
+        time_value_eur_h=time_value_eur_h,
+        max_stops=max_stops,
+        stop_penalty_eur=stop_penalty_eur,
+    )
+
     from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.storage.db import LocalDatabase
 
-    warnings: list[str] = []
+    warnings: list[str] = list(maps_warnings)
     vps_failed = False
     active_vps = vps_client if vps_client is not None else VpsClient.from_env()
     if active_vps is not None:
@@ -1395,8 +2178,12 @@ def run_fuel_optimization(
                 if (include_qr and vps_result.best_stop is not None)
                 else None
             )
-            orig_lbl = vps_result.origin.label or origin or "Origen"
-            dest_lbl = vps_result.destination.label or destination or "Destino"
+            orig_lbl = sanitize_maps_location_label(
+                vps_result.origin.label or origin_ep.safe_label, fallback="Origen"
+            )
+            dest_lbl = sanitize_maps_location_label(
+                vps_result.destination.label or dest_ep.safe_label, fallback="Destino"
+            )
             label = f"{orig_lbl} → {dest_lbl}"
             return FuelOptimizationBundle(
                 result=vps_result,
@@ -1427,7 +2214,12 @@ def run_fuel_optimization(
             ors_http_client=ors_http_client,
             expand_http_client=expand_http_client,
             initial_warnings=warnings,
+            brand_filter=brand_filter,
             vps_fallback=vps_failed,
+            resolved_origin_ep=origin_ep,
+            resolved_dest_ep=dest_ep,
+            resolved_wp_eps=wp_eps,
+            initial_assumptions=maps_assumptions,
         )
     else:
         raw_valhalla = (
@@ -1457,22 +2249,463 @@ def run_fuel_optimization(
             geocoder_http_client=geocoder_http_client,
             expand_http_client=expand_http_client,
             initial_warnings=warnings,
+            brand_filter=brand_filter,
             vps_fallback=vps_failed,
             verify_detour=verify_detour,
+            resolved_origin_ep=origin_ep,
+            resolved_dest_ep=dest_ep,
+            resolved_wp_eps=wp_eps,
+            initial_assumptions=maps_assumptions,
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
     _save_recent_fuel_analysis(database, fb_result)
-    qr_text = (
-        render_qr_unicode(fb_result.best_stop.google_maps_url)
-        if (include_qr and fb_result.best_stop is not None)
-        else None
+    qr_target = (
+        fb_result.google_maps_itinerary_url
+        if fb_result.is_multistop
+        else (
+            fb_result.best_stop.google_maps_url
+            if (fb_result.best_stop is not None and fb_result.stops_required > 0)
+            else None
+        )
     )
+    qr_text = render_qr_unicode(qr_target) if (include_qr and qr_target) else None
     orig_fb = fb_result.origin.label or "Origen"
     dest_fb = fb_result.destination.label or "Destino"
     return FuelOptimizationBundle(
         result=fb_result,
-        scenario_label=f"{orig_fb} → {dest_fb}",
+        scenario_label=(
+            f"{orig_fb} ↔ {dest_fb} (ida y vuelta)"
+            if fb_result.round_trip
+            else f"{orig_fb} → {dest_fb}"
+        ),
         all_candidates=fb_candidates,
         qr_unicode=qr_text,
     )
+
+
+class NearbyFuelBundle(BaseModel):
+    """Paquete de resultado local (`peseta ruta cerca`) con QR opcional."""
+
+    result: NearbyFuelResult
+    qr_unicode: str | None = None
+
+
+def _build_demo_nearby_stations(location: GeoPoint, fuel_type: str) -> list[StationCandidate]:
+    """Cinco gasolineras realistas para `peseta ruta cerca --demo`."""
+    del fuel_type
+    specs = (
+        ("NB-1", "PETROPRIX", "Madrid", "Madrid", "C/ Alcalá 400", 0.012, 0.015, "1.399"),
+        ("NB-2", "REPSOL", "Madrid", "Madrid", "Paseo Castellana 120", 0.008, -0.005, "1.469"),
+        ("NB-3", "MOEVE", "Madrid", "Madrid", "Av. América 45", 0.015, 0.010, "1.489"),
+        ("NB-4", "CARREFOUR", "Madrid", "Madrid", "C.C. Los Ángeles", 0.032, -0.020, "1.439"),
+        ("NB-5", "SHELL", "Madrid", "Madrid", "C/ Arturo Soria 90", 0.022, 0.022, "1.499"),
+    )
+    out: list[StationCandidate] = []
+    for sid, rot, mun, prov, addr, dlat, dlon, price in specs:
+        lat = location.lat + dlat
+        lon = location.lon + dlon
+        straight_km = Decimal(f"{_haversine_m(location.lat, location.lon, lat, lon) / 1000.0:.2f}")
+        road_km = (straight_km * Decimal("1.25")).quantize(Decimal("0.01"))
+        extra_km = (road_km * Decimal("2")).quantize(Decimal("0.01"))
+        extra_min = (extra_km / Decimal("50") * Decimal("60")).quantize(Decimal("0.1"))
+        out.append(
+            StationCandidate(
+                station_id=sid,
+                rotulo=rot,
+                municipality=mun,
+                province=prov,
+                address=addr,
+                schedule="L-D: 24H",
+                lat=lat,
+                lon=lon,
+                price_eur_l=Decimal(price),
+                route_progress=Decimal("0"),
+                distance_from_origin_km=straight_km,
+                extra_km=extra_km,
+                extra_min=extra_min,
+            )
+        )
+    return out
+
+
+def _verify_nearby_with_valhalla(
+    *,
+    location: GeoPoint,
+    candidates: list[StationCandidate],
+    one_way_detour: bool,
+    liters: Decimal,
+    consumption: Decimal,
+    time_value_eur_h: Decimal,
+    safe_valhalla_url: str,
+    is_public_fossgis: bool,
+    db: LocalDatabase,
+    valhalla_http_client: httpx.Client | None,
+    max_calls: int = 5,
+) -> tuple[list[StationCandidate], int, list[str]]:
+    """Verifica distancias reales por carretera para el Top <=5 en `ruta cerca`."""
+    import httpx
+
+    def _score(c: StationCandidate) -> Decimal:
+        det_l = (c.extra_km / Decimal("100")) * consumption
+        return (
+            liters * c.price_eur_l
+            + det_l * c.price_eur_l
+            + (c.extra_min / Decimal("60")) * time_value_eur_h
+        )
+
+    ordered = sorted(candidates, key=lambda c: (_score(c), c.extra_km, c.station_id))
+    verified_by_id: dict[str, StationCandidate] = {}
+    warnings: list[str] = []
+    live_calls = 0
+    owns_val = valhalla_http_client is None
+    client = valhalla_http_client or httpx.Client(timeout=20.0)
+    try:
+        for cand in ordered[:max_calls]:
+            mode_tag = "1w" if one_way_detour else "2w"
+            ckey = (
+                f"nearby_detour:{mode_tag}:{safe_valhalla_url}:"
+                f"{location.lat:.5f},{location.lon:.5f}|{cand.station_id}"
+            )
+            cached = db.get_cached_route(ckey)
+            if cached is not None:
+                tot_km, tot_min, _ = cached
+            else:
+                if is_public_fossgis and valhalla_http_client is None and live_calls > 0:
+                    time.sleep(_PUBLIC_VALHALLA_DETOUR_SPACING_S)
+                pts = (
+                    [location, GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)]
+                    if one_way_detour
+                    else [
+                        location,
+                        GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo),
+                        location,
+                    ]
+                )
+                try:
+                    tot_km, tot_min, _ = _valhalla_public_route(pts, safe_valhalla_url, client)
+                    live_calls += 1
+                    db.save_route_cache(ckey, tot_km, tot_min, [])
+                except _ValhallaRateLimitedError:
+                    warnings.append(
+                        "Valhalla limitó temporalmente (HTTP 429) verificando distancias locales."
+                    )
+                    break
+                except FuelError:
+                    continue
+            verified_by_id[cand.station_id] = cand.model_copy(
+                update={"extra_km": tot_km, "extra_min": tot_min}
+            )
+    finally:
+        if owns_val:
+            client.close()
+    merged = [verified_by_id.get(c.station_id, c) for c in candidates]
+    return merged, len(verified_by_id), warnings
+
+
+def run_nearby_fuel(
+    *,
+    location_query: str | None = None,
+    demo: bool = False,
+    fuel_type: str | None = None,
+    liters_to_refuel: Decimal | None = None,
+    radius_km: Decimal = Decimal("10"),
+    consumption_l_per_100km: Decimal | None = None,
+    one_way_detour: bool = False,
+    time_value_eur_h: Decimal = Decimal("0.00"),
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: Sequence[str] | None = None,
+    exclude_brands: Sequence[str] | None = None,
+    brand_discounts: Sequence[str] | Mapping[str, str] | None = None,
+    ignore_discounts: bool = False,
+    verify_detour: bool = False,
+    top_n: int = 5,
+    include_qr: bool = True,
+    offline: bool = False,
+    use_profile: bool = True,
+    db: LocalDatabase | None = None,
+    miteco_client: MitecoClient | None = None,
+    geocoder_url: str | None = None,
+    geocoder_http_client: httpx.Client | None = None,
+    valhalla_url: str | None = None,
+    valhalla_http_client: httpx.Client | None = None,
+    expand_http_client: httpx.Client | None = None,
+) -> NearbyFuelBundle:
+    """Busca y ordena gasolineras cercanas (`peseta ruta cerca`) con descuentos y desvío."""
+    import httpx
+
+    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.services.profile import load_profile_readonly
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.profile import factory_profile_snapshot
+
+    if use_profile and not demo:
+        profile_snap = db.get_user_profile() if db is not None else load_profile_readonly()
+    else:
+        profile_snap = factory_profile_snapshot()
+    prof = profile_snap.profile
+
+    resolved_fuel = (
+        normalize_fuel_type(fuel_type)
+        if fuel_type is not None
+        else profile_fuel_to_core(prof.carburante)
+    )
+    resolved_liters = (
+        liters_to_refuel
+        if liters_to_refuel is not None
+        else (
+            prof.litros_repostaje
+            if profile_snap.sources.get("litros_repostaje") == "perfil"
+            else Decimal("45")
+        )
+    )
+    resolved_consumption = (
+        consumption_l_per_100km if consumption_l_per_100km is not None else prof.consumo_l_100km
+    )
+    brand_filter = validate_brand_filter(
+        FuelBrandFilter(
+            exclude_low_cost=(
+                exclude_low_cost if exclude_low_cost is not None else prof.excluir_low_cost
+            ),
+            major_brands_only=(
+                major_brands_only if major_brands_only is not None else prof.solo_primeras_marcas
+            ),
+            include_brands=(
+                parse_brand_inputs(include_brands)
+                if include_brands is not None
+                else list(prof.marcas_preferidas)
+            ),
+            exclude_brands=(
+                parse_brand_inputs(exclude_brands)
+                if exclude_brands is not None
+                else list(prof.marcas_excluidas)
+            ),
+        )
+    )
+    if ignore_discounts:
+        resolved_discounts: dict[str, str] = {}
+    else:
+        resolved_discounts = dict(prof.descuentos_marca)
+        if brand_discounts:
+            resolved_discounts.update(parse_brand_discounts(brand_discounts))
+
+    if demo:
+        loc_pt = GeoPoint(lat=40.416775, lon=-3.703790, label=location_query or "Madrid (demo)")
+        raw_cands = _build_demo_nearby_stations(loc_pt, resolved_fuel)
+        if one_way_detour:
+            raw_cands = [
+                c.model_copy(
+                    update={
+                        "extra_km": (c.extra_km / Decimal("2")).quantize(Decimal("0.01")),
+                        "extra_min": (c.extra_min / Decimal("2")).quantize(Decimal("0.1")),
+                    }
+                )
+                for c in raw_cands
+            ]
+        filtered, b_lbl, b_excl, b_notes = _filter_candidates_by_brand(raw_cands, brand_filter)
+        discounted, d_notes = apply_discounts_to_candidates(filtered, resolved_discounts)
+        res = optimize_nearby_fuel(
+            location=loc_pt,
+            fuel_type=resolved_fuel,
+            liters_to_refuel=resolved_liters,
+            consumption_l_per_100km=resolved_consumption,
+            radius_km=radius_km,
+            candidates=discounted,
+            one_way_detour=one_way_detour,
+            time_value_eur_h=time_value_eur_h,
+            top_n=top_n,
+            brand_filter_applied=b_lbl,
+            stations_excluded_by_brand=b_excl,
+            brand_discounts_applied=resolved_discounts,
+            data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
+            source="demo_nearby (offline)",
+            degraded_mode=False,
+            extra_assumptions=[*b_notes, *d_notes],
+        )
+        assert_no_pii(res.model_dump_json(), context="nearby fuel demo")
+        qr_txt = (
+            render_qr_unicode(res.best_stop.google_maps_url)
+            if (include_qr and res.best_stop is not None)
+            else None
+        )
+        return NearbyFuelBundle(result=res, qr_unicode=qr_txt)
+
+    if not location_query or not location_query.strip():
+        raise FuelError("Debes indicar una ubicación para 'peseta ruta cerca' (o usar --demo).")
+    if offline:
+        if location_query and looks_like_maps_url(location_query):
+            validate_maps_url_security(location_query, allow_shorteners=True, allow_consent=True)
+        raise FuelError("La búsqueda local real requiere conexión; usa --demo para probar offline.")
+
+    database = db or LocalDatabase()
+    raw_query = location_query.strip()
+    maps_ep: _ResolvedEndpoint | None = None
+    if looks_like_maps_url(raw_query):
+        parsed_loc = _expand_and_parse_maps_input(raw_query, expand_http_client=expand_http_client)
+        if parsed_loc.kind == "route":
+            raise MapUrlParseError(
+                "El enlace de Maps corresponde a una ruta completa, no a un pin. "
+                "Usa 'peseta ruta \"<url>\"' o indica un enlace de lugar para 'ruta cerca'."
+            )
+        maps_ep = _endpoint_from_maps_place(
+            parsed_loc.place,
+            parsed_loc.place_coords,
+            fallback="Ubicación (Maps)",
+        )
+        raw_query = maps_ep.query
+
+    if maps_ep is not None and maps_ep.coords is not None:
+        loc_pt = GeoPoint(
+            lat=maps_ep.coords[0],
+            lon=maps_ep.coords[1],
+            label=maps_ep.safe_label or "Ubicación (Maps)",
+        )
+    elif direct := _parse_direct_coords(raw_query):
+        loc_pt = (
+            GeoPoint(lat=direct.lat, lon=direct.lon, label=maps_ep.safe_label)
+            if (maps_ep is not None and maps_ep.safe_label)
+            else direct
+        )
+    else:
+        skip_cache = maps_ep.skip_geocode_cache if maps_ep is not None else False
+        cached_pt = None if skip_cache else database.get_cached_geocode(raw_query)
+        if cached_pt is not None:
+            loc_pt = (
+                GeoPoint(lat=cached_pt.lat, lon=cached_pt.lon, label=maps_ep.safe_label)
+                if (maps_ep is not None and maps_ep.safe_label)
+                else cached_pt
+            )
+        else:
+            eff_geo = (
+                geocoder_url
+                if geocoder_url is not None
+                else os.environ.get("PESETA_GEOCODER_URL", _PUBLIC_GEOCODER_BASE)
+            ).strip() or _PUBLIC_GEOCODER_BASE
+            safe_geo = _validate_http_base_url(eff_geo, "PESETA_GEOCODER_URL")
+            owns_geo = geocoder_http_client is None
+            geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
+            try:
+                geocoded = _photon_geocode(raw_query, safe_geo, geo_client)
+                loc_pt = (
+                    GeoPoint(lat=geocoded.lat, lon=geocoded.lon, label=maps_ep.safe_label)
+                    if (maps_ep is not None and maps_ep.safe_label)
+                    else geocoded
+                )
+                if not skip_cache:
+                    database.save_geocode_cache(raw_query, geocoded)
+            finally:
+                if owns_geo:
+                    geo_client.close()
+
+    m_client = miteco_client or MitecoClient(db=database)
+    pad_deg = max(0.08, float(radius_km) / 111.0 + 0.03)
+    if hasattr(m_client, "fetch_stations_for_corridor"):
+        miteco_res = m_client.fetch_stations_for_corridor(
+            [
+                (loc_pt.lat - pad_deg, loc_pt.lon - pad_deg),
+                (loc_pt.lat + pad_deg, loc_pt.lon + pad_deg),
+            ],
+            resolved_fuel,
+            offline=False,
+        )
+    else:
+        miteco_res = m_client.fetch_stations(offline=False)
+
+    radius_m = float(radius_km) * 1000.0
+    in_radius: list[StationCandidate] = []
+    for raw_st in miteco_res.stations:
+        price = raw_st.prices.get(resolved_fuel)
+        if price is None or price <= Decimal("0"):
+            continue
+        dist_m = _haversine_m(loc_pt.lat, loc_pt.lon, raw_st.lat, raw_st.lon)
+        if dist_m > radius_m:
+            continue
+        straight_km = Decimal(f"{dist_m / 1000.0:.2f}")
+        road_km = (straight_km * Decimal("1.25")).quantize(Decimal("0.01"))
+        extra_km = road_km if one_way_detour else (road_km * Decimal("2")).quantize(Decimal("0.01"))
+        extra_min = (extra_km / Decimal("50") * Decimal("60")).quantize(Decimal("0.1"))
+        in_radius.append(
+            StationCandidate(
+                station_id=raw_st.station_id,
+                rotulo=raw_st.rotulo,
+                municipality=raw_st.municipality,
+                province=raw_st.province,
+                address=raw_st.address,
+                schedule=raw_st.schedule,
+                lat=raw_st.lat,
+                lon=raw_st.lon,
+                price_eur_l=price,
+                route_progress=Decimal("0"),
+                distance_from_origin_km=straight_km,
+                extra_km=extra_km,
+                extra_min=extra_min,
+            )
+        )
+
+    if not in_radius:
+        raise FuelError(
+            f"No se encontraron gasolineras {resolved_fuel} en un radio de {radius_km:.1f} km "
+            f"de '{loc_pt.label or raw_query}'. Prueba a ampliar --radio-km."
+        )
+
+    filtered, b_lbl, b_excl, b_notes = _filter_candidates_by_brand(in_radius, brand_filter)
+    discounted, d_notes = apply_discounts_to_candidates(filtered, resolved_discounts)
+
+    warnings = list(miteco_res.warnings)
+    verified_count = 0
+    if verify_detour and discounted:
+        raw_val = (
+            valhalla_url
+            if valhalla_url is not None
+            else os.environ.get("PESETA_VALHALLA_URL", _PUBLIC_VALHALLA_BASE)
+        ).strip()
+        if raw_val and raw_val.lower() not in _VALHALLA_DISABLED_VALUES:
+            safe_val = _validate_http_base_url(raw_val, "PESETA_VALHALLA_URL")
+            is_pub = "valhalla1.openstreetmap.de" in safe_val.lower()
+            discounted, verified_count, v_warns = _verify_nearby_with_valhalla(
+                location=loc_pt,
+                candidates=discounted,
+                one_way_detour=one_way_detour,
+                liters=resolved_liters,
+                consumption=resolved_consumption,
+                time_value_eur_h=time_value_eur_h,
+                safe_valhalla_url=safe_val,
+                is_public_fossgis=is_pub,
+                db=database,
+                valhalla_http_client=valhalla_http_client,
+            )
+            warnings.extend(v_warns)
+
+    detour_note = (
+        f"Distancia real por carretera verificada en Valhalla ({verified_count} estación(es))."
+        if verified_count > 0
+        else "Distancia por carretera estimada (1.25x Haversine; usa --verificar-desvio "
+        "para Valhalla)."
+    )
+    res = optimize_nearby_fuel(
+        location=loc_pt,
+        fuel_type=resolved_fuel,
+        liters_to_refuel=resolved_liters,
+        consumption_l_per_100km=resolved_consumption,
+        radius_km=radius_km,
+        candidates=discounted,
+        one_way_detour=one_way_detour,
+        time_value_eur_h=time_value_eur_h,
+        top_n=top_n,
+        brand_filter_applied=b_lbl,
+        stations_excluded_by_brand=b_excl,
+        brand_discounts_applied=resolved_discounts,
+        data_freshness=miteco_res.data_freshness,
+        source=f"local:photon+{miteco_res.source}",
+        degraded_mode=miteco_res.degraded_mode,
+        extra_assumptions=[detour_note, *b_notes, *d_notes],
+        extra_warnings=warnings,
+    )
+    assert_no_pii(res.model_dump_json(), context="nearby fuel output")
+    qr_txt = (
+        render_qr_unicode(res.best_stop.google_maps_url)
+        if (include_qr and res.best_stop is not None)
+        else None
+    )
+    return NearbyFuelBundle(result=res, qr_unicode=qr_txt)

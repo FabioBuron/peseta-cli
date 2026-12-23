@@ -39,7 +39,7 @@ from peseta_core.insurance import (
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
-from peseta_core.profile import ProfileSnapshot
+from peseta_core.profile import ProfileSnapshot, ProfileValidationError
 from peseta_core.telco import (
     TelcoOptimizationOutput,
     normalize_streaming_services,
@@ -153,6 +153,7 @@ def simulate_electricity_20td(
     current_bill_eur: float | None = None,
     power_p1_kw: float | None = None,
     power_p2_kw: float | None = None,
+    power_margin_pct: float | None = None,
     postal_code: str | None = None,
     territory: str | None = None,
     bono_social: str | None = None,
@@ -181,10 +182,15 @@ def simulate_electricity_20td(
     )
     if prompt_env is not None:
         return prompt_env
+    safe_csv_path: Path | None = None
+    if datadis_hourly_path:
+        from peseta_core.energy import validate_safe_csv_path
+
+        safe_csv_path = validate_safe_csv_path(Path(datadis_hourly_path))
     bundle = run_electricity_simulation(
         demo=demo,
         qr_input=qr_input,
-        datadis_hourly_path=Path(datadis_hourly_path) if datadis_hourly_path else None,
+        datadis_hourly_path=safe_csv_path,
         datadis_maximeter_path=Path(datadis_maximeter_path) if datadis_maximeter_path else None,
         kwh_p1=Decimal(str(kwh_p1)) if kwh_p1 is not None else None,
         kwh_p2=Decimal(str(kwh_p2)) if kwh_p2 is not None else None,
@@ -193,6 +199,7 @@ def simulate_electricity_20td(
         current_bill_eur=Decimal(str(current_bill_eur)) if current_bill_eur is not None else None,
         power_p1_kw=Decimal(str(power_p1_kw)) if power_p1_kw is not None else None,
         power_p2_kw=Decimal(str(power_p2_kw)) if power_p2_kw is not None else None,
+        power_margin_pct=Decimal(str(power_margin_pct)) if power_margin_pct is not None else None,
         postal_code=postal_code,
         territorio=territory,
         bono_social=bono_social,
@@ -221,17 +228,138 @@ def simulate_electricity_20td(
     return response.to_safe_dict()
 
 
+def analyze_electricity_csv(
+    csv_path: Annotated[
+        str,
+        Field(
+            description=(
+                "Ruta local a CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD "
+                "o E-REDES; <= 25 MB, sin traversal '..'). Las columnas PII/CUPS se descartan."
+            )
+        ),
+    ],
+    power_p1_kw: float | None = None,
+    power_p2_kw: float | None = None,
+    power_margin_pct: float | None = None,
+    postal_code: str | None = None,
+    territory: str | None = None,
+    bono_social: str | None = None,
+    current_bill_eur: float | None = None,
+    surplus_kwh: float | None = None,
+    virtual_battery: bool = False,
+    virtual_battery_fee_eur_month: float = 0.0,
+    ev_monthly_km: float = 0.0,
+    ev_consumption_kwh_100km: float | None = None,
+    no_permanence_only: bool = False,
+    include_local_offers: bool = False,
+    offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """Analiza un CSV eléctrico local (cero PII/CUPS) y optimiza tarifa y potencia P1/P2."""
+    from peseta_core.energy import validate_safe_csv_path
+
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=False,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    safe_csv_path = validate_safe_csv_path(Path(csv_path))
+    bundle = run_electricity_simulation(
+        demo=False,
+        datadis_hourly_path=safe_csv_path,
+        current_bill_eur=Decimal(str(current_bill_eur)) if current_bill_eur is not None else None,
+        power_p1_kw=Decimal(str(power_p1_kw)) if power_p1_kw is not None else None,
+        power_p2_kw=Decimal(str(power_p2_kw)) if power_p2_kw is not None else None,
+        power_margin_pct=Decimal(str(power_margin_pct)) if power_margin_pct is not None else None,
+        postal_code=postal_code,
+        territorio=territory,
+        bono_social=bono_social,
+        sin_permanencia=no_permanence_only,
+        incluir_locales=include_local_offers,
+        excedentes_kwh=Decimal(str(surplus_kwh)) if surplus_kwh is not None else Decimal("0"),
+        bateria_virtual=virtual_battery,
+        cuota_bateria_virtual_eur_mes=Decimal(str(virtual_battery_fee_eur_month)),
+        km_mensuales_ev=Decimal(str(ev_monthly_km)),
+        consumo_ev_kwh_100km=(
+            Decimal(str(ev_consumption_kwh_100km)) if ev_consumption_kwh_100km is not None else None
+        ),
+        offline=offline,
+        use_profile=use_profile,
+    )
+    out = bundle.output
+    return McpToolResponse[ElectricitySimulationOutput](
+        data=out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=out.assumptions,
+        warnings=out.warnings,
+    ).to_safe_dict()
+
+
 def optimize_fuel_route(
     demo: bool = False,
-    origin: str | None = None,
-    destination: str | None = None,
+    origin: Annotated[
+        str | None,
+        Field(
+            description=("Origen de la ruta (ciudad, 'lat,lon' o enlace de lugar/pin Google Maps).")
+        ),
+    ] = None,
+    destination: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Destino de la ruta (ciudad, 'lat,lon', pin Google Maps o ruta móvil sin origen)."
+            )
+        ),
+    ] = None,
     waypoints: list[str] | None = None,
-    maps_url: str | None = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Enlace oficial https:// corto o largo de Google Maps / Apple Maps "
+                "(con protección anti-SSRF y cero persistencia de la URL cruda)."
+            )
+        ),
+    ] = None,
     fuel_type: str | None = None,
     liters: float | None = None,
     consumption_l_per_100km: float | None = None,
     remaining_range_km: float | None = None,
+    tank_capacity_l: float | None = None,
+    initial_fuel_pct: float | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: list[str] | None = None,
+    exclude_brands: list[str] | None = None,
+    brand_discounts: list[str] | None = None,
+    ignore_discounts: bool = False,
+    round_trip: bool = False,
+    avoid_tolls: Annotated[
+        bool | None,
+        Field(
+            description=(
+                "Si es True, evita autopistas de peaje (Valhalla use_tolls=0). "
+                "Si es False, permite peajes anulando el perfil. Si es None, usa el perfil."
+            )
+        ),
+    ] = None,
     time_value_eur_h: float = 0.0,
+    max_stops: int | None = None,
+    stop_penalty_eur: float = 2.0,
     verify_detour: Annotated[
         bool,
         Field(
@@ -275,7 +403,21 @@ def optimize_fuel_route(
         remaining_range_km=(
             Decimal(str(remaining_range_km)) if remaining_range_km is not None else None
         ),
+        tank_capacity_l=Decimal(str(tank_capacity_l)) if tank_capacity_l is not None else None,
+        initial_fuel_pct=Decimal(str(initial_fuel_pct)) if initial_fuel_pct is not None else None,
+        reserve_margin_pct=reserve_margin_pct,
+        arrival_fuel_pct=arrival_fuel_pct,
+        exclude_low_cost=exclude_low_cost,
+        major_brands_only=major_brands_only,
+        include_brands=include_brands,
+        exclude_brands=exclude_brands,
+        brand_discounts=brand_discounts,
+        ignore_discounts=ignore_discounts,
+        round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
         time_value_eur_h=Decimal(str(time_value_eur_h)),
+        max_stops=max_stops,
+        stop_penalty_eur=Decimal(str(stop_penalty_eur)),
         include_qr=False,
         offline=offline,
         verify_detour=verify_detour,
@@ -294,18 +436,141 @@ def optimize_fuel_route(
     return response.to_safe_dict()
 
 
+def find_nearby_fuel(
+    location: Annotated[
+        str | None,
+        Field(
+            description=("Ciudad, 'lat,lon' o enlace oficial https:// de lugar/pin de Google Maps.")
+        ),
+    ] = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Alternativa explícita para pasar una URL corta/larga de lugar/pin Google Maps."
+            )
+        ),
+    ] = None,
+    demo: bool = False,
+    fuel_type: str | None = None,
+    liters: float | None = None,
+    radius_km: float = 10.0,
+    consumption_l_per_100km: float | None = None,
+    one_way_detour: bool = False,
+    time_value_eur_h: float = 0.0,
+    exclude_low_cost: bool | None = None,
+    major_brands_only: bool | None = None,
+    include_brands: list[str] | None = None,
+    exclude_brands: list[str] | None = None,
+    brand_discounts: list[str] | None = None,
+    ignore_discounts: bool = False,
+    verify_detour: bool = False,
+    top_n: int = 5,
+    offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """Busca y rankea gasolineras cercanas con descuentos de fidelización y desvío 2x/1x."""
+    from peseta_cli.services.fuel import run_nearby_fuel
+    from peseta_core.fuel import MapUrlParseError, NearbyFuelResult
+
+    if location and maps_url and location.strip() != maps_url.strip():
+        raise MapUrlParseError(
+            "Los parámetros 'location' y 'maps_url' no pueden contener valores distintos."
+        )
+    effective_location = location or maps_url
+
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=demo,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    normalized_fuel = normalize_fuel_type(fuel_type) if fuel_type is not None else None
+    bundle = run_nearby_fuel(
+        location_query=effective_location,
+        demo=demo,
+        fuel_type=normalized_fuel,
+        liters_to_refuel=Decimal(str(liters)) if liters is not None else None,
+        radius_km=Decimal(str(radius_km)),
+        consumption_l_per_100km=(
+            Decimal(str(consumption_l_per_100km)) if consumption_l_per_100km is not None else None
+        ),
+        one_way_detour=one_way_detour,
+        time_value_eur_h=Decimal(str(time_value_eur_h)),
+        exclude_low_cost=exclude_low_cost,
+        major_brands_only=major_brands_only,
+        include_brands=include_brands,
+        exclude_brands=exclude_brands,
+        brand_discounts=brand_discounts,
+        ignore_discounts=ignore_discounts,
+        verify_detour=verify_detour,
+        top_n=top_n,
+        include_qr=False,
+        offline=offline,
+        use_profile=use_profile,
+    )
+    res = bundle.result
+    return McpToolResponse[NearbyFuelResult](
+        data=res,
+        data_freshness=res.data_freshness,
+        source=res.source,
+        degraded_mode=res.degraded_mode,
+        taxes_included=True,
+        assumptions=res.assumptions,
+        warnings=res.warnings,
+    ).to_safe_dict()
+
+
 def optimize_ev_route(
     demo: bool = False,
-    origin: str | None = None,
-    destination: str | None = None,
+    origin: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Origen de la ruta EV (ciudad, 'lat,lon' o enlace de lugar/pin Google Maps)."
+            )
+        ),
+    ] = None,
+    destination: Annotated[
+        str | None,
+        Field(
+            description=("Destino EV (ciudad, 'lat,lon', pin Google Maps o ruta móvil sin origen).")
+        ),
+    ] = None,
     waypoints: list[str] | None = None,
-    maps_url: str | None = None,
+    maps_url: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Enlace oficial https:// corto o largo de Google Maps / Apple Maps "
+                "(con protección anti-SSRF y cero persistencia de la URL cruda)."
+            )
+        ),
+    ] = None,
     bateria_kwh: float | None = None,
     consumo_ev_kwh_100km: float | None = None,
     potencia_max_dc_kw: float | None = None,
     soc_inicial_pct: float = 80.0,
     margen_llegada_pct: int | None = None,
     valor_tiempo_eur_h: float = 0.0,
+    round_trip: bool = False,
+    avoid_tolls: Annotated[
+        bool | None,
+        Field(
+            description=(
+                "Si es True, evita autopistas de peaje (Valhalla use_tolls=0). "
+                "Si es False, permite peajes anulando el perfil. Si es None, usa el perfil."
+            )
+        ),
+    ] = None,
     verify_detour: Annotated[
         bool,
         Field(
@@ -349,6 +614,8 @@ def optimize_ev_route(
         soc_inicial_pct=Decimal(str(soc_inicial_pct)),
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=Decimal(str(valor_tiempo_eur_h)),
+        round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
         include_qr=False,
         offline=offline,
         verify_detour=verify_detour,
@@ -491,10 +758,13 @@ def optimize_telco_bundle(
         ),
     ] = None,
     current_monthly_eur: float | None = None,
+    cancellation_penalty_eur: float | None = None,
+    remaining_commitment_months: int | None = None,
+    fixed_penalty: bool = False,
     top_n: int = 5,
     offline: bool = False,
 ) -> dict[str, Any]:
-    """Optimiza combinaciones de fibra, fijo, móvil y streaming en McpToolResponse."""
+    """Optimiza combinaciones de fibra, fijo, móvil, streaming y permanencia en McpToolResponse."""
     out = run_telco_optimization(
         demo=demo,
         min_fiber_mbps=min_fiber_mbps,
@@ -513,6 +783,11 @@ def optimize_telco_bundle(
         current_monthly_eur=(
             Decimal(str(current_monthly_eur)) if current_monthly_eur is not None else None
         ),
+        cancellation_penalty_eur=(
+            Decimal(str(cancellation_penalty_eur)) if cancellation_penalty_eur is not None else None
+        ),
+        remaining_commitment_months=remaining_commitment_months,
+        fixed_penalty=fixed_penalty,
         top_n=top_n,
         offline=offline,
     )
@@ -665,9 +940,25 @@ def save_user_profile(
     consumo_ev_kwh_100km: float | None = None,
     potencia_max_dc_kw: float | None = None,
     margen_llegada_pct: int | None = None,
+    deposito_litros: float | None = None,
+    margen_reserva_pct: int | None = None,
+    excluir_low_cost: bool | None = None,
+    solo_primeras_marcas: bool | None = None,
+    marcas_preferidas: list[str] | None = None,
+    marcas_excluidas: list[str] | None = None,
+    limpiar_marcas: bool = False,
+    descuentos_marca: dict[str, str] | None = None,
+    limpiar_descuentos: bool = False,
+    avoid_tolls: bool | None = None,
+    evitar_peajes: bool | None = None,
     mcp_profile_policy: str | None = None,
 ) -> dict[str, Any]:
     """Guarda parcialmente preferencias del usuario y/o política MCP en SQLite local sin PII."""
+    if avoid_tolls is not None and evitar_peajes is not None and avoid_tolls != evitar_peajes:
+        raise ProfileValidationError(
+            "Conflicto entre 'avoid_tolls' y 'evitar_peajes' con valores distintos."
+        )
+    eff_evitar_peajes = avoid_tolls if avoid_tolls is not None else evitar_peajes
     snap = configure_profile(
         territorio=territorio,
         bono_social=bono_social,
@@ -684,6 +975,16 @@ def save_user_profile(
             Decimal(str(potencia_max_dc_kw)) if potencia_max_dc_kw is not None else None
         ),
         margen_llegada_pct=margen_llegada_pct,
+        deposito_litros=Decimal(str(deposito_litros)) if deposito_litros is not None else None,
+        margen_reserva_pct=margen_reserva_pct,
+        excluir_low_cost=excluir_low_cost,
+        solo_primeras_marcas=solo_primeras_marcas,
+        marcas_preferidas=marcas_preferidas,
+        marcas_excluidas=marcas_excluidas,
+        limpiar_marcas=limpiar_marcas,
+        descuentos_marca=descuentos_marca,
+        limpiar_descuentos=limpiar_descuentos,
+        evitar_peajes=eff_evitar_peajes,
         mcp_profile_policy=mcp_profile_policy,
     )
     response = McpToolResponse[ProfileSnapshot](
@@ -880,7 +1181,9 @@ def create_mcp_server() -> FastMCP:
 
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
+    server.tool()(analyze_electricity_csv)
     server.tool()(optimize_fuel_route)
+    server.tool()(find_nearby_fuel)
     server.tool()(optimize_ev_route)
     server.tool()(audit_insurance_policies)
     server.tool()(simulate_gas_tur)

@@ -197,7 +197,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.5.1"},
+                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.6.0"},
                 },
             }
         )
@@ -218,7 +218,9 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         tool_names = {tool["name"] for tool in list_result["tools"]}
         assert tool_names == {
             "simulate_electricity_20td",
+            "analyze_electricity_csv",
             "optimize_fuel_route",
+            "find_nearby_fuel",
             "optimize_ev_route",
             "audit_insurance_policies",
             "simulate_gas_tur",

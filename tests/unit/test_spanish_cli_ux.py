@@ -212,21 +212,23 @@ def test_ruta_positional_pairs_maps_urls_profile_cascade_and_ssrf_block(
     assert seen_payloads[-1]["liters_to_refuel"] == "48"
     assert seen_payloads[-1]["consumption_l_per_100km"] == "5.5"
 
-    # 2. URL única de Apple Maps autodetectada
+    # 2. URL única de Apple Maps autodetectada (resuelta localmente, sin enviar URL cruda)
     res_apple = runner.invoke(
         app,
         ["ruta", "https://maps.apple.com/?saddr=Palencia&daddr=Madrid", "--json"],
     )
     assert res_apple.exit_code == 0, res_apple.output
-    assert "maps.apple.com" in str(seen_payloads[-1]["maps_url"])
+    assert seen_payloads[-1]["origin"] == "Palencia"
+    assert seen_payloads[-1]["destination"] == "Madrid"
+    assert seen_payloads[-1]["maps_url"] is None
 
     # 3. Un solo argumento no-URL -> código 2 pidiendo DESTINO
     res_one = runner.invoke(app, ["ruta", "Palencia"])
     assert res_one.exit_code == 2
 
-    # 4. SSRF URL -> rechazado limpiamente sin traceback
+    # 4. SSRF URL -> rechazado limpiamente con exit 2 y sin traceback
     res_ssrf = runner.invoke(app, ["ruta", "http://169.254.169.254/latest/meta-data", "--json"])
-    assert res_ssrf.exit_code == 1
+    assert res_ssrf.exit_code == 2
     assert "Traceback" not in res_ssrf.output
 
 
