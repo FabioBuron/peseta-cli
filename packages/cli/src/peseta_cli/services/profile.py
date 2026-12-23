@@ -62,11 +62,30 @@ def configure_profile(
     consumo_ev_kwh_100km: Decimal | None = None,
     potencia_max_dc_kw: Decimal | None = None,
     margen_llegada_pct: int | None = None,
+    deposito_litros: Decimal | None = None,
+    margen_reserva_pct: int | None = None,
+    excluir_low_cost: bool | None = None,
+    solo_primeras_marcas: bool | None = None,
+    marcas_preferidas: list[str] | None = None,
+    marcas_excluidas: list[str] | None = None,
+    limpiar_marcas: bool = False,
+    descuentos_marca: dict[str, str] | None = None,
+    limpiar_descuentos: bool = False,
+    evitar_peajes: bool | None = None,
     mcp_profile_policy: str | None = None,
     db: LocalDatabase | None = None,
 ) -> ProfileSnapshot:
     """Valida y persiste parcialmente los campos indicados en el perfil singleton SQLite."""
+    from peseta_core.fuel.brands import parse_brand_discounts, parse_brand_inputs
+
     updates: dict[str, Any] = {}
+    clear_fields: set[str] = set()
+    if limpiar_marcas:
+        clear_fields.update(
+            {"excluir_low_cost", "solo_primeras_marcas", "marcas_preferidas", "marcas_excluidas"}
+        )
+    if limpiar_descuentos:
+        clear_fields.add("descuentos_marca")
     if territorio is not None:
         updates["territorio"] = normalize_profile_territory(territorio)
     if bono_social is not None:
@@ -89,15 +108,34 @@ def configure_profile(
         updates["potencia_max_dc_kw"] = potencia_max_dc_kw
     if margen_llegada_pct is not None:
         updates["margen_llegada_pct"] = margen_llegada_pct
+    if deposito_litros is not None:
+        updates["deposito_litros"] = deposito_litros
+    if margen_reserva_pct is not None:
+        updates["margen_reserva_pct"] = margen_reserva_pct
+    if excluir_low_cost is not None:
+        updates["excluir_low_cost"] = excluir_low_cost
+    if solo_primeras_marcas is not None:
+        updates["solo_primeras_marcas"] = solo_primeras_marcas
+    if marcas_preferidas is not None:
+        updates["marcas_preferidas"] = parse_brand_inputs(marcas_preferidas)
+    if marcas_excluidas is not None:
+        updates["marcas_excluidas"] = parse_brand_inputs(marcas_excluidas)
+    if descuentos_marca is not None:
+        updates["descuentos_marca"] = parse_brand_discounts(descuentos_marca)
+    if evitar_peajes is not None:
+        updates["evitar_peajes"] = evitar_peajes
 
     normalized_policy = (
         normalize_mcp_profile_policy(mcp_profile_policy) if mcp_profile_policy is not None else None
     )
 
-    if not updates and normalized_policy is None:
+    if not updates and not clear_fields and normalized_policy is None:
         raise ProfileValidationError(
             "Debes indicar al menos un campo a configurar "
             "(--territorio, --bono-social, --carburante, --consumo, --litros, "
+            "--deposito-litros, --margen-reserva-pct, --sin-low-cost, "
+            "--solo-primeras-marcas, --marca, --excluir-marca, --limpiar-marcas, "
+            "--descuento, --limpiar-descuentos, --sin-peajes, --con-peajes, "
             "--potencia-p1, --potencia-p2, --bateria-kwh, --consumo-ev, --potencia-dc, "
             "--margen-llegada o --politica-mcp)."
         )
@@ -105,7 +143,11 @@ def configure_profile(
     from peseta_cli.storage.db import LocalDatabase
 
     database = db or LocalDatabase()
-    snap = database.upsert_user_profile(updates, mcp_profile_policy=normalized_policy)
+    snap = database.upsert_user_profile(
+        updates,
+        mcp_profile_policy=normalized_policy,
+        clear_fields=clear_fields or None,
+    )
     assert_no_pii(snap.model_dump_json(), context="profile configure")
     return snap
 

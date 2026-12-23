@@ -169,7 +169,7 @@ def test_mcp_profile_confirmation_workflow(
 
     async def _exercise() -> None:
         server = create_mcp_server()
-        assert len(await server.list_tools()) == 15
+        assert len(await server.list_tools()) == 17
 
         # Sin perfil guardado: get devuelve fábrica
         g0 = json.loads((await server.call_tool("get_user_profile", {})).content[0].text)  # type: ignore[union-attr]

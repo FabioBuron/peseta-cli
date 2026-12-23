@@ -11,6 +11,8 @@ from peseta_core.telco.models import (
     TelcoCatalogData,
     TelcoCatalogSource,
     TelcoCombination,
+    TelcoCommitmentAnalysis,
+    TelcoCommitmentRecommendation,
     TelcoError,
     TelcoLineAssignment,
     TelcoNetwork,
@@ -23,7 +25,7 @@ from peseta_core.telco.models import (
     normalize_telco_networks,
     round_telco_eur,
 )
-from peseta_core.telco.optimizer import optimize_telco_bundle
+from peseta_core.telco.optimizer import compute_commitment_analysis, optimize_telco_bundle
 
 __all__ = [
     "STRATEGY_LABELS",
@@ -36,6 +38,8 @@ __all__ = [
     "TelcoCatalogData",
     "TelcoCatalogSource",
     "TelcoCombination",
+    "TelcoCommitmentAnalysis",
+    "TelcoCommitmentRecommendation",
     "TelcoError",
     "TelcoLineAssignment",
     "TelcoNetwork",
@@ -44,6 +48,7 @@ __all__ = [
     "TelcoOptimizationRequest",
     "TelcoStrategyKind",
     "TelcoTariffOffer",
+    "compute_commitment_analysis",
     "normalize_streaming_services",
     "normalize_telco_networks",
     "optimize_telco_bundle",

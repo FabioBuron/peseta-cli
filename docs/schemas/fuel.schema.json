@@ -46,6 +46,30 @@
           "title": "Apple Maps Url",
           "type": "string"
         },
+        "arrival_fuel_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arrival Fuel Pct"
+        },
+        "departure_fuel_pct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Departure Fuel Pct"
+        },
         "detour_fuel_cost_eur": {
           "title": "Detour Fuel Cost Eur",
           "type": "string"
@@ -54,9 +78,38 @@
           "title": "Detour Fuel L",
           "type": "string"
         },
+        "discount_applied_eur_l": {
+          "default": "0.000",
+          "title": "Discount Applied Eur L",
+          "type": "string"
+        },
         "distance_from_origin_km": {
           "title": "Distance From Origin Km",
           "type": "string"
+        },
+        "distance_straight_km": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance Straight Km"
+        },
+        "effective_price_eur_l": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Price Eur L"
         },
         "estimated_savings_eur": {
           "title": "Estimated Savings Eur",
@@ -78,6 +131,34 @@
           "title": "Lat",
           "type": "number"
         },
+        "leg_direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "outbound",
+                "return"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leg Direction"
+        },
+        "liters_filled": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Liters Filled"
+        },
         "lon": {
           "title": "Lon",
           "type": "number"
@@ -98,6 +179,18 @@
           "title": "Province",
           "type": "string"
         },
+        "pump_price_eur_l": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pump Price Eur L"
+        },
         "rank": {
           "title": "Rank",
           "type": "integer"
@@ -105,6 +198,18 @@
         "refuel_cost_eur": {
           "title": "Refuel Cost Eur",
           "type": "string"
+        },
+        "refuel_time_min": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refuel Time Min"
         },
         "rotulo": {
           "title": "Rotulo",
@@ -158,12 +263,41 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Resultado completo de optimización de carburante en ruta con metadatos.",
   "properties": {
+    "apple_maps_itinerary_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Apple Maps Itinerary Url"
+    },
+    "arrival_fuel_pct": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Arrival Fuel Pct"
+    },
     "assumptions": {
       "items": {
         "type": "string"
       },
       "title": "Assumptions",
       "type": "array"
+    },
+    "avoid_tolls": {
+      "default": false,
+      "title": "Avoid Tolls",
+      "type": "boolean"
     },
     "base_distance_km": {
       "title": "Base Distance Km",
@@ -183,6 +317,25 @@
         }
       ],
       "default": null
+    },
+    "brand_discounts_applied": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Brand Discounts Applied",
+      "type": "object"
+    },
+    "brand_filter_applied": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Brand Filter Applied"
     },
     "candidate_count": {
       "title": "Candidate Count",
@@ -217,6 +370,18 @@
     "destination": {
       "$ref": "#/$defs/GeoPoint"
     },
+    "final_fuel_pct": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Final Fuel Pct"
+    },
     "fuel_type": {
       "enum": [
         "G95E5",
@@ -227,6 +392,47 @@
       ],
       "title": "Fuel Type",
       "type": "string"
+    },
+    "google_maps_itinerary_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Google Maps Itinerary Url"
+    },
+    "has_toll": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Has Toll"
+    },
+    "initial_fuel_pct": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Initial Fuel Pct"
+    },
+    "is_multistop": {
+      "default": false,
+      "title": "Is Multistop",
+      "type": "boolean"
     },
     "liters_to_refuel": {
       "title": "Liters To Refuel",
@@ -247,9 +453,31 @@
       "default": null,
       "title": "Remaining Range Km"
     },
+    "reserve_margin_pct": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reserve Margin Pct"
+    },
+    "round_trip": {
+      "default": false,
+      "title": "Round Trip",
+      "type": "boolean"
+    },
     "source": {
       "title": "Source",
       "type": "string"
+    },
+    "stations_excluded_by_brand": {
+      "default": 0,
+      "title": "Stations Excluded By Brand",
+      "type": "integer"
     },
     "stops": {
       "items": {
@@ -257,6 +485,62 @@
       },
       "title": "Stops",
       "type": "array"
+    },
+    "stops_required": {
+      "default": 1,
+      "title": "Stops Required",
+      "type": "integer"
+    },
+    "tank_capacity_l": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tank Capacity L"
+    },
+    "toll_km": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Toll Km"
+    },
+    "toll_roads": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Toll Roads",
+      "type": "array"
+    },
+    "total_estimated_savings_eur": {
+      "default": "0.00",
+      "title": "Total Estimated Savings Eur",
+      "type": "string"
+    },
+    "total_liters_filled": {
+      "default": "0.000",
+      "title": "Total Liters Filled",
+      "type": "string"
+    },
+    "total_trip_fuel_cost_eur": {
+      "default": "0.00",
+      "title": "Total Trip Fuel Cost Eur",
+      "type": "string"
+    },
+    "total_trip_net_cost_eur": {
+      "default": "0.00",
+      "title": "Total Trip Net Cost Eur",
+      "type": "string"
     },
     "warnings": {
       "items": {

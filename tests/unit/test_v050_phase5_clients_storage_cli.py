@@ -647,7 +647,7 @@ def test_sqlite_chained_migration_v1_to_v8_and_corrupt_eviction(tmp_path: Path) 
     conn.close()
 
     db = LocalDatabase(db_path)
-    assert db.get_schema_version() == 8
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     tables = db.list_tables()
     assert {
         "user_profile",
@@ -684,7 +684,7 @@ def test_sqlite_chained_migration_v1_to_v8_and_corrupt_eviction(tmp_path: Path) 
     c7.close()
 
     db7 = LocalDatabase(db_v7_path)
-    assert db7.get_schema_version() == 8
+    assert db7.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert "luz" in db7.get_recent_analyses()
     db7.save_recent_analysis(
         "hipoteca",
@@ -706,7 +706,11 @@ def test_sqlite_chained_migration_v1_to_v8_and_corrupt_eviction(tmp_path: Path) 
         c.execute(
             "INSERT INTO cache_ev_chargers VALUES ('bad_dt', 'reve_live', 'not-a-date', '[]')"
         )
-        c.execute("INSERT INTO cache_routes VALUES ('bad_r', '10', '10', '{bad', ?)", (now_iso,))
+        c.execute(
+            "INSERT INTO cache_routes (route_key, dist_km, dur_min, polyline_json, fetched_at) "
+            "VALUES ('bad_r', '10', '10', '{bad', ?)",
+            (now_iso,),
+        )
         c.execute("INSERT INTO cache_geocode VALUES ('bad_g', 40.0, -3.0, 'Madrid', 'not-a-date')")
     assert db.get_cached_ev_chargers("bad_k") is None
     assert db.get_cached_ev_chargers("bad_dt") is None

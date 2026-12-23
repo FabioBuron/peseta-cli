@@ -2,6 +2,23 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.6.0] — 2026-12-24
+
+### Añadido
+- **Combustión multi-parada inteligente:** Gas Station Problem en DP (`~29 ms` en 550 estaciones) con fricción anti-microparadas (`2,00 €/parada`), `--max-paradas` y `--penalizacion-parada`.
+- **Uso diario en `peseta ruta`:** `peseta ruta cerca`, filtros de marca (`--sin-low-cost`, `--solo-primeras-marcas`, `--marca`, `--excluir-marca`), descuentos de fidelización (`Waylet`, `Moeve gow`, `Mi BP`, `Carrefour`, `Club Galp`, `Shell ClubSmart`) e `--ida-y-vuelta` tanto en combustión como en EV.
+- **Detección/evitación de peajes y enlaces móviles de Google Maps:** metadatos de peaje desde Valhalla (`has_toll`, `toll_km`, `toll_roads`), `--sin-peajes` / `--con-peajes` (con persistencia en perfil `evitar_peajes`), enlaces generados con `&avoid=tolls` en Google/Apple Maps, y parser puro `peseta_core.fuel.maps_url` para enlaces cortos/largos de Google Maps y Apple Maps (`maps.app.goo.gl`, `goo.gl/maps`, `/maps/dir/`, `/maps/place/`, `?api=1`, unwrap de `consent.google.com`, soporte `!3d!4d` y `!1d!2d`, allowlist anti-SSRF con `HEAD` prioritario y sanitización sin PII).
+- **`peseta luz --csv` + optimizador independiente `P1/P2`:** parser stdlib para Datadis, i-DE, e-distribución, UFD y E-REDES con descarte inmediato de `CUPS`/PII y recomendación independiente de potencia `P1` y `P2` (ahorro anual + coste RD 1955/2000 + amortización).
+- **Simulador de permanencia en `peseta telco`:** veredicto *cambiar hoy vs. esperar* (`switch_now` vs `wait`) con prorrateo art. 67 LGTel y *break-even* exacto.
+
+### Cambiado
+- **Plataforma:** SQLite `v11` (`< 250 KiB`), `17` tools MCP (`serverInfo.version` dinámico `0.6.0`), `14` JSON Schemas (`nearby_fuel.schema.json`), arranque `--help` en `~86 ms`, `564` tests unitarios y `94%` de cobertura global.
+- **Bump de versión a `0.6.0`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.6.0,<0.7.0`, `__version__`, `uv.lock`, `docs/RELEASE_NOTES_v0.6.0.md`, `README.md` y READMEs de PyPI (`RelLinks=0`).
+
+### Corregido
+- **Estabilidad de `test_g95e5_regression_and_dp_performance_550_stations`:** detección de instrumentación (`sys.gettrace()`, `sys.monitoring`, `CI`/coverage) y `gc.collect()` previo al cronometraje para evitar pausas de GC cíclico gen2 (`~64 ms`) y mantener el umbral estricto `< 50 ms` en ejecuciones sin cobertura.
+- **Anti-SSRF y privacidad en URLs de Maps:** rechazo con código de salida `2` (`INVALID_MAPS_URL`) ante hosts/redirecciones fuera de allowlist, resolución local sin enviar URLs crudas al backend ni guardar direcciones postales literales en `cache_geocode`/`cache_routes`/`recent_analyses`.
+
 ## [0.5.1] — 2026-12-23
 
 ### Cambiado

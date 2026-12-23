@@ -203,6 +203,22 @@
           "title": "Lat",
           "type": "number"
         },
+        "leg_direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "outbound",
+                "return"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leg Direction"
+        },
         "lon": {
           "title": "Lon",
           "type": "number"
@@ -329,6 +345,11 @@
       "title": "Assumptions",
       "type": "array"
     },
+    "avoid_tolls": {
+      "default": false,
+      "title": "Avoid Tolls",
+      "type": "boolean"
+    },
     "base_distance_km": {
       "title": "Base Distance Km",
       "type": "string"
@@ -401,6 +422,18 @@
       "default": null,
       "title": "Google Maps Itinerary Url"
     },
+    "has_toll": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Has Toll"
+    },
     "margen_llegada_pct": {
       "title": "Margen Llegada Pct",
       "type": "string"
@@ -418,6 +451,11 @@
     "potencia_max_dc_kw": {
       "title": "Potencia Max Dc Kw",
       "type": "string"
+    },
+    "round_trip": {
+      "default": false,
+      "title": "Round Trip",
+      "type": "boolean"
     },
     "soc_inicial_pct": {
       "title": "Soc Inicial Pct",
@@ -438,6 +476,25 @@
       "minimum": 0,
       "title": "Stops Required",
       "type": "integer"
+    },
+    "toll_km": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Toll Km"
+    },
+    "toll_roads": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Toll Roads",
+      "type": "array"
     },
     "total_charge_cost_eur": {
       "default": "0.00",

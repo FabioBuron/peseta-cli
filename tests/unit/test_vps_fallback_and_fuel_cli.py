@@ -265,9 +265,9 @@ def test_short_maps_url_consent_redirect_raises_actionable_error() -> None:
 
     short_client = httpx.Client(transport=httpx.MockTransport(consent_handler))
     expanded = expand_maps_short_url("https://maps.app.goo.gl/abc123", http_client=short_client)
-    assert "consent.google.com" in expanded
+    assert expanded == "https://maps.google.com"
 
-    with pytest.raises(MapUrlParseError, match="--from"):
+    with pytest.raises(MapUrlParseError, match="no contiene una ruta"):
         run_fuel_optimization(
             maps_url="https://maps.app.goo.gl/abc123",
             expand_http_client=short_client,

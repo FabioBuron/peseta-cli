@@ -379,7 +379,7 @@ def test_sqlite_v7_to_v8_migration_preserves_recent_analyses_and_accepts_hipotec
     conn.close()
 
     db = LocalDatabase(db_path)
-    assert db.get_schema_version() == 8
+    assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
     assert "cache_euribor" in db.list_tables()
     db.save_recent_analysis(
         "hipoteca",
@@ -452,7 +452,7 @@ def test_cli_mcp_describe_and_tui_hipoteca_end_to_end(
     # MCP tools (total 15) + llamadas demo cero-PII
     server = create_mcp_server()
     tools = asyncio.run(server.list_tools())
-    assert len(tools) == 15
+    assert len(tools) == 17
     for resp in (
         mcp_bonuses(demo=True),
         mcp_prepay(demo=True),
