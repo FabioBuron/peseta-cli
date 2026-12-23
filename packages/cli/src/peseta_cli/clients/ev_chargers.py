@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import time
+from bisect import bisect_left
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
@@ -36,6 +39,7 @@ _DEFAULT_TTL_HOURS = 24
 _MAX_CORRIDOR_TILES = 14
 _MAX_PAGES_PER_TILE = 2
 _REVE_PER_PAGE = 25
+_REVE_MAX_CONCURRENCY = 4
 _REVE_LONG_ROUTE_TILE_DELAY_S = 0.15
 
 
@@ -114,11 +118,11 @@ def _build_corridor_tiles(
             (min(lats) - lat_pad, min(lons) - lon_pad, max(lats) + lat_pad, max(lons) + lon_pad)
         ]
 
-    tile_count = min(max_tiles, max(1, (n // 80) + 1))
-    # Escalar dinámicamente por longitud aproximada de la polilínea (~1 caja cada 90 km)
-    route_km = 0.0
+    # Escalar dinámicamente únicamente por distancia real acumulada (~1 caja cada 90 km),
+    # nunca por densidad de vértices (evita saturar 14 cajas en polilíneas urbanas detalladas).
+    cum_km: list[float] = [0.0]
     for i in range(n - 1):
-        route_km += (
+        seg_km = (
             _point_to_segment_dist_m(
                 polyline[i][0],
                 polyline[i][1],
@@ -129,7 +133,21 @@ def _build_corridor_tiles(
             )
             / 1000.0
         )
-    tile_count = min(max_tiles, max(tile_count, math.ceil(route_km / 90.0)))
+        cum_km.append(cum_km[-1] + seg_km)
+    route_km = cum_km[-1]
+    if route_km <= 0.0:
+        lats = [p[0] for p in polyline]
+        lons = [p[1] for p in polyline]
+        return [
+            (
+                round(min(lats) - lat_pad, 5),
+                round(min(lons) - lon_pad, 5),
+                round(max(lats) + lat_pad, 5),
+                round(max(lons) + lon_pad, 5),
+            )
+        ]
+
+    tile_count = min(max_tiles, max(1, math.ceil(route_km / 90.0)))
     # Para rutas largas (> 1.2° de extensión) usar al menos 4 cajas para evitar ruido urbano masivo
     span = max(
         max(p[0] for p in polyline) - min(p[0] for p in polyline),
@@ -140,11 +158,13 @@ def _build_corridor_tiles(
 
     tiles: list[tuple[float, float, float, float]] = []
     for idx in range(tile_count):
-        start_i = (idx * (n - 1)) // tile_count
-        end_i = ((idx + 1) * (n - 1)) // tile_count
+        start_km = (idx * route_km) / tile_count
+        end_km = ((idx + 1) * route_km) / tile_count
+        start_i = min(n - 1, bisect_left(cum_km, start_km))
+        end_i = min(n - 1, bisect_left(cum_km, end_km))
+        if end_i < start_i:
+            end_i = start_i
         chunk = polyline[start_i : end_i + 1]
-        if not chunk:
-            continue
         lats = [p[0] for p in chunk]
         lons = [p[1] for p in chunk]
         tiles.append(
@@ -617,6 +637,54 @@ class EvChargersClient:
         self._ttl_hours = ttl_hours
         self._catalog = catalog or load_ev_cpo_catalog()
 
+    def _fetch_single_reve_tile(
+        self,
+        tile: tuple[float, float, float, float],
+        *,
+        min_power_kw: int,
+        client: httpx.Client,
+        headers: dict[str, str],
+        stop_event: threading.Event | None = None,
+    ) -> list[RawEvCharger]:
+        sw_lat, sw_lon, ne_lat, ne_lon = tile
+        body = {
+            "latitude_ne": ne_lat,
+            "longitude_ne": ne_lon,
+            "latitude_sw": sw_lat,
+            "longitude_sw": sw_lon,
+            "power_min": min_power_kw,
+            "connector_types": [_CCS2_STANDARD],
+        }
+        found: list[RawEvCharger] = []
+        for page in range(1, _MAX_PAGES_PER_TILE + 1):
+            if stop_event is not None and stop_event.is_set():
+                return found
+            resp = client.post(
+                self._reve_url,
+                params={"page": page, "per_page": _REVE_PER_PAGE},
+                headers=headers,
+                json=body,
+            )
+            if resp.status_code == 429:
+                if stop_event is not None:
+                    stop_event.set()
+                raise _ReveRateLimitedError("REVE devolvió HTTP 429 (límite temporal).")
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or "data" not in payload:
+                raise ValueError("Respuesta inesperada del endpoint REVE /locations.")
+            found.extend(
+                parse_reve_locations_payload(
+                    payload,
+                    min_power_kw=min_power_kw,
+                    catalog=self._catalog,
+                )
+            )
+            pagination = payload.get("pagination")
+            if not isinstance(pagination, dict) or not pagination.get("next"):
+                break
+        return found
+
     def _fetch_from_reve(
         self,
         tiles: Sequence[tuple[float, float, float, float]],
@@ -624,6 +692,7 @@ class EvChargersClient:
         min_power_kw: int,
         client: httpx.Client,
         tile_delay_s: float = 0.0,
+        max_workers: int = 1,
     ) -> list[RawEvCharger]:
         dedup: dict[str, RawEvCharger] = {}
         headers = {
@@ -631,43 +700,67 @@ class EvChargersClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
-        for tile_idx, (sw_lat, sw_lon, ne_lat, ne_lon) in enumerate(tiles):
-            if tile_idx > 0 and tile_delay_s > 0.0:
-                time.sleep(tile_delay_s)
-            body = {
-                "latitude_ne": ne_lat,
-                "longitude_ne": ne_lon,
-                "latitude_sw": sw_lat,
-                "longitude_sw": sw_lon,
-                "power_min": min_power_kw,
-                "connector_types": [_CCS2_STANDARD],
-            }
-            for page in range(1, _MAX_PAGES_PER_TILE + 1):
-                resp = client.post(
-                    self._reve_url,
-                    params={"page": page, "per_page": _REVE_PER_PAGE},
-                    headers=headers,
-                    json=body,
-                )
-                if resp.status_code == 429:
+        if max_workers <= 1 or len(tiles) <= 1:
+            for tile_idx, tile in enumerate(tiles):
+                if tile_idx > 0 and tile_delay_s > 0.0:
+                    time.sleep(tile_delay_s)
+                try:
+                    tile_chargers = self._fetch_single_reve_tile(
+                        tile,
+                        min_power_kw=min_power_kw,
+                        client=client,
+                        headers=headers,
+                    )
+                except _ReveRateLimitedError as exc:
                     if dedup:
                         raise _ReveRateLimitedError(
                             f"REVE devolvió HTTP 429 tras obtener {len(dedup)} cargador(es)."
-                        )
-                    raise _ReveRateLimitedError("REVE devolvió HTTP 429 (límite temporal).")
-                resp.raise_for_status()
-                payload = resp.json()
-                if not isinstance(payload, dict) or "data" not in payload:
-                    raise ValueError("Respuesta inesperada del endpoint REVE /locations.")
-                for chg in parse_reve_locations_payload(
-                    payload,
-                    min_power_kw=min_power_kw,
-                    catalog=self._catalog,
-                ):
+                        ) from exc
+                    raise
+                for chg in tile_chargers:
                     dedup[chg.charger_id] = chg
-                pagination = payload.get("pagination")
-                if not isinstance(pagination, dict) or not pagination.get("next"):
-                    break
+            return list(dedup.values())
+
+        stop_event = threading.Event()
+        tile_results: dict[int, list[RawEvCharger]] = {}
+        rate_limited_err: _ReveRateLimitedError | None = None
+        first_other_err: Exception | None = None
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(tiles))) as pool:
+            futures = {
+                pool.submit(
+                    self._fetch_single_reve_tile,
+                    tile,
+                    min_power_kw=min_power_kw,
+                    client=client,
+                    headers=headers,
+                    stop_event=stop_event,
+                ): idx
+                for idx, tile in enumerate(tiles)
+            }
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                try:
+                    tile_results[idx] = fut.result()
+                except _ReveRateLimitedError as exc:
+                    stop_event.set()
+                    if rate_limited_err is None:
+                        rate_limited_err = exc
+                except Exception as exc:
+                    if first_other_err is None:
+                        first_other_err = exc
+
+        for idx in range(len(tiles)):
+            for chg in tile_results.get(idx, ()):
+                dedup[chg.charger_id] = chg
+
+        if rate_limited_err is not None:
+            if dedup:
+                raise _ReveRateLimitedError(
+                    f"REVE devolvió HTTP 429 tras obtener {len(dedup)} cargador(es)."
+                ) from rate_limited_err
+            raise rate_limited_err
+        if first_other_err is not None:
+            raise first_other_err
         return list(dedup.values())
 
     def _fetch_from_overpass(
@@ -773,19 +866,27 @@ class EvChargersClient:
         warnings: list[str] = []
         tiles = _build_corridor_tiles(polyline, corridor_radius_m=corridor_radius_m)
         owns_client = self._http_client is None
-        client = self._http_client or httpx.Client(timeout=12.0, follow_redirects=True)
+        client = self._http_client or httpx.Client(
+            timeout=12.0,
+            follow_redirects=True,
+            limits=httpx.Limits(
+                max_connections=_REVE_MAX_CONCURRENCY + 2,
+                max_keepalive_connections=_REVE_MAX_CONCURRENCY,
+            ),
+        )
         now_dt = (now_utc or datetime.now(UTC)).astimezone(UTC)
 
         try:
             reve_error: str | None = None
             rate_limited = False
-            tile_delay = _REVE_LONG_ROUTE_TILE_DELAY_S if (owns_client and len(tiles) > 6) else 0.0
+            max_workers = _REVE_MAX_CONCURRENCY if owns_client else 1
             try:
                 reve_chargers = self._fetch_from_reve(
                     tiles,
                     min_power_kw=min_power_kw,
                     client=client,
-                    tile_delay_s=tile_delay,
+                    tile_delay_s=0.0,
+                    max_workers=max_workers,
                 )
                 if reve_chargers:
                     compact_chargers = _filter_corridor_chargers(

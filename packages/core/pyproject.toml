@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "peseta-core"
-version = "0.5.0"
+version = "0.5.1"
 description = "Motores deterministas, contratos Pydantic y redacción PII base para peseta"
 readme = "README.md"
 license = "MIT"
