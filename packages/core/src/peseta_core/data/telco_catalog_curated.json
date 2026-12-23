@@ -1612,6 +1612,7 @@
       "fiber_network": "masorange",
       "mobile_network": "masorange",
       "verified_at": "2026-12-23",
+      "is_historical": true,
       "included_streaming": [],
       "streaming_discount_eur_month": "0.00",
       "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas (Aire/Suma/MasOrange). Tarifa de referencia histórica; verifica disponibilidad antes de contratar."
@@ -1632,6 +1633,7 @@
       "fiber_network": "masorange",
       "mobile_network": "masorange",
       "verified_at": "2026-12-23",
+      "is_historical": true,
       "included_streaming": [],
       "streaming_discount_eur_month": "0.00",
       "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica; incluye TV Tivify en etapa comercial."
@@ -1652,6 +1654,7 @@
       "fiber_network": "masorange",
       "mobile_network": "masorange",
       "verified_at": "2026-12-23",
+      "is_historical": true,
       "included_streaming": [],
       "streaming_discount_eur_month": "0.00",
       "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica."
@@ -1672,6 +1675,7 @@
       "fiber_network": "masorange",
       "mobile_network": "masorange",
       "verified_at": "2026-12-23",
+      "is_historical": true,
       "included_streaming": [],
       "streaming_discount_eur_month": "0.00",
       "notes": "AVISO: Silbö afrontó autorización de desconexión CNMC por impagos mayoristas. Tarifa de referencia histórica."

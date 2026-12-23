@@ -467,6 +467,7 @@ def optimize_telco_bundle(
     requires_5g: bool = False,
     no_permanence_only: bool = False,
     include_promos: bool = False,
+    include_historical: bool = False,
     networks: list[str] | None = None,
     excluded_networks: list[str] | None = None,
     single_operator_only: bool = False,
@@ -492,6 +493,7 @@ def optimize_telco_bundle(
         requires_5g=requires_5g,
         no_permanence_only=no_permanence_only,
         include_promos=include_promos,
+        include_historical=include_historical,
         networks=normalize_telco_networks(networks) if networks else None,
         excluded_networks=(
             normalize_telco_networks(excluded_networks) if excluded_networks else None

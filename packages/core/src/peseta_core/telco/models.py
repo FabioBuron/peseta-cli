@@ -171,6 +171,7 @@ class TelcoTariffOffer(BaseModel):
     notes: str = ""
     valid_from: date | None = None
     verified_at: date | None = None
+    is_historical: bool = False
     included_streaming: list[str] = Field(default_factory=list)
     streaming_discount_eur_month: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
 
@@ -264,6 +265,7 @@ class TelcoOptimizationRequest(BaseModel):
     requires_5g: bool = False
     no_permanence_only: bool = False
     include_promos: bool = False
+    include_historical: bool = False
     networks: list[TelcoNetwork] = Field(default_factory=list)
     excluded_networks: list[TelcoNetwork] = Field(default_factory=list)
     single_operator_only: bool = False

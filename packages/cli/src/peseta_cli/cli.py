@@ -1,7 +1,5 @@
 """Punto de entrada CLI de peseta."""
 
-from __future__ import annotations
-
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -34,14 +32,52 @@ _PANEL_PROFILE = "Perfil e Informes"
 _PANEL_AGENTS = "Integraciones y Agentes"
 
 
-class _PesetaRootGroup(TyperGroup):
-    """Grupo raíz con epílogo progresivo lazy e interceptación JSON en errores Click."""
+_PANEL_ORDER: tuple[str, ...] = (_PANEL_MAIN, _PANEL_PROFILE, _PANEL_AGENTS)
 
-    def get_help(self, ctx: ClickContext) -> str:
+
+def _write_raw_epilog(epilog: str | None, formatter: Any) -> None:
+    """Escribe el epílogo preservando saltos de línea sin importar Rich."""
+    if not epilog:
+        return
+    formatter.write("\n")
+    for line in epilog.splitlines():
+        formatter.write(f"{line}\n")
+
+
+class _PesetaRootGroup(TyperGroup):
+    """Grupo raíz ligero (sin Rich) con paneles ordenados e interceptación JSON."""
+
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import ROOT_HELP_EPILOG
 
         self.epilog = ROOT_HELP_EPILOG
         return super().get_help(ctx)
+
+    def format_commands(self, ctx: "ClickContext", formatter: Any) -> None:
+        grouped: dict[str, list[tuple[str, str]]] = {p: [] for p in _PANEL_ORDER}
+        other: list[tuple[str, str]] = []
+        for subcommand in self.list_commands(ctx):
+            cmd = self.get_command(ctx, subcommand)
+            if cmd is None or cmd.hidden:
+                continue
+            help_text = cmd.get_short_help_str(limit=formatter.width)
+            panel = getattr(cmd, "rich_help_panel", None)
+            if panel in grouped:
+                grouped[panel].append((subcommand, help_text))
+            else:
+                other.append((subcommand, help_text))
+
+        for panel_name in _PANEL_ORDER:
+            rows = grouped[panel_name]
+            if rows:
+                with formatter.section(panel_name):
+                    formatter.write_dl(rows)
+        if other:
+            with formatter.section("Commands"):
+                formatter.write_dl(other)
+
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
 
     def main(
         self,
@@ -100,36 +136,42 @@ class _PesetaRootGroup(TyperGroup):
 class _PesetaHelpCommand(TyperCommand):
     """Carga el epílogo extendido del comando bajo demanda únicamente al renderizar `--help`."""
 
-    def get_help(self, ctx: ClickContext) -> str:
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import format_command_epilog
 
         self.epilog = format_command_epilog(self.name or "")
         return super().get_help(ctx)
+
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
 
 
 class _PesetaHelpGroup(TyperGroup):
     """Carga el epílogo extendido de un grupo únicamente al renderizar `--help`."""
 
-    def get_help(self, ctx: ClickContext) -> str:
+    def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli.help_catalog import format_command_epilog
 
         self.epilog = format_command_epilog(self.name or "")
         return super().get_help(ctx)
 
+    def format_epilog(self, ctx: "ClickContext", formatter: Any) -> None:
+        _write_raw_epilog(self.epilog, formatter)
+
 
 class _GasDualGroup(_PesetaHelpGroup):
     """Permite `peseta gas [ENTRADA]` plano y conserva `peseta gas simulate` oculto."""
 
-    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
         params = super().get_params(ctx)
         if ctx.command is not self:
             return [p for p in params if p.name != "entrada"]
         return params
 
-    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+    def collect_usage_pieces(self, ctx: "ClickContext") -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
-    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+    def parse_args(self, ctx: "ClickContext", args: list[str]) -> list[str]:
         if args and args[0] in self.commands:
             saved = self.params
             self.params = [p for p in saved if p.name != "entrada"]
@@ -148,16 +190,16 @@ class _GasDualGroup(_PesetaHelpGroup):
 class _SegurosDualGroup(_PesetaHelpGroup):
     """Permite `peseta seguros [PDF]` plano y los subcomandos `comparar` y `baja`."""
 
-    def get_params(self, ctx: ClickContext) -> list[ClickParameter]:
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
         params = super().get_params(ctx)
         if ctx.command is not self:
             return [p for p in params if p.name != "pdf_actual"]
         return params
 
-    def collect_usage_pieces(self, ctx: ClickContext) -> list[str]:
+    def collect_usage_pieces(self, ctx: "ClickContext") -> list[str]:
         return TyperCommand.collect_usage_pieces(cast("TyperCommand", self), ctx)
 
-    def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+    def parse_args(self, ctx: "ClickContext", args: list[str]) -> list[str]:
         if args and args[0] in self.commands:
             saved = self.params
             self.params = [p for p in saved if p.name != "pdf_actual"]
@@ -178,48 +220,56 @@ app = typer.Typer(
     name="peseta",
     help="Auditor y optimizador local-first de gastos fijos, suministros y rutas en España.",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 electricity_app = typer.Typer(
     name="electricity",
     help="Alias legacy de 'peseta luz'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 fuel_app = typer.Typer(
     name="fuel",
     help="Alias legacy de 'peseta ruta'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 insurance_app = typer.Typer(
     name="insurance",
     help="Alias legacy de 'peseta seguros'.",
     no_args_is_help=True,
     hidden=True,
+    rich_markup_mode=None,
 )
 gas_app = typer.Typer(
     cls=_GasDualGroup,
     name="gas",
     help="Simula tarifas de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH).",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 seguros_app = typer.Typer(
     cls=_SegurosDualGroup,
     name="seguros",
     help="Audita pólizas PDF, compara renovaciones y genera cartas de baja art. 22 LCS.",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 perfil_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="perfil",
     help="Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
     no_args_is_help=False,
+    rich_markup_mode=None,
 )
 mcp_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="mcp",
     help="Servidor MCP stdio e instalador seguro de configuración.",
     no_args_is_help=True,
+    rich_markup_mode=None,
 )
 
 app.add_typer(gas_app, name="gas", rich_help_panel=_PANEL_MAIN)
@@ -266,7 +316,7 @@ def _fail(
 
 
 def _fail_rate_limited(
-    exc: VpsRateLimitedError,
+    exc: "VpsRateLimitedError",
     *,
     service_label: str,
     json_output: bool,
@@ -366,7 +416,7 @@ def _write_markdown_report(path: Path, markdown: str) -> None:
     path.write_text(markdown, encoding="utf-8")
 
 
-def _parse_optional_iso_date(raw: str | None) -> date | None:
+def _parse_optional_iso_date(raw: str | None) -> "date | None":
     if raw is None:
         return None
     from datetime import date
@@ -498,7 +548,7 @@ def _resolve_luz_entrada(
     )
 
 
-def _print_rich_summary(bundle: ElectricitySimulationBundle) -> None:
+def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
     """Renderiza el resumen legible de electricidad en terminal sin --json."""
     from rich.console import Console
     from rich.table import Table
@@ -768,7 +818,7 @@ def luz_command(
             "--pdf",
             exists=True,
             dir_okay=False,
-            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
+            help="Factura eléctrica PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     csv_horario: Annotated[
@@ -950,7 +1000,7 @@ def simulate_electricity_command(
             "--pdf",
             exists=True,
             dir_okay=False,
-            help=r"Factura eléctrica PDF sin QR (requiere peseta\[ai]).",
+            help="Factura eléctrica PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     datadis_hourly: Annotated[
@@ -1029,7 +1079,7 @@ def simulate_electricity_command(
     )
 
 
-def _print_fuel_summary(bundle: FuelOptimizationBundle) -> None:
+def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     """Renderiza el resumen legible de carburantes en terminal junto con el QR."""
     from rich.console import Console
     from rich.table import Table
@@ -1289,7 +1339,7 @@ def _execute_fuel(
 
 
 def _print_ev_summary(
-    bundle: EvRouteOptimizationBundle,
+    bundle: "EvRouteOptimizationBundle",
     *,
     highlight_combustion: bool = False,
 ) -> None:
@@ -1805,7 +1855,7 @@ def optimize_fuel_command(
     )
 
 
-def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
+def _print_insurance_summary(bundle: "InsuranceAuditBundle") -> None:
     """Renderiza el resumen legible de auditoría de pólizas y preaviso legal."""
     from rich.console import Console
     from rich.table import Table
@@ -1870,7 +1920,7 @@ def _print_insurance_summary(bundle: InsuranceAuditBundle) -> None:
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
-def _print_gas_summary(bundle: GasSimulationBundle) -> None:
+def _print_gas_summary(bundle: "GasSimulationBundle") -> None:
     """Renderiza el resumen legible de Gas Natural en terminal sin --json."""
     from rich.console import Console
     from rich.table import Table
@@ -2154,7 +2204,7 @@ def gas_main_command(
     entrada: Annotated[
         str | None,
         typer.Argument(
-            help=r"URL QR CNMC de gas, archivo .txt o factura PDF sin QR (requiere peseta\[ai]).",
+            help="URL QR CNMC de gas, archivo .txt o factura PDF sin QR (requiere peseta[ai]).",
         ),
     ] = None,
     kwh: Annotated[
@@ -2433,10 +2483,10 @@ def _execute_insurance(
     from peseta_core.privacy import PiiLeakError
 
     try:
+        from datetime import date
+
         ref_date: date | None = None
         if fecha_referencia is not None:
-            from datetime import date
-
             ref_date = date.fromisoformat(fecha_referencia.strip())
 
         bundle = run_insurance_audit(
@@ -2692,6 +2742,13 @@ def telco_command(
             help="Ordenar por coste del 1er año con promociones temporales.",
         ),
     ] = False,
+    incluir_historicas: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-historicas",
+            help="Incluye ofertas históricas/descatalogadas (ej. Silbö) excluidas por defecto.",
+        ),
+    ] = False,
     top: Annotated[
         int,
         typer.Option("--top", help="Número máximo de combinaciones mostradas (1..20)."),
@@ -2798,6 +2855,7 @@ def telco_command(
             requires_5g=red_5g,
             no_permanence_only=sin_permanencia,
             include_promos=incluir_promos,
+            include_historical=incluir_historicas,
             networks=parsed_networks,
             excluded_networks=parsed_excluded_networks,
             single_operator_only=solo_un_operador,
@@ -2854,7 +2912,7 @@ def seguros_command(
     pdf_actual: Annotated[
         Path | None,
         typer.Argument(
-            help=r"PDF de tu póliza actual (requiere peseta\[ai] para extracción).",
+            help="PDF de tu póliza actual (requiere peseta[ai] para extracción).",
         ),
     ] = None,
     presupuesto: Annotated[
@@ -3554,7 +3612,7 @@ def config_mcp_command(
         typer.echo(f"Copia de seguridad creada en: {res.backup_path}")
 
 
-def _print_profile_summary(snapshot: ProfileSnapshot) -> None:
+def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
     """Renderiza el perfil local en una tabla Rich limpia."""
     from rich.console import Console
     from rich.table import Table

@@ -283,6 +283,11 @@
           "title": "Excluded Networks",
           "type": "array"
         },
+        "include_historical": {
+          "default": false,
+          "title": "Include Historical",
+          "type": "boolean"
+        },
         "include_promos": {
           "default": false,
           "title": "Include Promos",
@@ -448,6 +453,11 @@
         "includes_landline": {
           "default": false,
           "title": "Includes Landline",
+          "type": "boolean"
+        },
+        "is_historical": {
+          "default": false,
+          "title": "Is Historical",
           "type": "boolean"
         },
         "is_unlimited_gb": {
