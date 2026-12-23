@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
-from peseta_cli.clients.bde import BDE_EURIBOR_CSV_URL, BdeEuriborClient, curated_euribor_snapshot
+from peseta_cli.clients.bde import BdeEuriborClient, curated_euribor_snapshot
 from peseta_core.mortgage import (
     BonusProductInput,
     EuriborSnapshot,
@@ -305,7 +305,7 @@ def run_mortgage_switch(
             reference_period="override",
             source="user_override",
             verified_at=now_dt.date(),
-            source_url=BDE_EURIBOR_CSV_URL,
+            source_url="",
         )
         src = "local:decimal_engine+user_euribor"
         data_fresh = now_dt

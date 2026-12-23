@@ -478,7 +478,14 @@ def simulate_bill(
             raw_rental = Decimal(sub.days) * sub.rules.meter_rental_eur_day
         sub_rental = round_eur(raw_rental)
 
-        # 6. IVA / IGIC / IPSI sobre base eléctrica+IEE y alquiler
+        # 6. Cuota batería virtual (ex-IVA) + IVA/IGIC/IPSI sobre base eléctrica+IEE, alquiler y BV
+        sub_vb_fee = _CENT_ZERO
+        if (
+            virtual_battery
+            and tariff.mode != "pvpc"
+            and virtual_battery_fee_eur_month > _DECIMAL_ZERO
+        ):
+            sub_vb_fee = round_eur(virtual_battery_fee_eur_month * Decimal("12") * year_frac)
         vat_rate = resolve_vat_rate(
             sub.rules,
             sub.start_date,
@@ -491,22 +498,15 @@ def simulate_bill(
             if sub.rules.meter_rental_tax_rate is not None
             else vat_rate
         )
-        sub_vat = round_eur((iee_base + sub_iee) * vat_rate + sub_rental * rental_tax_rate)
-        sub_total = iee_base + sub_iee + sub_rental + sub_vat
+        sub_vat = round_eur(
+            (iee_base + sub_iee) * vat_rate + (sub_rental + sub_vb_fee) * rental_tax_rate
+        )
+        sub_total = iee_base + sub_iee + sub_rental + sub_vb_fee + sub_vat
 
-        # 7. Batería virtual comercial (solo mercado libre, separada de RD 244/2019)
-        sub_vb_fee = _CENT_ZERO
+        # 7. Aplicación de saldo sobrante de batería virtual comercial (separada de RD 244/2019)
         sub_vb_applied = _CENT_ZERO
         sub_vb_wallet = _CENT_ZERO
         if virtual_battery and tariff.mode != "pvpc":
-            if virtual_battery_fee_eur_month > _DECIMAL_ZERO:
-                sub_vb_fee = round_eur(
-                    virtual_battery_fee_eur_month
-                    * Decimal("12")
-                    * year_frac
-                    * (Decimal("1") + vat_rate)
-                )
-                sub_total = round_eur(sub_total + sub_vb_fee)
             leftover_credit = max(_CENT_ZERO, raw_credit - sub_surplus_comp)
             sub_vb_applied = min(leftover_credit, max(_CENT_ZERO, sub_total))
             sub_vb_wallet = round_eur(leftover_credit - sub_vb_applied)

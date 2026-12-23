@@ -394,7 +394,9 @@ def main(
                 error_code="CONFLICTING_OPTIONS",
                 hint=(
                     "Usa 'peseta luz --demo --json', 'peseta gas --demo --json', "
-                    "'peseta ruta --demo --json', 'peseta telco --demo --json' "
+                    "'peseta ruta --demo --json', 'peseta telco --demo --json', "
+                    "'peseta seguros comparar --demo --json', "
+                    "'peseta hipoteca bonificaciones --demo --json' "
                     "o 'peseta informe --demo --json'."
                 ),
                 json_output=True,
@@ -3410,32 +3412,50 @@ def seguros_directorio_command(
     from rich.table import Table
 
     console = Console()
-    table = Table(
-        title=(
-            f"Directorio verificado de aseguradoras en España "
-            f"({len(entries)}/{len(directory.insurers)})"
-        )
-    )
-    table.add_column("Aseguradora")
-    table.add_column("SAC / Baja")
-    table.add_column("Formulario web")
-    table.add_column("Dirección postal")
-    table.add_column("Verificado")
-    for item in entries:
-        canal = (
-            item.cancellation_email
-            if item.cancellation_email != "[CANAL_NO_VERIFICADO]"
-            else item.sac_email
-        )
-        table.add_row(
-            item.display_name,
-            canal,
-            item.web_form_url,
-            item.postal_address,
-            item.verified_at.isoformat(),
-        )
-    console.print(table)
     dgsfp = directory.dgsfp
+    if (buscar and buscar.strip()) or len(entries) <= 3:
+        console.print(
+            f"[bold cyan]Directorio verificado de aseguradoras ({len(entries)}/"
+            f"{len(directory.insurers)})[/bold cyan]"
+        )
+        if not entries:
+            console.print("[yellow]No hay aseguradoras que coincidan con la búsqueda.[/yellow]")
+        for item in entries:
+            console.print(f"\n[bold]{item.display_name}[/bold] ({item.legal_name})")
+            console.print(f"  SAC email:      {item.sac_email}")
+            console.print(f"  Email baja:     {item.cancellation_email}")
+            console.print(f"  Formulario web: {item.web_form_url}")
+            console.print(f"  Dir. postal:    {item.postal_address}")
+            console.print(f"  Verificado:     {item.verified_at.isoformat()}")
+            if item.notes:
+                console.print(f"  Notas:          {item.notes}")
+    else:
+        table = Table(
+            title=(
+                f"Directorio verificado de aseguradoras en España "
+                f"({len(entries)}/{len(directory.insurers)})"
+            )
+        )
+        table.add_column("Aseguradora", no_wrap=True)
+        table.add_column("SAC / Baja", overflow="fold")
+        table.add_column("Formulario web", overflow="fold")
+        table.add_column("Verif.", no_wrap=True)
+        for item in entries:
+            canal = (
+                item.cancellation_email
+                if item.cancellation_email != "[CANAL_NO_VERIFICADO]"
+                else item.sac_email
+            )
+            table.add_row(
+                item.display_name,
+                canal,
+                item.web_form_url,
+                item.verified_at.isoformat(),
+            )
+        console.print(table)
+        console.print(
+            "[dim]Usa '--buscar <aseguradora>' para ver dirección postal completa y notas.[/dim]"
+        )
     console.print(
         f"[bold cyan]DGSFP:[/bold cyan] {dgsfp.name} · {dgsfp.postal_address} · "
         f"Sede: {dgsfp.electronic_office_url} · Base: {dgsfp.legal_basis}"
@@ -3751,7 +3771,7 @@ def informe_command(
         typer.Option("--json", help="Devuelve el informe y totales envueltos en JSON estricto."),
     ] = False,
 ) -> None:
-    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco y Seguros."""
+    """Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco, Seguros e Hipoteca."""
     _execute_report(demo=demo, output=salida, json_output=json_output)
 
 
@@ -4299,25 +4319,24 @@ def hipoteca_bonificaciones_command(
         f"TAE orient.: {res.tae_current_pct:.2f}% -> {res.tae_optimal_pct:.2f}%"
     )
     table = Table(title="Evaluación por producto vinculado")
-    table.add_column("Producto")
-    table.add_column("Banco/año", justify="right")
-    table.add_column("Mercado/año", justify="right")
-    table.add_column("Sobrecoste", justify="right")
-    table.add_column("Dto. TIN", justify="right")
-    table.add_column("Neto vida", justify="right")
-    table.add_column("Cambiar en", justify="right")
-    table.add_column("Veredicto")
+    table.add_column("Producto", overflow="fold")
+    table.add_column("Banco/Merc.", justify="right", no_wrap=True)
+    table.add_column("Extra", justify="right", no_wrap=True)
+    table.add_column("Dto.", justify="right", no_wrap=True)
+    table.add_column("Neto vida", justify="right", no_wrap=True)
+    table.add_column("Cambio", justify="right", no_wrap=True)
+    table.add_column("Veredicto", overflow="fold")
     for item in res.products:
         sw = f"Año {item.switch_off_after_year}" if item.switch_off_after_year else "—"
+        action = "MANTENER" if item.recommended_keep else "QUITAR"
         table.add_row(
             item.name,
-            f"{item.bank_annual_cost_eur:.2f}",
-            f"{item.external_annual_cost_eur:.2f}",
-            f"{item.annual_overcost_eur:+.2f}",
+            f"{item.bank_annual_cost_eur:.0f}/{item.external_annual_cost_eur:.0f}€",
+            f"{item.annual_overcost_eur:+.0f}€",
             f"-{item.tin_discount_pct:.2f}%",
-            f"{item.lifetime_net_benefit_eur:+.2f}",
+            f"{item.lifetime_net_benefit_eur:+.2f}€",
             sw,
-            f"{item.verdict} ({'MANTENER' if item.recommended_keep else 'QUITAR'})",
+            f"{item.verdict} / {action}",
         )
     console.print(table)
     console.print(f"[bold green]{res.recommendation}[/bold green]")

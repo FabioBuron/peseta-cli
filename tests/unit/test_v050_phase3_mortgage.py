@@ -108,8 +108,8 @@ def test_french_payment_schedule_tae_and_spanish_savings_irpf() -> None:
     tax_4, _ = compute_savings_irpf_tax(Decimal("300000"))
     assert tax_4 == Decimal("71880.00")  # 44880 + 100000*0.27
     tax_5, eff_5 = compute_savings_irpf_tax(Decimal("400000"))
-    assert tax_5 == Decimal("99880.00")  # 71880 + 100000*0.28
-    assert eff_5 == Decimal("24.97")
+    assert tax_5 == Decimal("101880.00")  # 71880 + 100000*0.30
+    assert eff_5 == Decimal("25.47")
 
     # Validaciones
     with pytest.raises(MortgageError):
