@@ -659,6 +659,33 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
         f"Potencia ({power.confidence}) {power_sav:.2f} EUR = "
         f"[bold]{combined_sav:.2f} EUR/año[/bold]"
     )
+    if out.power_optimization is not None:
+        popt = out.power_optimization
+        action_labels = {
+            "downsize": "Bajar potencia",
+            "upsize": "Subir potencia",
+            "adjust": "Ajustar P1/P2",
+            "optimal": "Óptima (sin cambio)",
+        }
+        gran_lbl = "cuartohorario 15m" if popt.granularity == "quarter_hourly" else "horario 60m"
+        pb_line = (
+            f"Amortización: {popt.payback_months:.1f} meses"
+            if popt.payback_months is not None
+            else "Amortización: N/A"
+        )
+        console.print("[bold cyan]Optimización de Potencia P1/P2[/bold cyan]")
+        console.print(
+            f"  Origen: {popt.distributor} ({gran_lbl}, margen {popt.safety_margin_pct:.1f}%) · "
+            f"Acción: [bold]{action_labels.get(popt.action, popt.action)}[/bold]"
+        )
+        console.print(
+            f"  Picos: P1 {popt.observed_max_p1_kw:.2f} kW · P2 {popt.observed_max_p2_kw:.2f} kW · "
+            f"Rec.: {popt.recommended_p1_kw:.1f}/{popt.recommended_p2_kw:.1f} kW"
+        )
+        console.print(
+            f"  Coste cambio (RD 1955/2000): {popt.change_cost_eur:.2f} EUR · "
+            f"Impacto: {popt.annual_savings_eur:+.2f} EUR/año · {pb_line}"
+        )
     if out.best_simulation is not None and out.best_simulation.surplus_kwh > Decimal("0"):
         sim_best = out.best_simulation
         vb_extra = ""
@@ -701,6 +728,7 @@ def _execute_electricity(
     importe_actual: Decimal | None = None,
     power_p1: Decimal | None = None,
     power_p2: Decimal | None = None,
+    margen_potencia_pct: Decimal | None = None,
     postal_code: str | None = None,
     territorio: str | None = None,
     bono_social: str | None = None,
@@ -773,6 +801,16 @@ def _execute_electricity(
             hint="Indica valores positivos en kW (ej. --potencia-p1 4.6).",
             json_output=json_output,
         )
+    if margen_potencia_pct is not None and (
+        margen_potencia_pct < Decimal("0") or margen_potencia_pct > Decimal("50")
+    ):
+        _fail(
+            "El margen de seguridad de potencia debe estar entre 0% y 50%.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--margen-potencia-pct 15'.",
+            json_output=json_output,
+        )
     if dias < 1 or top_n < 1:
         _fail(
             "--dias y --top deben ser mayores o iguales que 1.",
@@ -832,6 +870,7 @@ def _execute_electricity(
             current_bill_eur=importe_actual,
             power_p1_kw=power_p1,
             power_p2_kw=power_p2,
+            power_margin_pct=margen_potencia_pct,
             postal_code=postal_code,
             territorio=territorio,
             bono_social=bono_social,
@@ -918,7 +957,10 @@ def luz_command(
             "--datadis-hourly",
             exists=True,
             dir_okay=False,
-            help="CSV horario de consumo (kWh) exportado de Datadis.",
+            help=(
+                "CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD, E-REDES; "
+                "sin almacenar CUPS)."
+            ),
         ),
     ] = None,
     maximetro: Annotated[
@@ -958,6 +1000,13 @@ def luz_command(
     potencia_p2: Annotated[
         Decimal | None,
         typer.Option("--potencia-p2", "--power-p2", help="Potencia contratada P2 (kW)."),
+    ] = None,
+    margen_potencia_pct: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--margen-potencia-pct",
+            help="Margen de seguridad P1/P2 en % (defecto: 15% horario, 5% cuartohorario).",
+        ),
     ] = None,
     cp: Annotated[
         str | None,
@@ -1087,6 +1136,7 @@ def luz_command(
         importe_actual=importe_actual,
         power_p1=potencia_p1,
         power_p2=potencia_p2,
+        margen_potencia_pct=margen_potencia_pct,
         postal_code=cp,
         territorio=territorio,
         bono_social=bono_social,

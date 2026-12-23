@@ -218,6 +218,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
         tool_names = {tool["name"] for tool in list_result["tools"]}
         assert tool_names == {
             "simulate_electricity_20td",
+            "analyze_electricity_csv",
             "optimize_fuel_route",
             "find_nearby_fuel",
             "optimize_ev_route",

@@ -153,6 +153,7 @@ def simulate_electricity_20td(
     current_bill_eur: float | None = None,
     power_p1_kw: float | None = None,
     power_p2_kw: float | None = None,
+    power_margin_pct: float | None = None,
     postal_code: str | None = None,
     territory: str | None = None,
     bono_social: str | None = None,
@@ -181,10 +182,15 @@ def simulate_electricity_20td(
     )
     if prompt_env is not None:
         return prompt_env
+    safe_csv_path: Path | None = None
+    if datadis_hourly_path:
+        from peseta_core.energy import validate_safe_csv_path
+
+        safe_csv_path = validate_safe_csv_path(Path(datadis_hourly_path))
     bundle = run_electricity_simulation(
         demo=demo,
         qr_input=qr_input,
-        datadis_hourly_path=Path(datadis_hourly_path) if datadis_hourly_path else None,
+        datadis_hourly_path=safe_csv_path,
         datadis_maximeter_path=Path(datadis_maximeter_path) if datadis_maximeter_path else None,
         kwh_p1=Decimal(str(kwh_p1)) if kwh_p1 is not None else None,
         kwh_p2=Decimal(str(kwh_p2)) if kwh_p2 is not None else None,
@@ -193,6 +199,7 @@ def simulate_electricity_20td(
         current_bill_eur=Decimal(str(current_bill_eur)) if current_bill_eur is not None else None,
         power_p1_kw=Decimal(str(power_p1_kw)) if power_p1_kw is not None else None,
         power_p2_kw=Decimal(str(power_p2_kw)) if power_p2_kw is not None else None,
+        power_margin_pct=Decimal(str(power_margin_pct)) if power_margin_pct is not None else None,
         postal_code=postal_code,
         territorio=territory,
         bono_social=bono_social,
@@ -219,6 +226,85 @@ def simulate_electricity_20td(
         warnings=out.warnings,
     )
     return response.to_safe_dict()
+
+
+def analyze_electricity_csv(
+    csv_path: Annotated[
+        str,
+        Field(
+            description=(
+                "Ruta local a CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD "
+                "o E-REDES; <= 25 MB, sin traversal '..'). Las columnas PII/CUPS se descartan."
+            )
+        ),
+    ],
+    power_p1_kw: float | None = None,
+    power_p2_kw: float | None = None,
+    power_margin_pct: float | None = None,
+    postal_code: str | None = None,
+    territory: str | None = None,
+    bono_social: str | None = None,
+    current_bill_eur: float | None = None,
+    surplus_kwh: float | None = None,
+    virtual_battery: bool = False,
+    virtual_battery_fee_eur_month: float = 0.0,
+    ev_monthly_km: float = 0.0,
+    ev_consumption_kwh_100km: float | None = None,
+    no_permanence_only: bool = False,
+    include_local_offers: bool = False,
+    offline: bool = False,
+    profile_mode: Annotated[
+        _ProfileMode | None,
+        Field(
+            description=(
+                "Uso de perfil guardado: 'ask', 'use_saved', 'always' o 'new'. "
+                "Si se omite, aplica la política guardada (default 'ask')."
+            )
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """Analiza un CSV eléctrico local (cero PII/CUPS) y optimiza tarifa y potencia P1/P2."""
+    from peseta_core.energy import validate_safe_csv_path
+
+    use_profile, prompt_env = _resolve_mcp_profile_decision(
+        demo=False,
+        profile_mode=profile_mode,
+    )
+    if prompt_env is not None:
+        return prompt_env
+    safe_csv_path = validate_safe_csv_path(Path(csv_path))
+    bundle = run_electricity_simulation(
+        demo=False,
+        datadis_hourly_path=safe_csv_path,
+        current_bill_eur=Decimal(str(current_bill_eur)) if current_bill_eur is not None else None,
+        power_p1_kw=Decimal(str(power_p1_kw)) if power_p1_kw is not None else None,
+        power_p2_kw=Decimal(str(power_p2_kw)) if power_p2_kw is not None else None,
+        power_margin_pct=Decimal(str(power_margin_pct)) if power_margin_pct is not None else None,
+        postal_code=postal_code,
+        territorio=territory,
+        bono_social=bono_social,
+        sin_permanencia=no_permanence_only,
+        incluir_locales=include_local_offers,
+        excedentes_kwh=Decimal(str(surplus_kwh)) if surplus_kwh is not None else Decimal("0"),
+        bateria_virtual=virtual_battery,
+        cuota_bateria_virtual_eur_mes=Decimal(str(virtual_battery_fee_eur_month)),
+        km_mensuales_ev=Decimal(str(ev_monthly_km)),
+        consumo_ev_kwh_100km=(
+            Decimal(str(ev_consumption_kwh_100km)) if ev_consumption_kwh_100km is not None else None
+        ),
+        offline=offline,
+        use_profile=use_profile,
+    )
+    out = bundle.output
+    return McpToolResponse[ElectricitySimulationOutput](
+        data=out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=out.assumptions,
+        warnings=out.warnings,
+    ).to_safe_dict()
 
 
 def optimize_fuel_route(
@@ -1000,6 +1086,7 @@ def create_mcp_server() -> FastMCP:
 
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
     server.tool()(simulate_electricity_20td)
+    server.tool()(analyze_electricity_csv)
     server.tool()(optimize_fuel_route)
     server.tool()(find_nearby_fuel)
     server.tool()(optimize_ev_route)
