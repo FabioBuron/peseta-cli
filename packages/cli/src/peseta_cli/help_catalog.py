@@ -671,7 +671,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "Calcula el coste neto real de cada estación o cargador DC (--ev) del corredor "
             "sumando energía/repostaje + desvío + valoración opcional del tiempo. "
             "En modo --ev consulta MITECO REVE (OCPI) con fallback Overpass + catálogo CPO España, "
-            "modela curva DC realista (10-80% / 80-90%) y compara frente a combustión. "
+            "modela curva DC realista en 4 tramos (0-60/60-80/80-95/95-100%) y compara frente "
+            "a combustión. Optimiza itinerarios de 0, 1 o múltiples paradas DC con DP exacto. "
             "Ofrece --verificar-desvio en Valhalla (Branch-and-Bound, máx. 5, caché SQLite)."
         ),
         legacy_aliases=("fuel optimize",),
@@ -803,7 +804,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=False,
                 profile_field=None,
-                description="Activa el optimizador EV (0 o 1 parada DC rápida + REVE/CPO).",
+                description="Activa el optimizador EV (0, 1 o múltiples paradas DC + REVE/CPO).",
             ),
             ParamHelpSpec(
                 name="bateria_kwh",

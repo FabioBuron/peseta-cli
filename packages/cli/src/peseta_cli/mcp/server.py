@@ -316,7 +316,7 @@ def optimize_ev_route(
         ),
     ] = None,
 ) -> dict[str, Any]:
-    """Optimiza ruta EV (0 o 1 parada DC rápida + comparativa combustión) en McpToolResponse."""
+    """Optimiza ruta EV (0, 1 o múltiples paradas DC con curva por tramos) en McpToolResponse."""
     use_profile, prompt_env = _resolve_mcp_profile_decision(
         demo=demo,
         profile_mode=profile_mode,

@@ -180,6 +180,7 @@ class RankedEvStop(BaseModel):
     distance_from_origin_km: Decimal
     arrival_soc_pct: Decimal
     target_soc_pct: Decimal
+    # SoC estimado al final del tramo que sale de esta parada (siguiente parada o destino final).
     destination_soc_pct: Decimal
     energy_added_kwh: Decimal
     charging_min: Decimal
@@ -218,7 +219,7 @@ class EvVsCombustionComparison(BaseModel):
 
 
 class EvRouteOptimizationResult(BaseModel):
-    """Resultado completo y tipado de optimización de ruta EV (0 o 1 parada)."""
+    """Resultado completo y tipado de optimización de ruta EV (0, 1 o múltiples paradas DC)."""
 
     origin: GeoPoint
     destination: GeoPoint
@@ -230,12 +231,22 @@ class EvRouteOptimizationResult(BaseModel):
     soc_inicial_pct: Decimal
     margen_llegada_pct: Decimal
     valor_tiempo_eur_h: Decimal
-    stops_required: int = Field(ge=0, le=1)
+    stops_required: int = Field(ge=0)
     arrival_soc_without_stop_pct: Decimal
     total_trip_duration_min: Decimal
     candidate_count: int
     best_stop: RankedEvStop | None = None
     stops: list[RankedEvStop] = Field(default_factory=list)
+    planned_stops: list[RankedEvStop] = Field(default_factory=list)
+    final_destination_soc_pct: Decimal = Decimal("0.0")
+    total_energy_added_kwh: Decimal = Decimal("0.00")
+    total_charging_min: Decimal = Decimal("0.0")
+    total_detour_km: Decimal = Decimal("0.00")
+    total_detour_min: Decimal = Decimal("0.0")
+    total_charge_cost_eur: Decimal = Decimal("0.00")
+    total_net_cost_eur: Decimal = Decimal("0.00")
+    google_maps_itinerary_url: str | None = None
+    apple_maps_itinerary_url: str | None = None
     combustion_comparison: EvVsCombustionComparison
     data_freshness: datetime | None = None
     source: str

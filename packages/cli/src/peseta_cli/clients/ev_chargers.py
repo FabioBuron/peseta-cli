@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -28,11 +29,18 @@ _HUMAN_PRICE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:EUR|€)\s*/\s*kWh", re.IG
 _KW_NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:k\s*w)?", re.IGNORECASE)
 _SERIAL_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{9,}$")
 _MIN_DC_FAST_PRICE_EUR_KWH = Decimal("0.20")
-_MAX_CACHED_CORRIDOR_CHARGERS = 150
+_MAX_DC_FAST_PRICE_EUR_KWH = Decimal("2.50")
+_MAX_CCS2_WATTS = Decimal("600000")
+_MAX_CACHED_CORRIDOR_CHARGERS = 240
 _DEFAULT_TTL_HOURS = 24
-_MAX_CORRIDOR_TILES = 6
+_MAX_CORRIDOR_TILES = 14
 _MAX_PAGES_PER_TILE = 2
 _REVE_PER_PAGE = 25
+_REVE_LONG_ROUTE_TILE_DELAY_S = 0.15
+
+
+class _ReveRateLimitedError(RuntimeError):
+    """MITECO REVE devolvió HTTP 429; abortar inmediatamente el resto de cajas."""
 
 
 def _user_agent() -> str:
@@ -107,7 +115,22 @@ def _build_corridor_tiles(
         ]
 
     tile_count = min(max_tiles, max(1, (n // 80) + 1))
-    # Para rutas largas (> 1.5° de extensión) usar al menos 4 cajas para evitar ruido urbano masivo
+    # Escalar dinámicamente por longitud aproximada de la polilínea (~1 caja cada 90 km)
+    route_km = 0.0
+    for i in range(n - 1):
+        route_km += (
+            _point_to_segment_dist_m(
+                polyline[i][0],
+                polyline[i][1],
+                polyline[i + 1][0],
+                polyline[i + 1][1],
+                polyline[i + 1][0],
+                polyline[i + 1][1],
+            )
+            / 1000.0
+        )
+    tile_count = min(max_tiles, max(tile_count, math.ceil(route_km / 90.0)))
+    # Para rutas largas (> 1.2° de extensión) usar al menos 4 cajas para evitar ruido urbano masivo
     span = max(
         max(p[0] for p in polyline) - min(p[0] for p in polyline),
         max(p[1] for p in polyline) - min(p[1] for p in polyline),
@@ -188,7 +211,7 @@ def _filter_corridor_chargers(
     corridor_radius_m: int,
     max_count: int = _MAX_CACHED_CORRIDOR_CHARGERS,
 ) -> list[RawEvCharger]:
-    """Filtra cargadores lejanos al corredor y limita el total para mantener SQLite compacto."""
+    """Filtra cargadores lejanos y reparte el cupo de forma estratificada en el corredor."""
     if not chargers or not polyline:
         return list(chargers[:max_count])
     step = max(1, len(polyline) // 120)
@@ -196,15 +219,21 @@ def _filter_corridor_chargers(
     if sampled[-1] != polyline[-1]:
         sampled.append(polyline[-1])
     max_dist_m = float(max(corridor_radius_m * 3, 25_000))
-    scored: list[tuple[float, Decimal, RawEvCharger]] = []
+    bucket_count = min(20, max(4, len(sampled) // 5))
+    buckets: list[list[tuple[float, Decimal, RawEvCharger]]] = [[] for _ in range(bucket_count)]
+
+    seg_count = max(1, len(sampled) - 1)
     for chg in chargers:
         if len(sampled) == 1:
             dist_m = _point_to_segment_dist_m(
                 chg.lat, chg.lon, sampled[0][0], sampled[0][1], sampled[0][0], sampled[0][1]
             )
+            best_seg = 0
         else:
-            dist_m = min(
-                _point_to_segment_dist_m(
+            dist_m = float("inf")
+            best_seg = 0
+            for i in range(seg_count):
+                d = _point_to_segment_dist_m(
                     chg.lat,
                     chg.lon,
                     sampled[i][0],
@@ -212,14 +241,36 @@ def _filter_corridor_chargers(
                     sampled[i + 1][0],
                     sampled[i + 1][1],
                 )
-                for i in range(len(sampled) - 1)
-            )
+                if d < dist_m:
+                    dist_m = d
+                    best_seg = i
         if dist_m <= max_dist_m:
-            scored.append((dist_m, -chg.max_power_kw, chg))
-    if not scored:
+            ratio = min(0.9999, best_seg / seg_count)
+            bucket_idx = int(ratio * bucket_count)
+            buckets[bucket_idx].append((dist_m, -chg.max_power_kw, chg))
+
+    total_scored = sum(len(b) for b in buckets)
+    if total_scored == 0:
         return list(chargers[:max_count])
-    scored.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in scored[:max_count]]
+
+    for b in buckets:
+        b.sort(key=lambda item: (item[0], item[1]))
+
+    # Retención round-robin estratificada para evitar que clusters urbanos expulsen zonas rurales
+    retained: list[RawEvCharger] = []
+    pos = 0
+    while len(retained) < max_count:
+        added_any = False
+        for b in buckets:
+            if pos < len(b):
+                retained.append(b[pos][2])
+                added_any = True
+                if len(retained) >= max_count:
+                    break
+        if not added_any:
+            break
+        pos += 1
+    return retained
 
 
 def _extract_reve_connector_price(
@@ -245,7 +296,7 @@ def _extract_reve_connector_price(
                         val = Decimal(match.group(1).replace(",", "."))
                     except InvalidOperation:
                         continue
-                    if _MIN_DC_FAST_PRICE_EUR_KWH <= val <= Decimal("3.00"):
+                    if _MIN_DC_FAST_PRICE_EUR_KWH <= val <= _MAX_DC_FAST_PRICE_EUR_KWH:
                         return val.quantize(Decimal("0.01"))
 
     # 2) Parsear elementos OCPI `ENERGY` filtrando por `max_power` y horario diurno si aplica
@@ -291,7 +342,7 @@ def _extract_reve_connector_price(
                     price_val = Decimal(str(raw_price))
                 except InvalidOperation:
                     continue
-                if _MIN_DC_FAST_PRICE_EUR_KWH <= price_val <= Decimal("3.00"):
+                if _MIN_DC_FAST_PRICE_EUR_KWH <= price_val <= _MAX_DC_FAST_PRICE_EUR_KWH:
                     if is_night_only:
                         fallback_prices.append(price_val)
                     else:
@@ -361,7 +412,7 @@ def parse_reve_locations_payload(
                     watts = Decimal(str(raw_power or 0))
                 except InvalidOperation:
                     watts = Decimal("0")
-                if watts < min_watts:
+                if watts < min_watts or watts > _MAX_CCS2_WATTS:
                     continue
                 kw = (watts / Decimal("1000")).quantize(Decimal("0.1"))
                 total_ccs += 1
@@ -572,6 +623,7 @@ class EvChargersClient:
         *,
         min_power_kw: int,
         client: httpx.Client,
+        tile_delay_s: float = 0.0,
     ) -> list[RawEvCharger]:
         dedup: dict[str, RawEvCharger] = {}
         headers = {
@@ -579,7 +631,9 @@ class EvChargersClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
-        for sw_lat, sw_lon, ne_lat, ne_lon in tiles:
+        for tile_idx, (sw_lat, sw_lon, ne_lat, ne_lon) in enumerate(tiles):
+            if tile_idx > 0 and tile_delay_s > 0.0:
+                time.sleep(tile_delay_s)
             body = {
                 "latitude_ne": ne_lat,
                 "longitude_ne": ne_lon,
@@ -595,6 +649,12 @@ class EvChargersClient:
                     headers=headers,
                     json=body,
                 )
+                if resp.status_code == 429:
+                    if dedup:
+                        raise _ReveRateLimitedError(
+                            f"REVE devolvió HTTP 429 tras obtener {len(dedup)} cargador(es)."
+                        )
+                    raise _ReveRateLimitedError("REVE devolvió HTTP 429 (límite temporal).")
                 resp.raise_for_status()
                 payload = resp.json()
                 if not isinstance(payload, dict) or "data" not in payload:
@@ -718,11 +778,13 @@ class EvChargersClient:
 
         try:
             reve_error: str | None = None
+            tile_delay = _REVE_LONG_ROUTE_TILE_DELAY_S if (owns_client and len(tiles) > 6) else 0.0
             try:
                 reve_chargers = self._fetch_from_reve(
                     tiles,
                     min_power_kw=min_power_kw,
                     client=client,
+                    tile_delay_s=tile_delay,
                 )
                 if reve_chargers:
                     compact_chargers = _filter_corridor_chargers(
@@ -745,13 +807,37 @@ class EvChargersClient:
                         warnings=[],
                     )
                 reve_error = "REVE no devolvió cargadores CCS2 >=50 kW en las cajas del corredor"
+            except _ReveRateLimitedError as exc:
+                warnings.append(
+                    f"MITECO REVE limitó temporalmente (HTTP 429): {exc} "
+                    "No se envían más peticiones a REVE en este lote."
+                )
+                reve_error = str(exc)
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 reve_error = str(exc)
 
-            warnings.append(
-                f"MITECO REVE no disponible o sin resultados ({reve_error}); "
-                "usando fallback OpenStreetMap/Overpass con tarifas CPO curadas."
-            )
+            if not any("HTTP 429" in w for w in warnings):
+                warnings.append(
+                    f"MITECO REVE no disponible o sin resultados ({reve_error}); "
+                    "usando fallback OpenStreetMap/Overpass con tarifas CPO curadas."
+                )
+            else:
+                if self._db is not None:
+                    stale = self._db.get_stale_ev_chargers_cache(cache_key)
+                    if stale is not None:
+                        src, fetched_at, raw_json = stale
+                        warnings.append(
+                            "Usando caché SQLite local caducada de cargadores EV "
+                            f"({fetched_at.date().isoformat()}) tras HTTP 429 de REVE."
+                        )
+                        return EvChargersFetchResult(
+                            chargers=_deserialize_chargers(raw_json),
+                            source=f"{src}:stale_cache",
+                            data_freshness=fetched_at,
+                            degraded_mode=True,
+                            warnings=warnings,
+                        )
+                warnings.append("Usando fallback OpenStreetMap/Overpass con tarifas CPO curadas.")
 
             try:
                 overpass_chargers = self._fetch_from_overpass(

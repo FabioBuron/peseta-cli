@@ -1,7 +1,8 @@
-"""Optimizador determinista (Decimal) de rutas EV de 0 o 1 parada y comparativa combustión."""
+"""Optimizador determinista (Decimal) de rutas EV (0, 1 o N paradas DC) con curva por tramos."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -12,12 +13,14 @@ from peseta_core.ev.models import (
     EvRouteOptimizationResult,
     EvVsCombustionComparison,
     RankedEvStop,
+    _normalize_operator_key,
 )
 from peseta_core.fiscal.rules import round_eur
 from peseta_core.fuel.maps import (
-    APPLE_MAPS_MULTISTOP_WARNING,
     build_apple_maps_dir_url,
+    build_apple_maps_multistop_url,
     build_google_maps_dir_url,
+    build_google_maps_multistop_url,
 )
 from peseta_core.fuel.models import GeoPoint
 
@@ -30,15 +33,40 @@ _PCT_QUANT = Decimal("0.1")
 _KW_QUANT = Decimal("0.1")
 _FACTOR_QUANT = Decimal("0.01")
 _LITERS_QUANT = Decimal("0.01")
+_KM_QUANT = Decimal("0.01")
 
-# Factores realistas de curva de carga DC (cuentan rampa térmica y taper):
-# - Hasta 80% SoC: 75% de min(cargador_kW, coche_max_DC_kW) de media.
-# - Tramo 80%-90% SoC (solo si es imprescindible para llegar al destino): 35% por taper acusado.
+# Factores realistas de curva de carga DC por tramos de SoC:
+# - 0-60%: meseta de potencia sostenida (0.85)
+# - 60-80%: taper intermedio (0.60)
+# - 80-95%: taper acusado (0.30)
+# - 95-100%: carga final muy lenta / trickle (0.12)
+DC_CURVE_FACTOR_0_TO_60 = Decimal("0.85")
+DC_CURVE_FACTOR_60_TO_80 = Decimal("0.60")
+DC_CURVE_FACTOR_80_TO_95 = Decimal("0.30")
+DC_CURVE_FACTOR_95_TO_100 = Decimal("0.12")
+DC_CURVE_BANDS: tuple[tuple[Decimal, Decimal, Decimal], ...] = (
+    (Decimal("0"), Decimal("60"), DC_CURVE_FACTOR_0_TO_60),
+    (Decimal("60"), Decimal("80"), DC_CURVE_FACTOR_60_TO_80),
+    (Decimal("80"), Decimal("95"), DC_CURVE_FACTOR_80_TO_95),
+    (Decimal("95"), Decimal("100"), DC_CURVE_FACTOR_95_TO_100),
+)
+
+# Constantes heredadas mantenidas por compatibilidad de API pública.
 DC_CURVE_FACTOR_TO_80 = Decimal("0.75")
 DC_CURVE_FACTOR_80_TO_90 = Decimal("0.35")
+
 PRIMARY_TARGET_SOC_CAP_PCT = Decimal("80")
 EXTENDED_TARGET_SOC_CAP_PCT = Decimal("90")
+MAX_TARGET_SOC_CAP_PCT = Decimal("95")
 DEFAULT_STOP_RESERVE_FLOOR_PCT = Decimal("10")
+
+_MAX_DP_NODES = 80
+_MAX_DP_BUCKETS = 20
+_MAX_PLAN_STOPS = 8
+_DP_SOC_BUCKET_STEP = 5.0
+_DP_TARGET_GRID: tuple[float, ...] = (60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0)
+_DEDUP_DIST_M = 80.0
+_MIN_STEP_CAP_KM = Decimal("15")
 
 
 def compute_dc_charging_metrics(
@@ -51,35 +79,187 @@ def compute_dc_charging_metrics(
 ) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     """Calcula `(energy_added_kwh, charging_min, effective_power_kw, curve_factor)`.
 
-    Aplica factor de curva DC 0,75 hasta el 80% de SoC y taper 0,35 en el tramo 80%-90%.
+    Integra la curva DC realista en 4 tramos: 0-60% (0,85), 60-80% (0,60),
+    80-95% (0,30) y 95-100% (0,12).
     """
     peak_kw = min(charger_power_kw, car_max_dc_kw)
     if target_soc_pct <= arrival_soc_pct:
-        eff = (peak_kw * DC_CURVE_FACTOR_TO_80).quantize(_KW_QUANT, rounding=ROUND_HALF_UP)
-        return Decimal("0.00"), Decimal("0.0"), eff, DC_CURVE_FACTOR_TO_80
+        eff = (peak_kw * DC_CURVE_FACTOR_0_TO_60).quantize(_KW_QUANT, rounding=ROUND_HALF_UP)
+        return Decimal("0.00"), Decimal("0.0"), eff, DC_CURVE_FACTOR_0_TO_60
 
     energy_raw = bateria_kwh * (target_soc_pct - arrival_soc_pct) / _HUNDRED
     energy_added_kwh = energy_raw.quantize(_KWH_QUANT, rounding=ROUND_HALF_UP)
 
-    if target_soc_pct <= PRIMARY_TARGET_SOC_CAP_PCT:
-        kwh_fast = energy_raw
-        kwh_taper = Decimal("0")
-    elif arrival_soc_pct >= PRIMARY_TARGET_SOC_CAP_PCT:
-        kwh_fast = Decimal("0")
-        kwh_taper = energy_raw
-    else:
-        kwh_fast = bateria_kwh * (PRIMARY_TARGET_SOC_CAP_PCT - arrival_soc_pct) / _HUNDRED
-        kwh_taper = bateria_kwh * (target_soc_pct - PRIMARY_TARGET_SOC_CAP_PCT) / _HUNDRED
+    hours = Decimal("0")
+    for lo, hi, factor in DC_CURVE_BANDS:
+        band_lo = max(arrival_soc_pct, lo)
+        band_hi = min(target_soc_pct, hi)
+        if band_hi > band_lo:
+            band_kwh = bateria_kwh * (band_hi - band_lo) / _HUNDRED
+            hours += band_kwh / (peak_kw * factor)
 
-    fast_kw = peak_kw * DC_CURVE_FACTOR_TO_80
-    taper_kw = peak_kw * DC_CURVE_FACTOR_80_TO_90
-    hours = (kwh_fast / fast_kw) + (kwh_taper / taper_kw)
     charging_min = (hours * _SIXTY).quantize(_MIN_QUANT, rounding=ROUND_HALF_UP)
-
-    eff_kw_raw = energy_raw / hours if hours > Decimal("0") else fast_kw
+    eff_kw_raw = energy_raw / hours if hours > Decimal("0") else peak_kw * DC_CURVE_FACTOR_0_TO_60
     effective_power_kw = eff_kw_raw.quantize(_KW_QUANT, rounding=ROUND_HALF_UP)
     curve_factor = (eff_kw_raw / peak_kw).quantize(_FACTOR_QUANT, rounding=ROUND_HALF_UP)
     return energy_added_kwh, charging_min, effective_power_kw, curve_factor
+
+
+def _charging_min_float(
+    batt_kwh: float,
+    arr_soc: float,
+    tgt_soc: float,
+    peak_kw: float,
+) -> float:
+    """Versión float rápida (sin bucles) de la curva DC de 4 tramos para búsqueda DP."""
+    if tgt_soc <= arr_soc or peak_kw <= 0.0:
+        return 0.0
+    scale = batt_kwh * 0.6 / peak_kw  # (batt_kwh * 0.01 / peak_kw) * 60.0
+    minutes = 0.0
+    if arr_soc < 60.0:
+        hi = 60.0 if tgt_soc > 60.0 else tgt_soc
+        minutes += (hi - arr_soc) / 0.85
+    if tgt_soc > 60.0 and arr_soc < 80.0:
+        lo = 60.0 if arr_soc < 60.0 else arr_soc
+        hi = 80.0 if tgt_soc > 80.0 else tgt_soc
+        minutes += (hi - lo) / 0.60
+    if tgt_soc > 80.0 and arr_soc < 95.0:
+        lo = 80.0 if arr_soc < 80.0 else arr_soc
+        hi = 95.0 if tgt_soc > 95.0 else tgt_soc
+        minutes += (hi - lo) / 0.30
+    if tgt_soc > 95.0:
+        lo = 95.0 if arr_soc < 95.0 else arr_soc
+        minutes += (tgt_soc - lo) / 0.12
+    return minutes * scale
+
+
+def _local_distance_m(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float:
+    cos_lat = math.cos(math.radians((lat_a + lat_b) * 0.5))
+    dlat = (lat_a - lat_b) * 111_320.0
+    dlon = (lon_a - lon_b) * 111_320.0 * cos_lat
+    return math.hypot(dlat, dlon)
+
+
+def _deduplicate_ev_candidates(
+    candidates: Sequence[EvChargerCandidate],
+) -> list[EvChargerCandidate]:
+    """Fusiona cargadores duplicados/colocalizados conservando mejor potencia/precio/fuente."""
+    ordered = sorted(
+        candidates,
+        key=lambda c: (
+            0 if c.price_source == "reve_live" else 1,
+            -c.max_power_kw,
+            c.price_eur_kwh,
+            c.extra_km,
+            c.charger_id,
+        ),
+    )
+    kept: list[EvChargerCandidate] = []
+    kept_ops: list[str] = []
+    for cand in ordered:
+        op_key = _normalize_operator_key(cand.operator)
+        is_dup = False
+        for existing, ex_op in zip(kept, kept_ops, strict=True):
+            if abs(cand.lat - existing.lat) > 0.001 or abs(cand.lon - existing.lon) > 0.0015:
+                continue
+            dist_m = _local_distance_m(cand.lat, cand.lon, existing.lat, existing.lon)
+            if dist_m > _DEDUP_DIST_M:
+                continue
+            same_op = bool(
+                op_key
+                and ex_op
+                and (
+                    op_key == ex_op
+                    or (len(op_key) >= 4 and op_key in ex_op)
+                    or (len(ex_op) >= 4 and ex_op in op_key)
+                )
+            )
+            if same_op:
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append(cand)
+            kept_ops.append(op_key)
+    return kept
+
+
+def _select_dp_candidates(
+    candidates: Sequence[EvChargerCandidate],
+    *,
+    base_distance_km: Decimal,
+    max_nodes: int = _MAX_DP_NODES,
+) -> list[EvChargerCandidate]:
+    """Deduplica y selecciona hasta `max_nodes` nodos Pareto repartidos por el corredor."""
+    deduped = _deduplicate_ev_candidates(candidates)
+    if len(deduped) <= max_nodes:
+        return sorted(
+            deduped,
+            key=lambda c: (
+                c.distance_from_origin_km,
+                c.extra_km,
+                c.price_eur_kwh,
+                -c.max_power_kw,
+                c.charger_id,
+            ),
+        )
+
+    bucket_count = _MAX_DP_BUCKETS
+    per_bucket = max(1, max_nodes // bucket_count)
+    dist_span = float(max(Decimal("1"), base_distance_km))
+    buckets: list[list[EvChargerCandidate]] = [[] for _ in range(bucket_count)]
+    for cand in deduped:
+        ratio = min(0.9999, max(0.0, float(cand.distance_from_origin_km) / dist_span))
+        idx = int(ratio * bucket_count)
+        buckets[idx].append(cand)
+
+    selected: list[EvChargerCandidate] = []
+    selected_ids: set[str] = set()
+    for bucket in buckets:
+        if not bucket:
+            continue
+        by_cheap = sorted(bucket, key=lambda c: (c.price_eur_kwh, c.extra_km, -c.max_power_kw))
+        by_fast = sorted(bucket, key=lambda c: (-c.max_power_kw, c.extra_km, c.price_eur_kwh))
+        by_detour = sorted(bucket, key=lambda c: (c.extra_km, c.price_eur_kwh, -c.max_power_kw))
+        by_live = sorted(
+            bucket,
+            key=lambda c: (
+                0 if c.price_source == "reve_live" else 1,
+                c.price_eur_kwh,
+                -c.max_power_kw,
+            ),
+        )
+        diverse_pool = [by_cheap[0], by_fast[0], by_detour[0], by_live[0], *by_cheap]
+        added_here = 0
+        for cand in diverse_pool:
+            if cand.charger_id in selected_ids:
+                continue
+            selected.append(cand)
+            selected_ids.add(cand.charger_id)
+            added_here += 1
+            if added_here >= per_bucket or len(selected) >= max_nodes:
+                break
+
+    if len(selected) < max_nodes:
+        for cand in sorted(
+            deduped,
+            key=lambda c: (c.extra_km, c.price_eur_kwh, -c.max_power_kw, c.charger_id),
+        ):
+            if cand.charger_id not in selected_ids:
+                selected.append(cand)
+                selected_ids.add(cand.charger_id)
+                if len(selected) >= max_nodes:
+                    break
+
+    return sorted(
+        selected,
+        key=lambda c: (
+            c.distance_from_origin_km,
+            c.extra_km,
+            c.price_eur_kwh,
+            -c.max_power_kw,
+            c.charger_id,
+        ),
+    )
 
 
 def build_combustion_comparison(
@@ -142,6 +322,523 @@ def build_combustion_comparison(
     )
 
 
+def _evaluate_single_stop_decimal(
+    *,
+    cand: EvChargerCandidate,
+    origin: GeoPoint,
+    destination: GeoPoint,
+    base_distance_km: Decimal,
+    bateria_kwh: Decimal,
+    consumo_ev_kwh_100km: Decimal,
+    potencia_max_dc_kw: Decimal,
+    initial_energy_kwh: Decimal,
+    stop_reserve_pct: Decimal,
+    dest_min_kwh: Decimal,
+    valor_tiempo_eur_h: Decimal,
+) -> tuple[RankedEvStop, str] | None:
+    half_detour_km = cand.extra_km / _TWO
+    leg1_km = cand.distance_from_origin_km + half_detour_km
+    leg2_km = max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) + half_detour_km
+
+    leg1_kwh = (leg1_km / _HUNDRED) * consumo_ev_kwh_100km
+    arrival_kwh = initial_energy_kwh - leg1_kwh
+    arrival_soc_raw = (arrival_kwh / bateria_kwh) * _HUNDRED
+    if arrival_soc_raw < stop_reserve_pct:
+        return None
+
+    leg2_kwh = (leg2_km / _HUNDRED) * consumo_ev_kwh_100km
+    required_depart_kwh = leg2_kwh + dest_min_kwh
+    required_depart_soc_raw = (required_depart_kwh / bateria_kwh) * _HUNDRED
+    if required_depart_soc_raw > MAX_TARGET_SOC_CAP_PCT:
+        return None
+
+    target_soc_raw = max(arrival_soc_raw, required_depart_soc_raw)
+    energy_added_kwh, charging_min, effective_kw, curve_factor = compute_dc_charging_metrics(
+        bateria_kwh=bateria_kwh,
+        arrival_soc_pct=arrival_soc_raw,
+        target_soc_pct=target_soc_raw,
+        charger_power_kw=cand.max_power_kw,
+        car_max_dc_kw=potencia_max_dc_kw,
+    )
+
+    detour_energy_kwh = ((cand.extra_km / _HUNDRED) * consumo_ev_kwh_100km).quantize(
+        _KWH_QUANT, rounding=ROUND_HALF_UP
+    )
+    route_charge_kwh = max(Decimal("0.00"), energy_added_kwh - detour_energy_kwh)
+    charge_cost_eur = round_eur(route_charge_kwh * cand.price_eur_kwh)
+    detour_energy_cost_eur = round_eur(detour_energy_kwh * cand.price_eur_kwh)
+    total_stop_min = (charging_min + cand.extra_min).quantize(_MIN_QUANT, rounding=ROUND_HALF_UP)
+    time_penalty_eur = round_eur((total_stop_min / _SIXTY) * valor_tiempo_eur_h)
+    net_cost_eur = charge_cost_eur + detour_energy_cost_eur + time_penalty_eur
+
+    depart_kwh = arrival_kwh + energy_added_kwh
+    dest_soc_pct = (((depart_kwh - leg2_kwh) / bateria_kwh) * _HUNDRED).quantize(
+        _PCT_QUANT, rounding=ROUND_HALF_UP
+    )
+
+    stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
+    google_url = build_google_maps_dir_url(origin, destination, stop_point)
+    apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
+
+    return (
+        RankedEvStop(
+            rank=0,
+            charger_id=cand.charger_id,
+            name=cand.name,
+            operator=cand.operator,
+            municipality=cand.municipality,
+            province=cand.province,
+            address=cand.address,
+            lat=cand.lat,
+            lon=cand.lon,
+            max_power_kw=cand.max_power_kw,
+            effective_power_kw=effective_kw,
+            curve_factor=curve_factor,
+            connector_type=cand.connector_type,
+            price_eur_kwh=cand.price_eur_kwh,
+            price_source=cand.price_source,
+            route_progress=cand.route_progress,
+            distance_from_origin_km=cand.distance_from_origin_km,
+            arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
+            target_soc_pct=target_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
+            destination_soc_pct=dest_soc_pct,
+            energy_added_kwh=energy_added_kwh,
+            charging_min=charging_min,
+            extra_km=cand.extra_km,
+            extra_min=cand.extra_min,
+            total_stop_min=total_stop_min,
+            charge_cost_eur=charge_cost_eur,
+            detour_energy_kwh=detour_energy_kwh,
+            detour_energy_cost_eur=detour_energy_cost_eur,
+            time_penalty_eur=time_penalty_eur,
+            net_cost_eur=net_cost_eur,
+            estimated_savings_eur=Decimal("0.00"),
+            google_maps_url=google_url,
+            apple_maps_url=apple_url,
+        ),
+        apple_warning,
+    )
+
+
+def _prune_dominated_states(
+    bucket_map: dict[int, tuple[float, float, float, float, tuple[int, int, int] | None, float]],
+) -> dict[int, tuple[float, float, float, float, tuple[int, int, int] | None, float]]:
+    """Conserva solo estados no dominados en `(arr_soc >=, cost <=, stop_min <=)`."""
+    if len(bucket_map) <= 1:
+        return bucket_map
+    # Recorrer de mayor SoC a menor: un estado con SoC menor solo aporta si es más barato o rápido
+    kept: dict[int, tuple[float, float, float, float, tuple[int, int, int] | None, float]] = {}
+    best_cost = float("inf")
+    best_min = float("inf")
+    for bucket in sorted(bucket_map, reverse=True):
+        state = bucket_map[bucket]
+        cost, stop_min = state[0], state[1]
+        if cost < best_cost - 1e-6 or stop_min < best_min - 1e-6:
+            kept[bucket] = state
+            if cost < best_cost:
+                best_cost = cost
+            if stop_min < best_min:
+                best_min = stop_min
+    return kept
+
+
+def _build_exact_itinerary(
+    *,
+    steps: Sequence[tuple[EvChargerCandidate, Decimal]],
+    origin: GeoPoint,
+    destination: GeoPoint,
+    base_distance_km: Decimal,
+    bateria_kwh: Decimal,
+    consumo_ev_kwh_100km: Decimal,
+    potencia_max_dc_kw: Decimal,
+    soc_inicial_pct: Decimal,
+    stop_reserve_pct: Decimal,
+    margen_llegada_pct: Decimal,
+    valor_tiempo_eur_h: Decimal,
+) -> (
+    tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal] | None
+):
+    """Reconstruye y verifica en Decimal exacto un itinerario multi-parada."""
+    if not steps:
+        return None
+    cur_kwh = bateria_kwh * (soc_inicial_pct / _HUNDRED)
+    prev_dist = Decimal("0")
+    prev_half_detour = Decimal("0")
+    ranked_stops: list[RankedEvStop] = []
+
+    tot_energy = Decimal("0.00")
+    tot_charge_min = Decimal("0.0")
+    tot_detour_km = Decimal("0.00")
+    tot_detour_min = Decimal("0.0")
+    tot_charge_cost = Decimal("0.00")
+    tot_net_cost = Decimal("0.00")
+    last_dest_soc = Decimal("0.0")
+
+    for idx, (cand, raw_target_soc) in enumerate(steps):
+        half_detour = cand.extra_km / _TWO
+        leg_in_km = (cand.distance_from_origin_km - prev_dist) + prev_half_detour + half_detour
+        if leg_in_km < Decimal("0"):
+            leg_in_km = Decimal("0")
+        leg_in_kwh = (leg_in_km / _HUNDRED) * consumo_ev_kwh_100km
+        arrival_kwh = cur_kwh - leg_in_kwh
+        arrival_soc_raw = (arrival_kwh / bateria_kwh) * _HUNDRED
+        if arrival_soc_raw < stop_reserve_pct:
+            return None
+
+        # Calcular SoC mínimo exacto para alcanzar el siguiente nodo (o destino)
+        if idx + 1 < len(steps):
+            nxt_cand = steps[idx + 1][0]
+            leg_out_km = (
+                (nxt_cand.distance_from_origin_km - cand.distance_from_origin_km)
+                + half_detour
+                + (nxt_cand.extra_km / _TWO)
+            )
+            required_arr_pct = stop_reserve_pct
+        else:
+            leg_out_km = (
+                max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) + half_detour
+            )
+            required_arr_pct = margen_llegada_pct
+
+        leg_out_kwh = (leg_out_km / _HUNDRED) * consumo_ev_kwh_100km
+        min_req_depart_soc = ((leg_out_kwh / bateria_kwh) * _HUNDRED) + required_arr_pct
+        target_soc = max(arrival_soc_raw, min_req_depart_soc, raw_target_soc)
+        if target_soc > MAX_TARGET_SOC_CAP_PCT:
+            if min_req_depart_soc <= MAX_TARGET_SOC_CAP_PCT:
+                target_soc = MAX_TARGET_SOC_CAP_PCT
+            else:
+                return None
+
+        # Ajustar ligeramente (+0.1%) si el redondeo a 0.01 kWh dejase el tramo corto
+        for _ in range(3):
+            energy_added_kwh, charging_min, effective_kw, curve_factor = (
+                compute_dc_charging_metrics(
+                    bateria_kwh=bateria_kwh,
+                    arrival_soc_pct=arrival_soc_raw,
+                    target_soc_pct=target_soc,
+                    charger_power_kw=cand.max_power_kw,
+                    car_max_dc_kw=potencia_max_dc_kw,
+                )
+            )
+            depart_kwh = arrival_kwh + energy_added_kwh
+            end_soc_raw = ((depart_kwh - leg_out_kwh) / bateria_kwh) * _HUNDRED
+            if end_soc_raw >= required_arr_pct or target_soc >= MAX_TARGET_SOC_CAP_PCT:
+                break
+            target_soc = min(MAX_TARGET_SOC_CAP_PCT, target_soc + Decimal("0.1"))
+
+        if end_soc_raw < required_arr_pct - Decimal("0.05"):
+            return None
+
+        detour_energy_kwh = ((cand.extra_km / _HUNDRED) * consumo_ev_kwh_100km).quantize(
+            _KWH_QUANT, rounding=ROUND_HALF_UP
+        )
+        route_charge_kwh = max(Decimal("0.00"), energy_added_kwh - detour_energy_kwh)
+        charge_cost_eur = round_eur(route_charge_kwh * cand.price_eur_kwh)
+        detour_energy_cost_eur = round_eur(detour_energy_kwh * cand.price_eur_kwh)
+        total_stop_min = (charging_min + cand.extra_min).quantize(
+            _MIN_QUANT, rounding=ROUND_HALF_UP
+        )
+        time_penalty_eur = round_eur((total_stop_min / _SIXTY) * valor_tiempo_eur_h)
+        net_cost_eur = charge_cost_eur + detour_energy_cost_eur + time_penalty_eur
+
+        end_soc_pct = end_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
+        stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
+        google_url = build_google_maps_dir_url(origin, destination, stop_point)
+        apple_url, _ = build_apple_maps_dir_url(origin, destination, stop_point)
+
+        ranked_stops.append(
+            RankedEvStop(
+                rank=idx + 1,
+                charger_id=cand.charger_id,
+                name=cand.name,
+                operator=cand.operator,
+                municipality=cand.municipality,
+                province=cand.province,
+                address=cand.address,
+                lat=cand.lat,
+                lon=cand.lon,
+                max_power_kw=cand.max_power_kw,
+                effective_power_kw=effective_kw,
+                curve_factor=curve_factor,
+                connector_type=cand.connector_type,
+                price_eur_kwh=cand.price_eur_kwh,
+                price_source=cand.price_source,
+                route_progress=cand.route_progress,
+                distance_from_origin_km=cand.distance_from_origin_km,
+                arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
+                target_soc_pct=target_soc.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
+                destination_soc_pct=end_soc_pct,
+                energy_added_kwh=energy_added_kwh,
+                charging_min=charging_min,
+                extra_km=cand.extra_km,
+                extra_min=cand.extra_min,
+                total_stop_min=total_stop_min,
+                charge_cost_eur=charge_cost_eur,
+                detour_energy_kwh=detour_energy_kwh,
+                detour_energy_cost_eur=detour_energy_cost_eur,
+                time_penalty_eur=time_penalty_eur,
+                net_cost_eur=net_cost_eur,
+                estimated_savings_eur=Decimal("0.00"),
+                google_maps_url=google_url,
+                apple_maps_url=apple_url,
+            )
+        )
+
+        tot_energy += energy_added_kwh
+        tot_charge_min += charging_min
+        tot_detour_km += cand.extra_km
+        tot_detour_min += cand.extra_min
+        tot_charge_cost += charge_cost_eur + detour_energy_cost_eur
+        tot_net_cost += net_cost_eur
+        last_dest_soc = end_soc_pct
+
+        cur_kwh = depart_kwh
+        prev_dist = cand.distance_from_origin_km
+        prev_half_detour = half_detour
+
+    return (
+        ranked_stops,
+        last_dest_soc,
+        tot_energy.quantize(_KWH_QUANT, rounding=ROUND_HALF_UP),
+        tot_charge_min.quantize(_MIN_QUANT, rounding=ROUND_HALF_UP),
+        tot_detour_km.quantize(_KM_QUANT, rounding=ROUND_HALF_UP),
+        tot_detour_min.quantize(_MIN_QUANT, rounding=ROUND_HALF_UP),
+        round_eur(tot_charge_cost),
+        round_eur(tot_net_cost),
+    )
+
+
+def _solve_multistop_dp(
+    *,
+    candidates: Sequence[EvChargerCandidate],
+    origin: GeoPoint,
+    destination: GeoPoint,
+    base_distance_km: Decimal,
+    bateria_kwh: Decimal,
+    consumo_ev_kwh_100km: Decimal,
+    potencia_max_dc_kw: Decimal,
+    soc_inicial_pct: Decimal,
+    stop_reserve_pct: Decimal,
+    margen_llegada_pct: Decimal,
+    valor_tiempo_eur_h: Decimal,
+    min_stop_count: int = 2,
+    max_plan_stops: int = _MAX_PLAN_STOPS,
+) -> dict[
+    int,
+    tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal],
+]:
+    """DP exacto sobre DAG `(nodo, k_paradas, soc_bucket)` con verificación final en Decimal."""
+    nodes = _select_dp_candidates(candidates, base_distance_km=base_distance_km)
+    n = len(nodes)
+    if n < min_stop_count:
+        return {}
+
+    base_dist_f = float(base_distance_km)
+    batt_f = float(bateria_kwh)
+    cons_f = float(consumo_ev_kwh_100km)
+    car_kw_f = float(potencia_max_dc_kw)
+    soc_init_f = float(soc_inicial_pct)
+    reserve_f = float(stop_reserve_pct)
+    margen_f = float(margen_llegada_pct)
+    vtime_f = float(valor_tiempo_eur_h)
+    max_cap_f = float(MAX_TARGET_SOC_CAP_PCT)
+    soc_per_km = (cons_f / batt_f) if batt_f > 0.0 else 1000.0
+    min_step_f = float(min(_MIN_STEP_CAP_KM, base_distance_km * Decimal("0.05")))
+
+    dists = [float(c.distance_from_origin_km) for c in nodes]
+    half_det = [float(c.extra_km) * 0.5 for c in nodes]
+    extra_km = [float(c.extra_km) for c in nodes]
+    extra_min = [float(c.extra_min) for c in nodes]
+    prices = [float(c.price_eur_kwh) for c in nodes]
+    peak_kws = [min(float(c.max_power_kw), car_kw_f) for c in nodes]
+
+    # dp[i][k][bucket] = (cost, stop_min, detour_km, arr_soc, prev_key, dep_soc_from_prev)
+    # prev_key = (prev_node, prev_k, prev_bucket) or None for origin
+    dp: list[
+        list[
+            dict[
+                int,
+                tuple[float, float, float, float, tuple[int, int, int] | None, float],
+            ]
+        ]
+    ] = [[{} for _ in range(max_plan_stops + 1)] for _ in range(n)]
+
+    # Inicialización desde origen (k = 1)
+    for i in range(n):
+        leg_km = dists[i] + half_det[i]
+        arr_soc = soc_init_f - leg_km * soc_per_km
+        if arr_soc >= reserve_f:
+            b = int(arr_soc / _DP_SOC_BUCKET_STEP)
+            existing = dp[i][1].get(b)
+            if existing is None or arr_soc > existing[3]:
+                dp[i][1][b] = (0.0, 0.0, 0.0, arr_soc, None, 0.0)
+
+    # best_dest[k] = (cost, stop_min, detour_km, last_node, last_k, last_bucket, last_dep_soc)
+    best_dest: dict[int, tuple[float, float, float, int, int, int, float]] = {}
+    min_k_found: int | None = None
+
+    for i in range(n):
+        d_i = dists[i]
+        hd_i = half_det[i]
+        ex_km_i = extra_km[i]
+        ex_min_i = extra_min[i]
+        price_i = prices[i]
+        peak_i = peak_kws[i]
+
+        k_upper = max_plan_stops
+        if min_k_found is not None:
+            k_upper = min(max_plan_stops, min_k_found + 1)
+
+        # Precalcular si se puede llegar al destino directamente desde i
+        leg_dest_km = max(0.0, base_dist_f - d_i) + hd_i
+        req_dest_soc = leg_dest_km * soc_per_km + margen_f
+
+        for k in range(1, k_upper + 1):
+            states = _prune_dominated_states(dp[i][k])
+            if not states:
+                continue
+            dp[i][k] = states
+
+            # 1) Transición hacia DEST (solo si k >= min_stop_count)
+            if k >= min_stop_count and req_dest_soc <= max_cap_f:
+                for b, (cost_s, min_s, dkm_s, arr_soc, _, _) in states.items():
+                    tgt = max(arr_soc, req_dest_soc)
+                    chg_min = _charging_min_float(batt_f, arr_soc, tgt, peak_i)
+                    added_kwh = batt_f * max(0.0, tgt - arr_soc) * 0.01
+                    stop_min = chg_min + ex_min_i
+                    edge_cost = added_kwh * price_i + (stop_min / 60.0) * vtime_f
+                    cand_cost = cost_s + edge_cost
+                    cand_min = min_s + stop_min
+                    cand_dkm = dkm_s + ex_km_i
+                    prev_best = best_dest.get(k)
+                    if prev_best is None or (cand_cost, cand_min, cand_dkm) < (
+                        prev_best[0],
+                        prev_best[1],
+                        prev_best[2],
+                    ):
+                        best_dest[k] = (cand_cost, cand_min, cand_dkm, i, k, b, tgt)
+                        if min_k_found is None or k < min_k_found:
+                            min_k_found = k
+
+            # 2) Transiciones hacia nodos siguientes j > i
+            if k >= k_upper:
+                continue
+
+            max_reach_from_cap = (max_cap_f - reserve_f) / soc_per_km
+            for j in range(i + 1, n):
+                forward_km = dists[j] - d_i
+                if forward_km < min_step_f:
+                    continue
+                if forward_km + hd_i > max_reach_from_cap:
+                    break
+                leg_ij_km = forward_km + hd_i + half_det[j]
+                leg_ij_soc = leg_ij_km * soc_per_km
+                min_dep_soc = leg_ij_soc + reserve_f
+                if min_dep_soc > max_cap_f:
+                    continue
+
+                allow_overcharge = vtime_f > 0.0 or price_i < prices[j] - 0.005
+                next_k_map = dp[j][k + 1]
+                for b, (cost_s, min_s, dkm_s, arr_soc, _, _) in states.items():
+                    exact_min = max(arr_soc, min_dep_soc)
+                    if allow_overcharge:
+                        targets = [exact_min]
+                        for g in _DP_TARGET_GRID:
+                            if exact_min + 0.5 < g <= max_cap_f:
+                                targets.append(g)
+                    else:
+                        targets = [exact_min]
+
+                    for tgt in targets:
+                        chg_min = _charging_min_float(batt_f, arr_soc, tgt, peak_i)
+                        added_kwh = batt_f * max(0.0, tgt - arr_soc) * 0.01
+                        stop_min = chg_min + ex_min_i
+                        edge_cost = added_kwh * price_i + (stop_min / 60.0) * vtime_f
+                        new_cost = cost_s + edge_cost
+                        new_min = min_s + stop_min
+                        new_dkm = dkm_s + ex_km_i
+
+                        # Poda rápida si ya empeora la mejor solución global encontrada para <= k+1
+                        ref_best = best_dest.get(k + 1)
+                        if ref_best is not None and new_cost > ref_best[0] + 1e-6:
+                            continue
+
+                        arr_j = tgt - leg_ij_soc
+                        if arr_j < reserve_f - 1e-9:
+                            continue
+                        bj = int(arr_j / _DP_SOC_BUCKET_STEP)
+                        existing = next_k_map.get(bj)
+                        if existing is None or (new_cost, new_min, -arr_j) < (
+                            existing[0],
+                            existing[1],
+                            -existing[3],
+                        ):
+                            next_k_map[bj] = (
+                                new_cost,
+                                new_min,
+                                new_dkm,
+                                arr_j,
+                                (i, k, b),
+                                tgt,
+                            )
+
+    exact_plans: dict[
+        int,
+        tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal],
+    ] = {}
+    for k, entry in sorted(best_dest.items()):
+        _, _, _, cur_i, cur_k, cur_b, cur_tgt = entry
+        chain: list[tuple[EvChargerCandidate, Decimal]] = []
+        while True:
+            chain.append((nodes[cur_i], Decimal(f"{cur_tgt:.1f}")))
+            state = dp[cur_i][cur_k][cur_b]
+            prev = state[4]
+            if prev is None:
+                break
+            cur_tgt = state[5]
+            cur_i, cur_k, cur_b = prev
+        chain.reverse()
+        verified = _build_exact_itinerary(
+            steps=chain,
+            origin=origin,
+            destination=destination,
+            base_distance_km=base_distance_km,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev_kwh_100km,
+            potencia_max_dc_kw=potencia_max_dc_kw,
+            soc_inicial_pct=soc_inicial_pct,
+            stop_reserve_pct=stop_reserve_pct,
+            margen_llegada_pct=margen_llegada_pct,
+            valor_tiempo_eur_h=valor_tiempo_eur_h,
+        )
+        if verified is not None:
+            exact_plans[k] = verified
+
+    return exact_plans
+
+
+def _should_prefer_multistop(
+    *,
+    single_best: RankedEvStop,
+    multi_plan: tuple[
+        list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal
+    ],
+    valor_tiempo_eur_h: Decimal,
+) -> bool:
+    """Política anti-parada gratuita: solo cambia a >=2 paradas si compensa claramente."""
+    multi_stops, _, _, multi_chg_min, _, multi_det_min, _, multi_net_cost = multi_plan
+    multi_stop_min = multi_chg_min + multi_det_min
+    if valor_tiempo_eur_h > Decimal("0") and multi_net_cost < single_best.net_cost_eur:
+        return True
+    all_under_80 = all(s.target_soc_pct <= PRIMARY_TARGET_SOC_CAP_PCT for s in multi_stops)
+    return (
+        single_best.target_soc_pct > PRIMARY_TARGET_SOC_CAP_PCT
+        and all_under_80
+        and multi_net_cost <= single_best.net_cost_eur
+        and multi_stop_min < single_best.total_stop_min
+    )
+
+
 def optimize_ev_route(
     *,
     origin: GeoPoint,
@@ -166,7 +863,7 @@ def optimize_ev_route(
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> EvRouteOptimizationResult:
-    """Evalúa si el trayecto EV requiere 0 o 1 parada y ordena los mejores cargadores DC."""
+    """Optimiza rutas EV (0, 1 o múltiples paradas DC) con curva por tramos y DP exacto."""
     if base_distance_km <= Decimal("0"):
         raise EvRouteError(
             "La distancia de la ruta debe ser mayor que 0 km.",
@@ -208,9 +905,11 @@ def optimize_ev_route(
 
     assumptions = [
         (
-            f"Curva de carga DC realista: potencia media efectiva = "
-            f"min(cargador_kW, coche_DC_kW) x {DC_CURVE_FACTOR_TO_80:.2f} hasta 80% SoC "
-            f"(y x {DC_CURVE_FACTOR_80_TO_90:.2f} en tramo 80-90% SoC por taper)."
+            f"Curva de carga DC por tramos (factor sobre min(cargador_kW, coche_DC_kW)): "
+            f"0-60% x{DC_CURVE_FACTOR_0_TO_60:.2f}, "
+            f"60-80% x{DC_CURVE_FACTOR_60_TO_80:.2f}, "
+            f"80-95% x{DC_CURVE_FACTOR_80_TO_95:.2f}, "
+            f"95-100% x{DC_CURVE_FACTOR_95_TO_100:.2f}."
         ),
         (
             f"Reserva mínima de llegada al cargador: {stop_reserve_pct:.0f}% SoC; "
@@ -226,7 +925,7 @@ def optimize_ev_route(
     ]
     warnings = list(extra_warnings)
 
-    # Caso 1: 0 paradas necesarias (llega con >= margen_llegada_pct)
+    # Caso 0: 0 paradas necesarias (llega con >= margen_llegada_pct)
     if arrival_soc_no_stop_pct >= margen_llegada_pct:
         comparison = build_combustion_comparison(
             base_distance_km=base_distance_km,
@@ -255,6 +954,16 @@ def optimize_ev_route(
             candidate_count=len(candidates),
             best_stop=None,
             stops=[],
+            planned_stops=[],
+            final_destination_soc_pct=arrival_soc_no_stop_pct,
+            total_energy_added_kwh=Decimal("0.00"),
+            total_charging_min=Decimal("0.0"),
+            total_detour_km=Decimal("0.00"),
+            total_detour_min=Decimal("0.0"),
+            total_charge_cost_eur=Decimal("0.00"),
+            total_net_cost_eur=Decimal("0.00"),
+            google_maps_itinerary_url=None,
+            apple_maps_itinerary_url=None,
             combustion_comparison=comparison,
             data_freshness=data_freshness,
             source=source,
@@ -263,34 +972,53 @@ def optimize_ev_route(
             warnings=list(dict.fromkeys(warnings)),
         )
 
-    # Pre-chequeo teórico de viabilidad con 1 sola parada (incluso cargando hasta el 90%)
-    max_leg1_kwh = max(Decimal("0"), bateria_kwh * (soc_inicial_pct - stop_reserve_pct) / _HUNDRED)
-    max_leg2_kwh = max(
-        Decimal("0"),
-        bateria_kwh * (EXTENDED_TARGET_SOC_CAP_PCT - margen_llegada_pct) / _HUNDRED,
+    # Pre-chequeo teórico de batería (multi-parada)
+    max_first_leg_kwh = max(
+        Decimal("0"), bateria_kwh * (soc_inicial_pct - stop_reserve_pct) / _HUNDRED
     )
-    max_leg1_km = (max_leg1_kwh / consumo_ev_kwh_100km) * _HUNDRED
-    max_leg2_km = (max_leg2_kwh / consumo_ev_kwh_100km) * _HUNDRED
-    max_one_stop_km = (max_leg1_km + max_leg2_km).quantize(_MIN_QUANT, rounding=ROUND_HALF_UP)
-    if (
-        max_leg1_km <= Decimal("0")
-        or max_leg2_km <= Decimal("0")
-        or max_one_stop_km < base_distance_km
-    ):
+    max_middle_leg_kwh = max(
+        Decimal("0"),
+        bateria_kwh * (MAX_TARGET_SOC_CAP_PCT - stop_reserve_pct) / _HUNDRED,
+    )
+    max_last_leg_kwh = max(
+        Decimal("0"),
+        bateria_kwh * (MAX_TARGET_SOC_CAP_PCT - margen_llegada_pct) / _HUNDRED,
+    )
+    max_first_leg_km = (max_first_leg_kwh / consumo_ev_kwh_100km) * _HUNDRED
+    max_middle_leg_km = (max_middle_leg_kwh / consumo_ev_kwh_100km) * _HUNDRED
+    max_last_leg_km = (max_last_leg_kwh / consumo_ev_kwh_100km) * _HUNDRED
+
+    if max_first_leg_km <= Decimal("0") or max_last_leg_km <= Decimal("0"):
         raise EvRouteError(
             (
-                f"Ruta de {base_distance_km:.1f} km inviable con 1 sola parada para una batería "
-                f"de {bateria_kwh:.1f} kWh y consumo {consumo_ev_kwh_100km:.1f} kWh/100km "
-                f"(alcance máximo teórico con 1 parada hasta 90% SoC: {max_one_stop_km:.1f} km)."
+                f"Ruta de {base_distance_km:.1f} km inviable con una batería de "
+                f"{bateria_kwh:.1f} kWh y consumo {consumo_ev_kwh_100km:.1f} kWh/100km "
+                f"(alcance útil insuficiente con SoC inicial {soc_inicial_pct:.0f}% "
+                f"y margen {margen_llegada_pct:.0f}%)."
             ),
             code="INSUFFICIENT_BATTERY",
             hint=(
-                "Divide el viaje en tramos con --parada / dos rutas, aumenta --soc-inicial "
-                "(p. ej. 100%) o revisa --bateria-kwh y --consumo-ev."
+                "Aumenta --soc-inicial (p. ej. 100%), reduce --margen-llegada (mín. 5%) "
+                "o revisa --bateria-kwh y --consumo-ev."
             ),
         )
 
     if not candidates:
+        if base_distance_km > max_first_leg_km + max_last_leg_km and (
+            base_distance_km / max(Decimal("1"), max_middle_leg_km)
+        ) > Decimal("5"):
+            raise EvRouteError(
+                (
+                    f"Ruta de {base_distance_km:.1f} km inviable para una batería de "
+                    f"{bateria_kwh:.1f} kWh y consumo {consumo_ev_kwh_100km:.1f} kWh/100km "
+                    f"(autonomía máxima entre paradas ~{max_middle_leg_km:.1f} km)."
+                ),
+                code="INSUFFICIENT_BATTERY",
+                hint=(
+                    "Divide el viaje en tramos con --parada / dos rutas, aumenta --soc-inicial "
+                    "(p. ej. 100%) o revisa --bateria-kwh y --consumo-ev."
+                ),
+            )
         raise EvRouteError(
             "No se encontraron cargadores rápidos DC (>=50 kW CCS2) en el corredor de la ruta.",
             code="NO_REACHABLE_CHARGER",
@@ -301,108 +1029,128 @@ def optimize_ev_route(
         )
 
     dest_min_kwh = bateria_kwh * (margen_llegada_pct / _HUNDRED)
-    evaluated: list[RankedEvStop] = []
-    any_required_over_80 = False
-
+    evaluated_single: list[RankedEvStop] = []
     for cand in candidates:
-        half_detour_km = cand.extra_km / _TWO
-        leg1_km = cand.distance_from_origin_km + half_detour_km
-        leg2_km = (
-            max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) + half_detour_km
-        )
-
-        leg1_kwh = (leg1_km / _HUNDRED) * consumo_ev_kwh_100km
-        arrival_kwh = initial_energy_kwh - leg1_kwh
-        arrival_soc_raw = (arrival_kwh / bateria_kwh) * _HUNDRED
-        if arrival_soc_raw < stop_reserve_pct:
-            continue
-
-        leg2_kwh = (leg2_km / _HUNDRED) * consumo_ev_kwh_100km
-        required_depart_kwh = leg2_kwh + dest_min_kwh
-        required_depart_soc_raw = (required_depart_kwh / bateria_kwh) * _HUNDRED
-        if required_depart_soc_raw > EXTENDED_TARGET_SOC_CAP_PCT:
-            continue
-
-        # Comprobamos 80% primero; solo subimos hasta 90% si es imprescindible para llegar
-        target_soc_raw = max(arrival_soc_raw, required_depart_soc_raw)
-        if target_soc_raw > PRIMARY_TARGET_SOC_CAP_PCT:
-            any_required_over_80 = True
-
-        energy_added_kwh, charging_min, effective_kw, curve_factor = compute_dc_charging_metrics(
+        single = _evaluate_single_stop_decimal(
+            cand=cand,
+            origin=origin,
+            destination=destination,
+            base_distance_km=base_distance_km,
             bateria_kwh=bateria_kwh,
-            arrival_soc_pct=arrival_soc_raw,
-            target_soc_pct=target_soc_raw,
-            charger_power_kw=cand.max_power_kw,
-            car_max_dc_kw=potencia_max_dc_kw,
+            consumo_ev_kwh_100km=consumo_ev_kwh_100km,
+            potencia_max_dc_kw=potencia_max_dc_kw,
+            initial_energy_kwh=initial_energy_kwh,
+            stop_reserve_pct=stop_reserve_pct,
+            dest_min_kwh=dest_min_kwh,
+            valor_tiempo_eur_h=valor_tiempo_eur_h,
         )
+        if single is not None:
+            stop_obj, apple_warning = single
+            if apple_warning not in warnings:
+                warnings.append(apple_warning)
+            evaluated_single.append(stop_obj)
 
-        detour_energy_kwh = ((cand.extra_km / _HUNDRED) * consumo_ev_kwh_100km).quantize(
-            _KWH_QUANT, rounding=ROUND_HALF_UP
+    ranked_single: list[RankedEvStop] = []
+    if evaluated_single:
+        avg_net_cost = round_eur(
+            sum((s.net_cost_eur for s in evaluated_single), Decimal("0"))
+            / Decimal(len(evaluated_single))
         )
-        route_charge_kwh = max(Decimal("0.00"), energy_added_kwh - detour_energy_kwh)
-        charge_cost_eur = round_eur(route_charge_kwh * cand.price_eur_kwh)
-        detour_energy_cost_eur = round_eur(detour_energy_kwh * cand.price_eur_kwh)
-        total_stop_min = (charging_min + cand.extra_min).quantize(
-            _MIN_QUANT, rounding=ROUND_HALF_UP
-        )
-        time_penalty_eur = round_eur((total_stop_min / _SIXTY) * valor_tiempo_eur_h)
-        net_cost_eur = charge_cost_eur + detour_energy_cost_eur + time_penalty_eur
-
-        depart_kwh = arrival_kwh + energy_added_kwh
-        dest_soc_pct = (((depart_kwh - leg2_kwh) / bateria_kwh) * _HUNDRED).quantize(
-            _PCT_QUANT, rounding=ROUND_HALF_UP
-        )
-
-        stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-        google_url = build_google_maps_dir_url(origin, destination, stop_point)
-        apple_url, apple_warning = build_apple_maps_dir_url(origin, destination, stop_point)
-        if apple_warning not in warnings:
-            warnings.append(apple_warning)
-
-        evaluated.append(
-            RankedEvStop(
-                rank=0,
-                charger_id=cand.charger_id,
-                name=cand.name,
-                operator=cand.operator,
-                municipality=cand.municipality,
-                province=cand.province,
-                address=cand.address,
-                lat=cand.lat,
-                lon=cand.lon,
-                max_power_kw=cand.max_power_kw,
-                effective_power_kw=effective_kw,
-                curve_factor=curve_factor,
-                connector_type=cand.connector_type,
-                price_eur_kwh=cand.price_eur_kwh,
-                price_source=cand.price_source,
-                route_progress=cand.route_progress,
-                distance_from_origin_km=cand.distance_from_origin_km,
-                arrival_soc_pct=arrival_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
-                target_soc_pct=target_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP),
-                destination_soc_pct=dest_soc_pct,
-                energy_added_kwh=energy_added_kwh,
-                charging_min=charging_min,
-                extra_km=cand.extra_km,
-                extra_min=cand.extra_min,
-                total_stop_min=total_stop_min,
-                charge_cost_eur=charge_cost_eur,
-                detour_energy_kwh=detour_energy_kwh,
-                detour_energy_cost_eur=detour_energy_cost_eur,
-                time_penalty_eur=time_penalty_eur,
-                net_cost_eur=net_cost_eur,
-                estimated_savings_eur=Decimal("0.00"),
-                google_maps_url=google_url,
-                apple_maps_url=apple_url,
+        evaluated_single = [
+            s.model_copy(update={"estimated_savings_eur": round_eur(avg_net_cost - s.net_cost_eur)})
+            for s in evaluated_single
+        ]
+        evaluated_single.sort(
+            key=lambda stop: (
+                stop.net_cost_eur,
+                stop.total_stop_min,
+                stop.extra_km,
+                stop.charger_id,
             )
         )
+        ranked_single = [
+            stop.model_copy(update={"rank": idx})
+            for idx, stop in enumerate(evaluated_single[:max_stops], start=1)
+        ]
 
-    if not evaluated:
+    # Buscar planes multi-parada cuando no hay 1 parada factible o podría evitar taper/bajar coste
+    chosen_multi: (
+        tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal]
+        | None
+    ) = None
+    should_check_multi = (not ranked_single) or (
+        valor_tiempo_eur_h > Decimal("0")
+        or ranked_single[0].target_soc_pct > PRIMARY_TARGET_SOC_CAP_PCT
+    )
+    if should_check_multi:
+        dp_max_stops = 2 if ranked_single else _MAX_PLAN_STOPS
+        multi_plans = _solve_multistop_dp(
+            candidates=candidates,
+            origin=origin,
+            destination=destination,
+            base_distance_km=base_distance_km,
+            bateria_kwh=bateria_kwh,
+            consumo_ev_kwh_100km=consumo_ev_kwh_100km,
+            potencia_max_dc_kw=potencia_max_dc_kw,
+            soc_inicial_pct=soc_inicial_pct,
+            stop_reserve_pct=stop_reserve_pct,
+            margen_llegada_pct=margen_llegada_pct,
+            valor_tiempo_eur_h=valor_tiempo_eur_h,
+            min_stop_count=2,
+            max_plan_stops=dp_max_stops,
+        )
+        if ranked_single:
+            cand_2 = multi_plans.get(2)
+            if cand_2 is not None and _should_prefer_multistop(
+                single_best=ranked_single[0],
+                multi_plan=cand_2,
+                valor_tiempo_eur_h=valor_tiempo_eur_h,
+            ):
+                chosen_multi = cand_2
+        elif multi_plans:
+            k_min = min(multi_plans)
+            chosen_multi = multi_plans[k_min]
+            cand_next = multi_plans.get(k_min + 1)
+            if cand_next is not None:
+                min_stops, _, _, min_chg, _, min_det, _, min_cost = chosen_multi
+                nxt_stops, _, _, nxt_chg, _, nxt_det, _, nxt_cost = cand_next
+                min_over_80 = any(s.target_soc_pct > PRIMARY_TARGET_SOC_CAP_PCT for s in min_stops)
+                nxt_under_80 = all(
+                    s.target_soc_pct <= PRIMARY_TARGET_SOC_CAP_PCT for s in nxt_stops
+                )
+                if (valor_tiempo_eur_h > Decimal("0") and nxt_cost < min_cost) or (
+                    min_over_80
+                    and nxt_under_80
+                    and nxt_cost <= min_cost
+                    and (nxt_chg + nxt_det) < (min_chg + min_det)
+                ):
+                    chosen_multi = cand_next
+
+    if not ranked_single and chosen_multi is None:
+        min_first_cand_km = min(
+            (c.distance_from_origin_km + c.extra_km / _TWO for c in candidates),
+            default=base_distance_km,
+        )
+        if max_first_leg_km < min_first_cand_km and max_middle_leg_km < Decimal("120"):
+            raise EvRouteError(
+                (
+                    f"Ruta de {base_distance_km:.1f} km inviable con una batería de "
+                    f"{bateria_kwh:.1f} kWh y consumo {consumo_ev_kwh_100km:.1f} kWh/100km "
+                    f"(alcance inicial {max_first_leg_km:.1f} km, primer cargador a "
+                    f"{min_first_cand_km:.1f} km)."
+                ),
+                code="INSUFFICIENT_BATTERY",
+                hint=(
+                    "Divide el viaje en tramos, aumenta --soc-inicial (p. ej. 100%) o revisa "
+                    "--bateria-kwh y --consumo-ev."
+                ),
+            )
         raise EvRouteError(
             (
-                f"Ningún cargador del corredor ({len(candidates)} evaluados) permite llegar con "
-                f">={stop_reserve_pct:.0f}% SoC y alcanzar el destino con "
-                f">={margen_llegada_pct:.0f}% SoC en 1 sola parada."
+                f"Ninguna combinación de hasta {_MAX_PLAN_STOPS} paradas entre "
+                f"{len(candidates)} cargadores del corredor permite llegar con "
+                f">={stop_reserve_pct:.0f}% SoC en cada parada y "
+                f">={margen_llegada_pct:.0f}% SoC en destino."
             ),
             code="NO_REACHABLE_CHARGER",
             hint=(
@@ -411,52 +1159,71 @@ def optimize_ev_route(
             ),
         )
 
-    avg_net_cost = round_eur(
-        sum((s.net_cost_eur for s in evaluated), Decimal("0")) / Decimal(len(evaluated))
-    )
-    evaluated = [
-        s.model_copy(update={"estimated_savings_eur": round_eur(avg_net_cost - s.net_cost_eur)})
-        for s in evaluated
-    ]
+    if chosen_multi is not None:
+        (
+            planned_stops,
+            final_dest_soc,
+            total_energy_added,
+            total_charging_min,
+            total_detour_km,
+            total_detour_min,
+            total_charge_cost,
+            total_net_cost,
+        ) = chosen_multi
+        best = planned_stops[0]
+        output_stops = list(planned_stops)
+        if any(s.target_soc_pct >= Decimal("80.5") for s in planned_stops):
+            max_tgt = max(s.target_soc_pct for s in planned_stops)
+            warnings.append(
+                f"El itinerario óptimo requiere cargar hasta {max_tgt:.0f}% SoC en alguna parada "
+                "(por encima del 80% con mayor taper DC) para completar el trayecto."
+            )
+    else:
+        best = ranked_single[0]
+        planned_stops = [best]
+        output_stops = ranked_single
+        final_dest_soc = best.destination_soc_pct
+        total_energy_added = best.energy_added_kwh
+        total_charging_min = best.charging_min
+        total_detour_km = best.extra_km
+        total_detour_min = best.extra_min
+        total_charge_cost = round_eur(best.charge_cost_eur + best.detour_energy_cost_eur)
+        total_net_cost = best.net_cost_eur
+        if best.target_soc_pct >= Decimal("80.5"):
+            warnings.append(
+                f"La parada óptima requiere cargar hasta {best.target_soc_pct:.0f}% SoC "
+                "(por encima del 80% con mayor taper DC) para llegar con el margen pedido."
+            )
 
-    evaluated.sort(
-        key=lambda stop: (
-            stop.net_cost_eur,
-            stop.total_stop_min,
-            stop.extra_km,
-            stop.charger_id,
-        )
-    )
-    ranked = [
-        stop.model_copy(update={"rank": idx})
-        for idx, stop in enumerate(evaluated[:max_stops], start=1)
-    ]
-
-    best = ranked[0]
-    if any_required_over_80 and best.target_soc_pct > PRIMARY_TARGET_SOC_CAP_PCT:
-        warnings.append(
-            f"La parada óptima requiere cargar hasta {best.target_soc_pct:.0f}% SoC "
-            "(por encima del 80% con mayor taper DC) para llegar con el margen pedido."
-        )
-    if any(s.price_source == "cpo_curated" for s in ranked):
+    if any(s.price_source == "cpo_curated" for s in output_stops):
         warnings.append(
             "Algunos precios EUR/kWh proceden del catálogo curado CPO (pago por uso sin "
             "suscripción, price_source='cpo_curated'); confirma la tarifa vigente en la app."
         )
-    if APPLE_MAPS_MULTISTOP_WARNING not in warnings:
-        warnings.append(APPLE_MAPS_MULTISTOP_WARNING)
 
-    total_ev_energy = base_trip_kwh + best.detour_energy_kwh
-    fast_charge_cost = best.charge_cost_eur + best.detour_energy_cost_eur
+    stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
+    google_itinerary = build_google_maps_multistop_url(origin, destination, stop_points)
+    apple_itinerary, apple_warning = build_apple_maps_multistop_url(
+        origin, destination, stop_points
+    )
+    if apple_warning not in warnings:
+        warnings.append(apple_warning)
+
+    total_detour_energy_kwh = sum((s.detour_energy_kwh for s in planned_stops), Decimal("0.00"))
+    total_ev_energy = base_trip_kwh + total_detour_energy_kwh
     comparison = build_combustion_comparison(
         base_distance_km=base_distance_km,
         trip_energy_kwh=total_ev_energy,
-        fast_charge_kwh=best.energy_added_kwh,
-        fast_charge_cost_eur=fast_charge_cost,
+        fast_charge_kwh=total_energy_added,
+        fast_charge_cost_eur=total_charge_cost,
         home_electricity_price_eur_kwh=home_electricity_price_eur_kwh,
         combustion_fuel_type=combustion_fuel_type,
         combustion_consumption_l_100km=combustion_consumption_l_100km,
         combustion_price_eur_l=combustion_price_eur_l,
+    )
+
+    total_trip_duration = (base_duration_min + total_charging_min + total_detour_min).quantize(
+        _MIN_QUANT, rounding=ROUND_HALF_UP
     )
 
     return EvRouteOptimizationResult(
@@ -470,14 +1237,22 @@ def optimize_ev_route(
         soc_inicial_pct=soc_inicial_pct,
         margen_llegada_pct=margen_llegada_pct,
         valor_tiempo_eur_h=valor_tiempo_eur_h,
-        stops_required=1,
+        stops_required=len(planned_stops),
         arrival_soc_without_stop_pct=arrival_soc_no_stop_pct,
-        total_trip_duration_min=(base_duration_min + best.total_stop_min).quantize(
-            _MIN_QUANT, rounding=ROUND_HALF_UP
-        ),
+        total_trip_duration_min=total_trip_duration,
         candidate_count=len(candidates),
         best_stop=best,
-        stops=ranked,
+        stops=output_stops,
+        planned_stops=planned_stops,
+        final_destination_soc_pct=final_dest_soc,
+        total_energy_added_kwh=total_energy_added,
+        total_charging_min=total_charging_min,
+        total_detour_km=total_detour_km,
+        total_detour_min=total_detour_min,
+        total_charge_cost_eur=total_charge_cost,
+        total_net_cost_eur=total_net_cost,
+        google_maps_itinerary_url=google_itinerary,
+        apple_maps_itinerary_url=apple_itinerary,
         combustion_comparison=comparison,
         data_freshness=data_freshness,
         source=source,
@@ -488,10 +1263,16 @@ def optimize_ev_route(
 
 
 __all__ = [
+    "DC_CURVE_BANDS",
+    "DC_CURVE_FACTOR_0_TO_60",
+    "DC_CURVE_FACTOR_60_TO_80",
     "DC_CURVE_FACTOR_80_TO_90",
+    "DC_CURVE_FACTOR_80_TO_95",
+    "DC_CURVE_FACTOR_95_TO_100",
     "DC_CURVE_FACTOR_TO_80",
     "DEFAULT_STOP_RESERVE_FLOOR_PCT",
     "EXTENDED_TARGET_SOC_CAP_PCT",
+    "MAX_TARGET_SOC_CAP_PCT",
     "PRIMARY_TARGET_SOC_CAP_PCT",
     "build_combustion_comparison",
     "compute_dc_charging_metrics",
