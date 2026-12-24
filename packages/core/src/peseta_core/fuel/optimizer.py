@@ -6,7 +6,7 @@ import math
 from collections import deque
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from peseta_core.fiscal.rules import round_eur
 from peseta_core.fuel.maps import (
@@ -1387,7 +1387,158 @@ def optimize_nearby_fuel(
     )
 
 
+def estimate_trip_fuel_requirements(
+    *,
+    distance_km: Decimal,
+    consumption_l_per_100km: Decimal,
+    tank_capacity_l: Decimal | None = None,
+    initial_fuel_pct: Decimal | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+) -> tuple[Decimal, int | None]:
+    """Calcula litros estimados del trayecto y paradas mínimas (si se conoce depósito)."""
+    trip_l = (distance_km / _HUNDRED) * consumption_l_per_100km
+    est_liters = trip_l.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if tank_capacity_l is None:
+        return est_liters, None
+    init_pct = initial_fuel_pct if initial_fuel_pct is not None else _DEFAULT_INITIAL_FUEL_PCT
+    res_pct = Decimal(
+        reserve_margin_pct if reserve_margin_pct is not None else _DEFAULT_RESERVE_MARGIN_PCT
+    )
+    arr_pct = Decimal(
+        arrival_fuel_pct if arrival_fuel_pct is not None else _DEFAULT_ARRIVAL_FUEL_PCT
+    )
+    init_l = (tank_capacity_l * init_pct) / _HUNDRED
+    arr_l = (tank_capacity_l * arr_pct) / _HUNDRED
+    deficit = trip_l + arr_l - init_l
+    if deficit <= Decimal("0"):
+        return est_liters, 0
+    usable_l = (tank_capacity_l * (_HUNDRED - res_pct)) / _HUNDRED
+    if usable_l <= Decimal("0"):
+        return est_liters, None
+    min_stops = max(1, int((deficit / usable_l).to_integral_value(rounding=ROUND_CEILING)))
+    return est_liters, min_stops
+
+
+def build_degraded_fuel_route_result(
+    *,
+    origin: GeoPoint,
+    destination: GeoPoint,
+    fuel_type: FuelType,
+    base_distance_km: Decimal,
+    base_duration_min: Decimal,
+    liters_to_refuel: Decimal,
+    consumption_l_per_100km: Decimal,
+    degraded_reason: str,
+    source: str,
+    waypoints: Sequence[GeoPoint] = (),
+    remaining_range_km: Decimal | None = None,
+    tank_capacity_l: Decimal | None = None,
+    initial_fuel_pct: Decimal | None = None,
+    reserve_margin_pct: int | None = None,
+    arrival_fuel_pct: int | None = None,
+    brand_filter_applied: str | None = None,
+    brand_discounts_applied: dict[str, str] | None = None,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
+    avoid_tolls: bool = False,
+    has_toll: bool | None = None,
+    toll_km: Decimal | None = None,
+    toll_roads: Sequence[str] = (),
+    extra_assumptions: Sequence[str] = (),
+    extra_warnings: Sequence[str] = (),
+) -> FuelRouteOptimizationResult:
+    """Construye una ruta degradada válida sin precios inventados cuando MITECO no responde."""
+    est_liters, min_stops = estimate_trip_fuel_requirements(
+        distance_km=base_distance_km,
+        consumption_l_per_100km=consumption_l_per_100km,
+        tank_capacity_l=tank_capacity_l,
+        initial_fuel_pct=initial_fuel_pct,
+        reserve_margin_pct=reserve_margin_pct,
+        arrival_fuel_pct=arrival_fuel_pct,
+    )
+    if round_trip and round_trip_turnaround is not None:
+        rt_wps = [*waypoints, round_trip_turnaround, *reversed(waypoints)]
+        g_url = build_google_maps_multistop_url(origin, origin, rt_wps, avoid_tolls=avoid_tolls)
+        a_url, apple_warn = build_apple_maps_multistop_url(
+            origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+        include_apple_warn = True
+    else:
+        g_url = build_google_maps_multistop_url(
+            origin, destination, waypoints, avoid_tolls=avoid_tolls
+        )
+        a_url, apple_warn = build_apple_maps_multistop_url(
+            origin, destination, waypoints, avoid_tolls=avoid_tolls
+        )
+        include_apple_warn = bool(waypoints)
+
+    toll_assumptions, toll_warnings = build_toll_notices(
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=toll_roads,
+    )
+    assumptions = [
+        f"Consumo estimado del trayecto ({consumption_l_per_100km} L/100km): {est_liters:.2f} L.",
+        *toll_assumptions,
+        *extra_assumptions,
+    ]
+    if min_stops is not None:
+        assumptions.append(
+            f"Paradas mínimas estimadas por depósito ({tank_capacity_l} L): {min_stops}."
+        )
+    warnings = [*toll_warnings, *extra_warnings]
+    if include_apple_warn and apple_warn not in warnings:
+        warnings.append(apple_warn)
+
+    return FuelRouteOptimizationResult(
+        origin=origin,
+        destination=destination,
+        fuel_type=fuel_type,
+        base_distance_km=base_distance_km,
+        base_duration_min=base_duration_min,
+        liters_to_refuel=liters_to_refuel,
+        consumption_l_per_100km=consumption_l_per_100km,
+        remaining_range_km=remaining_range_km,
+        tank_capacity_l=tank_capacity_l,
+        initial_fuel_pct=initial_fuel_pct,
+        reserve_margin_pct=reserve_margin_pct,
+        arrival_fuel_pct=arrival_fuel_pct,
+        is_multistop=False,
+        stops_required=min_stops if min_stops is not None else 0,
+        total_liters_filled=Decimal("0.000"),
+        total_trip_fuel_cost_eur=None,
+        total_trip_net_cost_eur=None,
+        total_estimated_savings_eur=None,
+        estimated_trip_liters=est_liters,
+        min_stops_estimate=min_stops,
+        google_maps_itinerary_url=g_url,
+        apple_maps_itinerary_url=a_url,
+        brand_filter_applied=brand_filter_applied,
+        stations_excluded_by_brand=0,
+        brand_discounts_applied=dict(brand_discounts_applied or {}),
+        round_trip=round_trip,
+        avoid_tolls=avoid_tolls,
+        has_toll=has_toll,
+        toll_km=toll_km,
+        toll_roads=list(toll_roads),
+        corridor_avg_price_eur_l=None,
+        candidate_count=0,
+        best_stop=None,
+        stops=[],
+        data_freshness=None,
+        source=source,
+        degraded_mode=True,
+        degraded_reason=degraded_reason,
+        assumptions=assumptions,
+        warnings=list(dict.fromkeys(warnings)),
+    )
+
+
 __all__ = [
+    "build_degraded_fuel_route_result",
+    "estimate_trip_fuel_requirements",
     "optimize_fuel_multistop",
     "optimize_fuel_stops",
     "optimize_nearby_fuel",

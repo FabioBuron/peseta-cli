@@ -53,6 +53,8 @@ from peseta_core.fuel.models import (
     normalize_fuel_type,
 )
 from peseta_core.fuel.optimizer import (
+    build_degraded_fuel_route_result,
+    estimate_trip_fuel_requirements,
     optimize_fuel_multistop,
     optimize_fuel_stops,
     optimize_nearby_fuel,
@@ -85,6 +87,7 @@ __all__ = [
     "apply_discounts_to_candidates",
     "build_apple_maps_dir_url",
     "build_apple_maps_multistop_url",
+    "build_degraded_fuel_route_result",
     "build_google_maps_dir_url",
     "build_google_maps_multistop_url",
     "build_toll_notices",
@@ -92,6 +95,7 @@ __all__ = [
     "classify_rotulo",
     "compile_brand_discounts",
     "compute_effective_price",
+    "estimate_trip_fuel_requirements",
     "is_google_maps_url",
     "is_street_address_like",
     "normalize_fuel_type",

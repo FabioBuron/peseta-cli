@@ -726,21 +726,31 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "ruta": CommandHelpSpec(
         name="ruta",
         panel="Comandos principales",
-        summary="Optimiza paradas de repostaje o recarga EV en ruta (ORIGEN DESTINO o Maps URL).",
+        summary=(
+            "Optimiza paradas de repostaje o recarga EV en ruta "
+            "(ORIGEN DESTINO o URL de Google/Apple Maps)."
+        ),
         description=(
             "Calcula el coste neto real de cada estación o cargador DC (--ev) del corredor "
             "sumando energía/repostaje + desvío + valoración opcional del tiempo. "
-            "En modo --ev consulta MITECO REVE (OCPI) con fallback Overpass + catálogo CPO España, "
-            "modela curva DC realista en 4 tramos (0-60/60-80/80-95/95-100%) y compara frente "
-            "a combustión. Optimiza itinerarios de 0, 1 o múltiples paradas DC con DP exacto. "
-            "Ofrece --verificar-desvio en Valhalla (Branch-and-Bound, máx. 5, caché SQLite)."
+            "Acepta enlaces cortos o largos de Google Maps (maps.app.goo.gl, google.com/maps/...) "
+            "como único argumento ('peseta ruta \"<url>\"') o como destino "
+            '(\'peseta ruta "Origen" "<url>"\' si solo trae destino), sanitizando direcciones '
+            "privadas en local. Si Valhalla responde pero MITECO falla sin caché, devuelve "
+            "exit 0 en modo degradado (degraded_mode: true, distancia, peajes, litros estimados "
+            "y URLs base de Maps sin inventar precios). En modo --ev consulta MITECO REVE (OCPI) "
+            "con fallback Overpass + catálogo CPO España, curva DC en 4 tramos y comparativa "
+            "frente a combustión."
         ),
         legacy_aliases=("fuel optimize",),
         autodetected_formats=(
             "Pareja posicional ORIGEN DESTINO (ej. 'Palencia' 'Madrid' o '41.99,-4.54').",
-            "URL única Google Maps larga/API (/maps/dir/... o ?api=1&origin=...&destination=...).",
+            'Enlace corto o largo de Google Maps como 1 argumento: peseta ruta "<url>" '
+            "(maps.app.goo.gl, goo.gl/maps, /maps/dir/... o ?api=1&origin=...&destination=...).",
+            "Enlace de Google Maps como destino cuando el enlace móvil solo tiene destino o usa "
+            '\'Mi ubicación\': peseta ruta "Origen" "<url>".',
             "URL única de Apple Maps (https://maps.apple.com/?saddr=...&daddr=...).",
-            "Enlace acortado HTTPS (maps.app.goo.gl, goo.gl/maps) anti-SSRF (<=5 saltos).",
+            'Pins de lugar con subcomando cercano: peseta ruta cerca "<url>".',
         ),
         profile_integration=(
             "Lee `carburante`, `litros_repostaje` y `consumo_l_100km` (y en --ev: `bateria_kwh`, "
@@ -749,10 +759,13 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         privacy_and_fallback=(
             "Rechaza HTTP plano, file://, IPs privadas/loopback, localhost y host spoofing antes "
-            "de abrir cualquier conexión HTTP en redirecciones.",
-            "Modo por defecto 100% local: Valhalla público FOSSGIS (valhalla1.openstreetmap.de) + "
-            "Photon + MITECO provincial con cachés SQLite acotadas (degraded_mode=False). "
-            "Opcionales: ORS_API_KEY, PESETA_VALHALLA_URL o --demo offline.",
+            "de abrir cualquier conexión HTTP en redirecciones (<=5 saltos).",
+            "Sanitiza direcciones postales privadas en local y nunca persiste enlaces crudos "
+            "de Google Maps ni PII en caché SQLite, reportes o salidas JSON.",
+            "Modo por defecto local: Valhalla público FOSSGIS + Photon + MITECO provincial "
+            "(prioridad IPv4, 1 reintento transitorio y fallback a caché SQLite caducada). "
+            "Si MITECO cae sin caché pero Valhalla responde, devuelve ruta base degradada "
+            "(exit 0, degraded_mode=true, best_stop=null, sin precios inventados).",
         ),
         examples=(
             ("Ejecutar escenario demo offline sin QR en JSON", "peseta ruta --demo --json"),
@@ -805,7 +818,11 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=None,
                 profile_field=None,
-                description="Ciudad/dirección/lat,lon de origen o URL de Google/Apple Maps.",
+                description=(
+                    "Ciudad, 'lat,lon' o enlace corto/largo de Google/Apple Maps "
+                    "(maps.app.goo.gl, google.com/maps/...). Las direcciones privadas se "
+                    "sanitizan en local."
+                ),
             ),
             ParamHelpSpec(
                 name="destino",
@@ -816,7 +833,10 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 allowed_values=None,
                 factory_default=None,
                 profile_field=None,
-                description="Ciudad/dirección/lat,lon de destino (omitir si ORIGEN es URL).",
+                description=(
+                    "Ciudad, 'lat,lon' o enlace de destino/pin de Maps "
+                    "(omitir si ORIGEN ya es una ruta completa)."
+                ),
             ),
             ParamHelpSpec(
                 name="carburante",
@@ -2188,6 +2208,115 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ),
         ),
     ),
+    "ruta cerca": CommandHelpSpec(
+        name="ruta cerca",
+        panel="Comandos principales",
+        summary=(
+            "Busca las gasolineras más baratas cerca considerando desvío y descuentos "
+            "(ciudad, coords o pin de Google Maps)."
+        ),
+        description=(
+            "Ordena gasolineras en un radio (--radio-km) por coste neto real (precio efectivo "
+            "tras descuentos + combustible del desvío ida/vuelta 2x o solo ida 1x). Acepta "
+            "ciudad, 'lat,lon' o enlaces cortos/largos de pin de Google Maps "
+            "(maps.app.goo.gl, google.com/maps/...) sanitizando direcciones privadas en local."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Nombre de ciudad o municipio (ej. 'Valladolid').",
+            "Coordenadas WGS84 'lat,lon' (ej. '41.65,-4.72').",
+            "Enlace corto/largo de lugar o pin de Google Maps (maps.app.goo.gl, "
+            "google.com/maps/place/... o /maps/search/...).",
+        ),
+        profile_integration=(
+            "Usa `carburante`, `litros_repostaje`, `consumo_l_100km`, filtros de marca y "
+            "`descuentos_marca` de `peseta perfil` salvo que se sobrescriban por flag."
+        ),
+        privacy_and_fallback=(
+            "Expande enlaces cortos bajo allowlist HTTPS anti-SSRF (<=5 saltos), sanitiza "
+            "direcciones privadas en local y nunca guarda la URL cruda de Maps ni PII.",
+            "Consulta MITECO provincial (IPv4 preferente, 1 reintento transitorio y fallback "
+            "a caché SQLite caducada). Si MITECO falla sin caché devuelve exit 1 con "
+            "FUEL_OPTIMIZATION_FAILED y details.cause (http_status/timeout/connect_error).",
+        ),
+        examples=(
+            ("Buscar gasolineras demo offline en JSON", "peseta ruta cerca --demo --json"),
+            (
+                "Buscar cerca de una ciudad aplicando descuento Waylet",
+                'peseta ruta cerca "Valladolid" --carburante G95E5 --descuento waylet:0.10 --json',
+            ),
+            (
+                "Buscar cerca de un pin corto de Google Maps",
+                'peseta ruta cerca "https://maps.app.goo.gl/ejemploPin" --radio-km 10 --json',
+            ),
+        ),
+        exit_codes=(
+            (0, "Estaciones encontradas y rankeadas; NearbyFuelResult en stdout con --json."),
+            (1, "MITECO no disponible sin caché (FUEL_OPTIMIZATION_FAILED + details.cause)."),
+            (2, "URL de Maps inválida/bloqueada, ruta completa en vez de pin o parámetros <=0."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="ubicacion",
+                kind="argument",
+                flags=("UBICACION",),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description=(
+                    "Ciudad, 'lat,lon' o enlace corto/largo de pin de Google Maps "
+                    "(maps.app.goo.gl, google.com/maps/...). Direcciones privadas sanitizadas "
+                    "en local."
+                ),
+            ),
+            ParamHelpSpec(
+                name="carburante",
+                kind="option",
+                flags=("--carburante", "--fuel"),
+                type="string | null",
+                required=False,
+                allowed_values=("G95E5", "G98E5", "GOA", "GOA+", "GLP"),
+                factory_default="G95E5",
+                profile_field="carburante",
+                description="Tipo de combustible del vehículo.",
+            ),
+            ParamHelpSpec(
+                name="radio_km",
+                kind="option",
+                flags=("--radio-km",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="10",
+                profile_field=None,
+                description="Radio de búsqueda alrededor de la ubicación en km.",
+            ),
+            ParamHelpSpec(
+                name="descuento",
+                kind="option",
+                flags=("--descuento",),
+                type="list[string] | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field="descuentos_marca",
+                description="Descuento fidelización clave:valor (€/L o %, ej. waylet:0.10).",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite NearbyFuelResult en stdout y errores estructurados en stderr.",
+            ),
+        ),
+    ),
     "hipoteca": CommandHelpSpec(
         name="hipoteca",
         panel="Comandos principales",
@@ -2273,7 +2402,7 @@ def resolve_canonical_command(raw: str) -> str | None:
 
 def format_command_epilog(command_name: str) -> str | None:
     """Construye el bloque extendido `--help` de un comando para divulgación progresiva."""
-    spec = COMMAND_SPECS.get(command_name)
+    spec = COMMAND_SPECS.get("ruta cerca" if command_name == "cerca" else command_name)
     if spec is None:
         return None
 

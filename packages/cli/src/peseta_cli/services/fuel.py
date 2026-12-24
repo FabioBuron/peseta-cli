@@ -34,6 +34,7 @@ from peseta_core.fuel import (
     StationCandidate,
     apply_brand_filter,
     apply_discounts_to_candidates,
+    build_degraded_fuel_route_result,
     is_street_address_like,
     normalize_fuel_type,
     optimize_fuel_stops,
@@ -1282,13 +1283,16 @@ def _save_recent_fuel_analysis(
 ) -> None:
     """Persiste el ahorro puntual por ruta (NO anualizado) en recent_analyses."""
     if result.is_multistop:
-        route_sav = max(Decimal("0.00"), result.total_estimated_savings_eur)
+        route_sav = max(Decimal("0.00"), result.total_estimated_savings_eur or Decimal("0.00"))
     elif result.stops_required == 0:
         route_sav = Decimal("0.00")
     elif result.best_stop is not None:
         route_sav = max(Decimal("0.00"), result.best_stop.estimated_savings_eur)
     else:
         route_sav = Decimal("0.00")
+    net_cost_str = (
+        str(result.total_trip_net_cost_eur) if result.total_trip_net_cost_eur is not None else None
+    )
     summary_payload = {
         "fuel_type": result.fuel_type,
         "base_distance_km": str(result.base_distance_km),
@@ -1301,8 +1305,9 @@ def _save_recent_fuel_analysis(
         "best_stop_municipality": result.best_stop.municipality if result.best_stop else None,
         "best_stop_price_eur_l": str(result.best_stop.price_eur_l) if result.best_stop else None,
         "best_stop_net_cost_eur": str(result.best_stop.net_cost_eur) if result.best_stop else None,
-        "total_trip_net_cost_eur": str(result.total_trip_net_cost_eur),
+        "total_trip_net_cost_eur": net_cost_str,
         "route_savings_eur": str(route_sav),
+        "degraded_reason": result.degraded_reason,
         "unit": "EUR/ruta",
         "annualized": False,
         "data_freshness": result.data_freshness.isoformat() if result.data_freshness else None,
@@ -1495,6 +1500,45 @@ def _run_ors_miteco_fallback(
         miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
 
+    if not miteco_res.stations:
+        err_detail = getattr(miteco_res, "error_detail", None)
+        cause_txt = err_detail.summary if err_detail is not None else "sin respuesta"
+        degraded_reason = f"MITECO no disponible ({cause_txt}) y sin caché local"
+        eff_dist_km = (
+            (dist_km * Decimal("2")).quantize(Decimal("0.01")) if request.round_trip else dist_km
+        )
+        eff_dur_min = (
+            (dur_min * Decimal("2")).quantize(Decimal("0.1")) if request.round_trip else dur_min
+        )
+        degraded_res = build_degraded_fuel_route_result(
+            origin=origin_pt,
+            destination=dest_pt,
+            fuel_type=request.fuel_type,
+            base_distance_km=eff_dist_km,
+            base_duration_min=eff_dur_min,
+            liters_to_refuel=request.liters_to_refuel,
+            consumption_l_per_100km=request.consumption_l_per_100km,
+            degraded_reason=degraded_reason,
+            source="fallback:ors+miteco_unavailable",
+            waypoints=wp_pts,
+            remaining_range_km=request.remaining_range_km,
+            tank_capacity_l=request.tank_capacity_l,
+            initial_fuel_pct=request.initial_fuel_pct,
+            reserve_margin_pct=request.reserve_margin_pct,
+            arrival_fuel_pct=request.arrival_fuel_pct,
+            brand_discounts_applied=request.brand_discounts,
+            round_trip=request.round_trip,
+            round_trip_turnaround=dest_pt if request.round_trip else None,
+            avoid_tolls=request.avoid_tolls,
+            extra_assumptions=list(initial_assumptions),
+            extra_warnings=[
+                *initial_warnings,
+                f"Sin precios de gasolineras: {degraded_reason}. Se devuelve la ruta base "
+                "y estimación de combustible sin inventar costes.",
+            ],
+        )
+        return degraded_res, []
+
     if request.round_trip:
         candidates = _build_round_trip_fuel_candidates(
             request=request,
@@ -1561,6 +1605,16 @@ def _run_ors_miteco_fallback(
         ],
         extra_warnings=warnings,
     )
+    stale_err_detail = getattr(miteco_res, "error_detail", None)
+    if miteco_res.degraded_mode and stale_err_detail is not None:
+        result = result.model_copy(
+            update={
+                "degraded_reason": (
+                    f"MITECO live no disponible ({stale_err_detail.summary}); "
+                    "usando caché local caducada"
+                )
+            }
+        )
     return result, candidates
 
 
@@ -1731,10 +1785,66 @@ def _run_valhalla_direct_fallback(
         miteco_res = m_client.fetch_stations(offline=False)
     initial_warnings.extend(miteco_res.warnings)
     if not miteco_res.stations:
-        raise FuelError(
-            "El feed oficial de MITECO no está disponible ahora mismo y no hay caché SQLite "
-            "local de gasolineras. Reintenta más tarde."
+        err_detail = getattr(miteco_res, "error_detail", None)
+        cause_txt = err_detail.summary if err_detail is not None else "sin respuesta"
+        degraded_reason = f"MITECO no disponible ({cause_txt}) y sin caché local"
+        source_prefix = "fallback" if vps_fallback else "local"
+        is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
+        source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+        eff_dist_km = (
+            (dist_km * Decimal("2")).quantize(Decimal("0.01")) if request.round_trip else dist_km
         )
+        eff_dur_min = (
+            (dur_min * Decimal("2")).quantize(Decimal("0.1")) if request.round_trip else dur_min
+        )
+        eff_toll_km = (
+            (toll_km * Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if (request.round_trip and toll_km is not None)
+            else toll_km
+        )
+        osm_attribution = (
+            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
+            if is_public_fossgis
+            else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+        )
+        degraded_warnings = [
+            *initial_warnings,
+            f"Sin precios de gasolineras: {degraded_reason}. Se devuelve la ruta base, peajes "
+            "y estimación de combustible sin inventar costes.",
+        ]
+        if is_public_fossgis:
+            degraded_warnings.append(
+                "Ruta calculada en valhalla1.openstreetmap.de (servicio comunitario OSM fair-use); "
+                "puedes configurar PESETA_VALHALLA_URL propio para uso intensivo."
+            )
+        degraded_res = build_degraded_fuel_route_result(
+            origin=origin_pt,
+            destination=dest_pt,
+            fuel_type=request.fuel_type,
+            base_distance_km=eff_dist_km,
+            base_duration_min=eff_dur_min,
+            liters_to_refuel=request.liters_to_refuel,
+            consumption_l_per_100km=request.consumption_l_per_100km,
+            degraded_reason=degraded_reason,
+            source=f"{source_prefix}:{source_engine}+miteco_unavailable",
+            waypoints=wp_pts,
+            remaining_range_km=request.remaining_range_km,
+            tank_capacity_l=request.tank_capacity_l,
+            initial_fuel_pct=request.initial_fuel_pct,
+            reserve_margin_pct=request.reserve_margin_pct,
+            arrival_fuel_pct=request.arrival_fuel_pct,
+            brand_discounts_applied=request.brand_discounts,
+            round_trip=request.round_trip,
+            round_trip_turnaround=dest_pt if request.round_trip else None,
+            avoid_tolls=request.avoid_tolls,
+            has_toll=has_toll,
+            toll_km=eff_toll_km,
+            toll_roads=toll_roads,
+            extra_assumptions=[*initial_assumptions, osm_attribution],
+            extra_warnings=degraded_warnings,
+        )
+        return degraded_res, []
 
     if request.round_trip:
         candidates = _build_round_trip_fuel_candidates(
@@ -1918,6 +2028,16 @@ def _run_valhalla_direct_fallback(
         ],
         extra_warnings=warnings,
     )
+    stale_err_detail = getattr(miteco_res, "error_detail", None)
+    if miteco_res.degraded_mode and stale_err_detail is not None:
+        result = result.model_copy(
+            update={
+                "degraded_reason": (
+                    f"MITECO live no disponible ({stale_err_detail.summary}); "
+                    "usando caché local caducada"
+                )
+            }
+        )
     return result, candidates
 
 
@@ -2262,7 +2382,7 @@ def run_fuel_optimization(
     _save_recent_fuel_analysis(database, fb_result)
     qr_target = (
         fb_result.google_maps_itinerary_url
-        if fb_result.is_multistop
+        if fb_result.is_multistop or (fb_result.degraded_mode and fb_result.best_stop is None)
         else (
             fb_result.best_stop.google_maps_url
             if (fb_result.best_stop is not None and fb_result.stops_required > 0)
@@ -2611,6 +2731,29 @@ def run_nearby_fuel(
         )
     else:
         miteco_res = m_client.fetch_stations(offline=False)
+
+    if not miteco_res.stations:
+        err_detail = getattr(miteco_res, "error_detail", None)
+        if err_detail is not None:
+            details_payload: dict[str, Any] = {
+                "cause": err_detail.category,
+                "http_status": err_detail.http_status,
+                "endpoint": err_detail.endpoint,
+                "summary": err_detail.summary,
+            }
+            cause_summary = err_detail.summary
+        else:
+            details_payload = {
+                "cause": "unknown",
+                "http_status": None,
+                "endpoint": "MITECO",
+                "summary": "sin datos",
+            }
+            cause_summary = "sin datos"
+        raise FuelError(
+            f"MITECO no disponible ({cause_summary}) y sin caché local.",
+            details=details_payload,
+        )
 
     radius_m = float(radius_km) * 1000.0
     in_radius: list[StationCandidate] = []

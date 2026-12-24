@@ -179,9 +179,11 @@ class FuelRouteOptimizationResult(BaseModel):
     is_multistop: bool = False
     stops_required: int = 1
     total_liters_filled: Decimal = Decimal("0.000")
-    total_trip_fuel_cost_eur: Decimal = Decimal("0.00")
-    total_trip_net_cost_eur: Decimal = Decimal("0.00")
-    total_estimated_savings_eur: Decimal = Decimal("0.00")
+    total_trip_fuel_cost_eur: Decimal | None = Decimal("0.00")
+    total_trip_net_cost_eur: Decimal | None = Decimal("0.00")
+    total_estimated_savings_eur: Decimal | None = Decimal("0.00")
+    estimated_trip_liters: Decimal | None = None
+    min_stops_estimate: int | None = None
     google_maps_itinerary_url: str | None = None
     apple_maps_itinerary_url: str | None = None
     brand_filter_applied: str | None = None
@@ -192,13 +194,14 @@ class FuelRouteOptimizationResult(BaseModel):
     has_toll: bool | None = None
     toll_km: Decimal | None = None
     toll_roads: list[str] = Field(default_factory=list)
-    corridor_avg_price_eur_l: Decimal
+    corridor_avg_price_eur_l: Decimal | None = None
     candidate_count: int
     best_stop: RankedFuelStop | None = None
     stops: list[RankedFuelStop] = Field(default_factory=list)
     data_freshness: datetime | None = None
     source: str
     degraded_mode: bool = False
+    degraded_reason: str | None = None
     assumptions: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
