@@ -42,6 +42,10 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.gas.models import GasSimulationOutput
 
         model = GasSimulationOutput
+    elif canonical == "gas calefaccion":
+        from peseta_core.gas.heating import HeatingComparisonOutput
+
+        model = HeatingComparisonOutput
     elif canonical == "ruta":
         from peseta_core.fuel.models import FuelRouteOptimizationResult
 
@@ -58,6 +62,10 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.insurance.models import InsuranceAuditResult
 
         model = InsuranceAuditResult
+    elif canonical == "seguros franquicia":
+        from peseta_core.insurance import InsuranceDeductibleAnalysisResult
+
+        model = InsuranceDeductibleAnalysisResult
     elif canonical == "hipoteca":
         from peseta_core.mortgage.models import MortgageOutputDocument
 
