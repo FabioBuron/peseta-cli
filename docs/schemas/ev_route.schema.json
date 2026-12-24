@@ -534,6 +534,13 @@
       "title": "Valor Tiempo Eur H",
       "type": "string"
     },
+    "via_points": {
+      "items": {
+        "$ref": "#/$defs/GeoPoint"
+      },
+      "title": "Via Points",
+      "type": "array"
+    },
     "warnings": {
       "items": {
         "type": "string"

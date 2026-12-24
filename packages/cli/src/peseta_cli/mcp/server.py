@@ -764,11 +764,33 @@ def analyze_electricity_csv(
     ).to_safe_dict(exclude_none=True)
 
 
+def _merge_via_points(
+    waypoints: list[str] | None,
+    via_points: list[str] | str | None,
+) -> list[str] | None:
+    """Combina waypoints y via_points tolerando string separado por coma/pipe (máx. 3)."""
+    merged: list[str] = [str(w).strip() for w in (waypoints or ()) if str(w).strip()]
+    if isinstance(via_points, str):
+        parts = [p.strip() for p in re.split(r"[|;,\n]+", via_points) if p.strip()]
+        merged.extend(parts)
+    elif isinstance(via_points, list):
+        merged.extend(str(p).strip() for p in via_points if str(p).strip())
+    if len(merged) > 3:
+        raise McpInputValidationError(
+            field="via_points",
+            value=merged,
+            message="Máximo 3 paradas intermedias permitidas.",
+            hint="Reduce 'via_points' a 3 puntos como máximo.",
+        )
+    return merged or None
+
+
 def optimize_fuel_route(
     demo: bool = False,
     origin: str | None = None,
     destination: str | None = None,
     waypoints: list[str] | None = None,
+    via_points: list[str] | str | None = None,
     maps_url: str | None = None,
     fuel_type: str | None = None,
     liters: float | str | None = None,
@@ -797,6 +819,7 @@ def optimize_fuel_route(
     """Optimiza paradas de repostaje en ruta (ciudad, lat,lon o enlace Google/Apple Maps)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        eff_waypoints = _merge_via_points(waypoints, via_points)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
         normalized_fuel = normalize_fuel_type(fuel_type)
         dec_liters = normalize_decimal(
@@ -1013,7 +1036,7 @@ def optimize_fuel_route(
             demo=demo,
             origin=eff_origin,
             destination=eff_dest,
-            waypoints=waypoints,
+            waypoints=eff_waypoints,
             maps_url=eff_url,
             fuel_type=normalized_fuel,
             liters_to_refuel=dec_liters,
@@ -1231,6 +1254,7 @@ def optimize_ev_route(
     origin: str | None = None,
     destination: str | None = None,
     waypoints: list[str] | None = None,
+    via_points: list[str] | str | None = None,
     maps_url: str | None = None,
     bateria_kwh: float | str | None = None,
     consumo_ev_kwh_100km: float | str | None = None,
@@ -1248,6 +1272,7 @@ def optimize_ev_route(
     """Optimiza ruta eléctrica EV (paradas DC con curva de carga y enlaces Maps)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        eff_waypoints = _merge_via_points(waypoints, via_points)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
         dec_bat = normalize_decimal(
             bateria_kwh, field="bateria_kwh", min_value=Decimal("5"), allow_thousands_dot=True
@@ -1422,7 +1447,7 @@ def optimize_ev_route(
             demo=demo,
             origin=eff_origin,
             destination=eff_dest,
-            waypoints=waypoints,
+            waypoints=eff_waypoints,
             maps_url=eff_url,
             bateria_kwh=dec_bat,
             consumo_ev_kwh_100km=dec_cons,

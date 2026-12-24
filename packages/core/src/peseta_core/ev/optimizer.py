@@ -873,6 +873,28 @@ def _should_prefer_multistop(
     )
 
 
+def _interleave_ev_via_and_stops(
+    via_points: Sequence[GeoPoint],
+    via_progresses: Sequence[Decimal],
+    stop_items: Sequence[tuple[Decimal, GeoPoint]],
+) -> list[GeoPoint]:
+    """Mezcla paradas obligatorias y recargas DC respetando el orden de progreso."""
+    if not via_points:
+        return [pt for _, pt in stop_items]
+    tagged: list[tuple[Decimal, int, int, GeoPoint]] = []
+    for idx, pt in enumerate(via_points):
+        prog = (
+            via_progresses[idx]
+            if idx < len(via_progresses)
+            else Decimal(idx + 1) / Decimal(len(via_points) + 1)
+        )
+        tagged.append((prog, 0, idx, pt))
+    for idx, (prog, pt) in enumerate(stop_items):
+        tagged.append((prog, 1, idx, pt))
+    tagged.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in tagged]
+
+
 def optimize_ev_route(
     *,
     origin: GeoPoint,
@@ -897,6 +919,8 @@ def optimize_ev_route(
     has_toll: bool | None = None,
     toll_km: Decimal | None = None,
     toll_roads: Sequence[str] = (),
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
     data_freshness: datetime | None = None,
     source: str = "peseta-core",
     degraded_mode: bool = False,
@@ -984,9 +1008,28 @@ def optimize_ev_route(
             combustion_consumption_l_100km=combustion_consumption_l_100km,
             combustion_price_eur_l=combustion_price_eur_l,
         )
+        g0_url: str | None = None
+        a0_url: str | None = None
+        if via_points:
+            if round_trip and round_trip_turnaround is not None:
+                rt_wps0 = [*via_points, round_trip_turnaround, *reversed(via_points)]
+                g0_url = build_google_maps_multistop_url(
+                    origin, origin, rt_wps0, avoid_tolls=avoid_tolls
+                )
+                a0_url, _ = build_apple_maps_multistop_url(
+                    origin, origin, rt_wps0, avoid_tolls=avoid_tolls
+                )
+            else:
+                g0_url = build_google_maps_multistop_url(
+                    origin, destination, via_points, avoid_tolls=avoid_tolls
+                )
+                a0_url, _ = build_apple_maps_multistop_url(
+                    origin, destination, via_points, avoid_tolls=avoid_tolls
+                )
         return EvRouteOptimizationResult(
             origin=origin,
             destination=destination,
+            via_points=list(via_points),
             base_distance_km=base_distance_km,
             base_duration_min=base_duration_min,
             bateria_kwh=bateria_kwh,
@@ -1014,8 +1057,8 @@ def optimize_ev_route(
             total_detour_min=Decimal("0.0"),
             total_charge_cost_eur=Decimal("0.00"),
             total_net_cost_eur=Decimal("0.00"),
-            google_maps_itinerary_url=None,
-            apple_maps_itinerary_url=None,
+            google_maps_itinerary_url=g0_url,
+            apple_maps_itinerary_url=a0_url,
             combustion_comparison=comparison,
             data_freshness=data_freshness,
             source=source,
@@ -1266,17 +1309,24 @@ def optimize_ev_route(
         )
 
     if round_trip and round_trip_turnaround is not None:
-        out_pts = [
-            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+        out_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.name))
             for s in planned_stops
             if s.leg_direction != "return"
         ]
-        ret_pts = [
-            GeoPoint(lat=s.lat, lon=s.lon, label=s.name)
+        ret_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.name))
             for s in planned_stops
             if s.leg_direction == "return"
         ]
-        rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
+        half_progs = [p / Decimal("2") for p in via_progresses]
+        out_wps = _interleave_ev_via_and_stops(via_points, half_progs, out_items)
+        ret_wps = _interleave_ev_via_and_stops(
+            list(reversed(via_points)),
+            [Decimal("1") - p for p in reversed(half_progs)],
+            ret_items,
+        )
+        rt_waypoints = [*out_wps, round_trip_turnaround, *ret_wps]
         google_itinerary = build_google_maps_multistop_url(
             origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
         )
@@ -1284,12 +1334,15 @@ def optimize_ev_route(
             origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
         )
     else:
-        stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.name) for s in planned_stops]
+        stop_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.name)) for s in planned_stops
+        ]
+        ordered_ev_wps = _interleave_ev_via_and_stops(via_points, via_progresses, stop_items)
         google_itinerary = build_google_maps_multistop_url(
-            origin, destination, stop_points, avoid_tolls=avoid_tolls
+            origin, destination, ordered_ev_wps, avoid_tolls=avoid_tolls
         )
         apple_itinerary, apple_warning = build_apple_maps_multistop_url(
-            origin, destination, stop_points, avoid_tolls=avoid_tolls
+            origin, destination, ordered_ev_wps, avoid_tolls=avoid_tolls
         )
     if apple_warning not in warnings:
         warnings.append(apple_warning)
@@ -1314,6 +1367,7 @@ def optimize_ev_route(
     return EvRouteOptimizationResult(
         origin=origin,
         destination=destination,
+        via_points=list(via_points),
         base_distance_km=base_distance_km,
         base_duration_min=base_duration_min,
         bateria_kwh=bateria_kwh,

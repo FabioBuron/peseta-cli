@@ -592,7 +592,7 @@ def test_sqlite_atomic_migration_v10_to_v11(tmp_path: Path) -> None:
         conn.execute("PRAGMA user_version = 10")
 
     migrated = LocalDatabase(db_path)
-    assert migrated.get_schema_version() == 11
+    assert migrated.get_schema_version() == 12
     assert len(PROFILE_FIELDS) == 19
     assert UserProfile().evitar_peajes is False
     snap = migrated.get_user_profile()

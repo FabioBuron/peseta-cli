@@ -889,8 +889,13 @@ def run_ev_route_optimization(
         str(margen_llegada_pct if margen_llegada_pct is not None else prof.margen_llegada_pct)
     )
 
+    if waypoints and len(waypoints) > 3:
+        raise EvRouteError(
+            "Máximo 3 paradas intermedias (--pasando-por).",
+            code="INVALID_EV_PARAMS",
+        )
     if offline:
-        for maybe_url in (maps_url, origin, destination):
+        for maybe_url in (maps_url, origin, destination, *(waypoints or ())):
             if maybe_url and looks_like_maps_url(maybe_url):
                 validate_maps_url_security(maybe_url, allow_shorteners=True, allow_consent=True)
         origin_ep = _ResolvedEndpoint(query=origin or "", coords=None)
@@ -1132,6 +1137,9 @@ def run_ev_route_optimization(
         ((initial_kwh - base_trip_kwh) / request.bateria_kwh) * _HUNDRED
     ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
 
+    from peseta_cli.services.fuel import _compute_via_progresses
+
+    wp_progs = _compute_via_progresses(wp_pts, polyline)
     if arrival_soc_no_stop >= request.margen_llegada_pct:
         source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
         result = optimize_ev_route(
@@ -1152,6 +1160,8 @@ def run_ev_route_optimization(
             has_toll=has_toll,
             toll_km=eff_toll_km,
             toll_roads=toll_roads,
+            via_points=wp_pts,
+            via_progresses=wp_progs,
             home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
             combustion_fuel_type=prof.carburante,
             combustion_consumption_l_100km=prof.consumo_l_100km,
@@ -1303,6 +1313,8 @@ def run_ev_route_optimization(
         has_toll=has_toll,
         toll_km=eff_toll_km,
         toll_roads=toll_roads,
+        via_points=wp_pts,
+        via_progresses=wp_progs,
         home_electricity_price_eur_kwh=cpo_catalog.default_home_electricity_eur_kwh,
         combustion_fuel_type=prof.carburante,
         combustion_consumption_l_100km=prof.consumo_l_100km,

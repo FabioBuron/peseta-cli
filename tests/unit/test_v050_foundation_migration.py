@@ -162,7 +162,7 @@ def test_empty_db_initializes_directly_to_v7_with_ev_columns_and_tables(tmp_path
     db = LocalDatabase(db_path)
 
     assert db.get_schema_version() == LocalDatabase.SCHEMA_VERSION
-    assert LocalDatabase.SCHEMA_VERSION == 11
+    assert LocalDatabase.SCHEMA_VERSION == 12
     assert {"cache_euribor", "cache_ev_chargers", "recent_analyses", "user_profile"}.issubset(
         db.list_tables()
     )
