@@ -46,6 +46,10 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.fuel.models import FuelRouteOptimizationResult
 
         model = FuelRouteOptimizationResult
+    elif canonical == "ruta cerca":
+        from peseta_core.fuel.models import NearbyFuelResult
+
+        model = NearbyFuelResult
     elif canonical == "telco":
         from peseta_core.telco import TelcoOptimizationOutput
 

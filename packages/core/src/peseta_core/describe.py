@@ -13,6 +13,7 @@ class CliErrorDetail(BaseModel):
     code: str
     message: str
     hint: str
+    details: dict[str, Any] | None = None
 
 
 class CliErrorEnvelope(BaseModel):

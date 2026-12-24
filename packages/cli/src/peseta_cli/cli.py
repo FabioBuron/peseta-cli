@@ -344,16 +344,23 @@ def _fail(
     error_code: str,
     hint: str,
     json_output: bool = False,
+    details: dict[str, Any] | None = None,
     cause: Exception | None = None,
 ) -> NoReturn:
     """Emite error estructurado en stderr (JSON si --json) garantizando stdout vacío."""
     if json_output:
         import json
 
-        payload = {"error": {"code": error_code, "message": message, "hint": hint}}
+        err_obj: dict[str, Any] = {"code": error_code, "message": message, "hint": hint}
+        if details is not None:
+            err_obj["details"] = details
+        payload = {"error": err_obj}
         sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
     else:
-        typer.echo(f"Error: {message} {hint}", err=True)
+        suffix = ""
+        if details and details.get("summary") and str(details["summary"]) not in message:
+            suffix = f" [{details['summary']}]"
+        typer.echo(f"Error: {message}{suffix} {hint}", err=True)
     if cause is not None:
         raise typer.Exit(code=code) from cause
     raise typer.Exit(code=code)
@@ -1277,6 +1284,11 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     res = bundle.result
 
     console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
+    avg_txt = (
+        f" · Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+        if res.corridor_avg_price_eur_l is not None
+        else ""
+    )
     if res.tank_capacity_l is not None:
         console.print(
             f"Combustible: {res.fuel_type} · Depósito: {res.tank_capacity_l:.0f} L "
@@ -1284,14 +1296,12 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
             f"lleg. >={res.arrival_fuel_pct}%)"
         )
         console.print(
-            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
-            f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min){avg_txt}"
         )
     else:
         console.print(
             f"Combustible: {res.fuel_type} · Litros: {res.liters_to_refuel} L · "
-            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min) · "
-            f"Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+            f"Ruta base: {res.base_distance_km} km ({res.base_duration_min} min){avg_txt}"
         )
     if res.brand_filter_applied:
         console.print(
@@ -1309,8 +1319,29 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         console.print(
             "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
         )
+    elif res.has_toll is True:
+        toll_km_txt = f" (~{res.toll_km:.1f} km)" if res.toll_km else ""
+        roads_txt = f" ({', '.join(res.toll_roads)})" if res.toll_roads else ""
+        console.print(f"[yellow]Peajes detectados{toll_km_txt}{roads_txt}.[/yellow]")
 
-    if res.stops_required == 0 and res.tank_capacity_l is not None:
+    if (
+        res.degraded_mode
+        and res.best_stop is None
+        and not res.stops
+        and res.corridor_avg_price_eur_l is None
+    ):
+        reason_txt = res.degraded_reason or "MITECO no disponible sin caché local"
+        console.print(f"[bold yellow]Modo degradado:[/bold yellow] {reason_txt}")
+        if res.estimated_trip_liters is not None:
+            console.print(f"Consumo estimado trayecto: {res.estimated_trip_liters:.2f} L")
+        if res.min_stops_estimate is not None:
+            console.print(f"Paradas mínimas estimadas: {res.min_stops_estimate}")
+        console.print("Precios de gasolineras no disponibles (sin costes inventados).")
+        if res.google_maps_itinerary_url:
+            console.print(f"Google Maps: {res.google_maps_itinerary_url}")
+        if res.apple_maps_itinerary_url:
+            console.print(f"Apple Maps:  {res.apple_maps_itinerary_url}")
+    elif res.stops_required == 0 and res.tank_capacity_l is not None:
         console.print(
             f"[bold green]0 paradas necesarias:[/bold green] llegas con "
             f"~{res.final_fuel_pct:.1f}% de depósito "
@@ -1367,12 +1398,27 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
                 f"{stop.net_cost_eur:.2f}€",
             )
         console.print(table)
+        fuel_cost_txt = (
+            f"{res.total_trip_fuel_cost_eur:.2f} EUR"
+            if res.total_trip_fuel_cost_eur is not None
+            else "—"
+        )
+        net_cost_txt = (
+            f"{res.total_trip_net_cost_eur:.2f} EUR"
+            if res.total_trip_net_cost_eur is not None
+            else "—"
+        )
+        savings_txt = (
+            f"{res.total_estimated_savings_eur:+.2f} EUR"
+            if res.total_estimated_savings_eur is not None
+            else "—"
+        )
         console.print(
             f"[bold green]Totales ({res.stops_required} paradas):[/bold green] "
             f"{res.total_liters_filled:.1f} L · "
-            f"combustible {res.total_trip_fuel_cost_eur:.2f} EUR · "
-            f"neto {res.total_trip_net_cost_eur:.2f} EUR · "
-            f"ahorro vs media {res.total_estimated_savings_eur:+.2f} EUR · "
+            f"combustible {fuel_cost_txt} · "
+            f"neto {net_cost_txt} · "
+            f"ahorro vs media {savings_txt} · "
             f"llegada ~{res.final_fuel_pct:.1f}%"
         )
         if res.google_maps_itinerary_url:
@@ -1737,6 +1783,7 @@ def _execute_fuel(
             error_code="FUEL_OPTIMIZATION_FAILED",
             hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
             json_output=json_output,
+            details=getattr(exc, "details", None),
             cause=exc,
         )
 
@@ -2648,9 +2695,10 @@ def ruta_cerca_command(
         _fail(
             f"Error buscando gasolineras cercanas: {exc}",
             code=1,
-            error_code="NEARBY_FUEL_FAILED",
+            error_code="FUEL_OPTIMIZATION_FAILED",
             hint="Prueba a ampliar --radio-km, relajar filtros o usar --demo.",
             json_output=json_output,
+            details=getattr(exc, "details", None),
             cause=exc,
         )
     if json_output:

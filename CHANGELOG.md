@@ -2,6 +2,17 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.6.1] — 2026-12-24
+
+### Añadido
+- **Resiliencia IPv4 y diagnóstico estructurado en MITECO:** preferencia IPv4 (`local_address="0.0.0.0"`) con fallback automático a dual-stack en hosts solo IPv6, cabeceras HTTP limpias (`Accept: application/json`, `User-Agent`), 1 reintento corto (`0.5 s`) tras pasar ambos mirrors solo en errores transitorios (`timeout`, `connect_error`, `429`, `5xx`), `MitecoErrorDetail` (`http_status`, `timeout`, `connect_error`, `dns_error`, `tls_error`, `invalid_json`, `offline`) con endpoint resumido (`FiltroProvincia/XX` / `EstacionesTerrestres`) y fallback a caché SQLite caducada con antigüedad y causa.
+- **Modo degradado elegante en `peseta ruta` (`exit 0`):** cuando Valhalla responde pero MITECO falla sin caché, devuelve `degraded_mode: true`, `degraded_reason`, distancia, tiempo, peajes, `estimated_trip_liters`, `min_stops_estimate` y enlaces base de Google/Apple Maps (con `&avoid=tolls` si `--sin-peajes`), dejando `stops: []`, `best_stop: null`, `corridor_avg_price_eur_l: null` y costes `null` (cero precios inventados). En `peseta ruta cerca` devuelve `exit 1` con `FUEL_OPTIMIZATION_FAILED` y `details.cause`.
+
+### Cambiado
+- **`peseta describe --json` (`ruta` y `ruta cerca`):** documenta soporte directo de enlaces cortos/largos de Google Maps (`maps.app.goo.gl`, `google.com/maps/...`) como 1 argumento o destino (`peseta ruta "Origen" "<url>"`), sanitización local de direcciones privadas y comportamiento en modo degradado.
+- **Documentación y CI:** `README.md` y `packages/cli/README.md` recortados a 85 líneas con prompt corto de 5 líneas para agentes (sin badges inestables ni métricas promocionales; `RelLinks=0` y `0 PII`). Workflow `Evals` migrado a Node 24 con validación determinista offline + NER de 2 capas en `push`/`pull_request` y LLM en vivo reservado a `workflow_dispatch`/`schedule`.
+- **Bump de versión a `0.6.1`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.6.1,<0.7.0`, `__version__`, `uv.lock`, `docs/RELEASE_NOTES_v0.6.1.md` y `docs/schemas/fuel.schema.json`.
+
 ## [0.6.0] — 2026-12-24
 
 ### Añadido
