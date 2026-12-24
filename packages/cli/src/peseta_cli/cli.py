@@ -3206,6 +3206,204 @@ def _execute_gas(
         typer.echo(f"Informe Markdown exportado en: {report_md}")
 
 
+def _print_heating_summary(out: Any) -> None:
+    """Renderiza comparativa anual y payback de calefacción en <= 80 columnas."""
+    from rich.table import Table
+
+    console = make_console()
+    ins_txt = f" · Aislamiento: {out.insulation}" if out.insulation else ""
+    m2_txt = f" ({out.surface_m2:.0f} m²)" if out.surface_m2 is not None else ""
+    console.print("[bold cyan]Comparativa de calefacción (coste anual real)[/bold cyan]")
+    console.print(
+        f"Demanda: {out.thermal_demand_kwh:.0f} kWh/año{m2_txt} · "
+        f"Zona CTE: {out.climate_zone}{ins_txt} · Territorio: {out.territory}"
+    )
+    console.print(
+        f"Catálogos: gas={out.gas_catalog_source}, luz={out.electricity_catalog_source} · "
+        f"Peaje gas: {out.inferred_gas_toll}"
+    )
+    table = Table(title="Sistemas comparados (EUR/año)", padding=(0, 1))
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Sistema", overflow="fold")
+    table.add_column("Rend.", justify="right", no_wrap=True)
+    table.add_column("Energía", justify="right", no_wrap=True)
+    table.add_column("Fijo", justify="right", no_wrap=True)
+    table.add_column("Imp.", justify="right", no_wrap=True)
+    table.add_column("Total", justify="right", no_wrap=True)
+    if out.payback is not None:
+        table.add_column("Ahorro", justify="right", no_wrap=True)
+    for row in out.systems:
+        cells = [
+            str(row.rank),
+            row.system_name,
+            f"{row.efficiency_or_cop:.2f}",
+            f"{row.energy_annual_eur:.0f}",
+            f"{row.fixed_annual_eur:.0f}",
+            f"{row.taxes_annual_eur:.0f}",
+            f"{row.total_annual_eur:.2f}",
+        ]
+        if out.payback is not None:
+            sav = row.annual_savings_vs_current_eur
+            cells.append(f"{sav:+.0f}" if sav is not None else "-")
+        table.add_row(*cells)
+    console.print(table)
+    best = out.cheapest_system
+    console.print(
+        f"[bold green]Más barata:[/bold green] {best.system_name} "
+        f"({best.total_annual_eur:.2f} EUR/año · "
+        f"{best.cost_per_kwh_thermal_eur:.4f} EUR/kWh térmico)"
+    )
+    if out.payback is not None:
+        console.print(f"[bold]Payback:[/bold] {out.payback.verdict}")
+    for note in out.assumptions[:3]:
+        console.print(f"[dim]Nota: {note}[/dim]")
+    for warning in out.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@gas_app.command("calefaccion", cls=_PesetaHelpCommand)
+def gas_calefaccion_command(
+    demanda_kwh_termicos: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--demanda-kwh-termicos",
+            "--demanda-kwh",
+            help="Demanda térmica útil anual en kWh/año.",
+        ),
+    ] = None,
+    m2: Annotated[
+        Decimal | None,
+        typer.Option("--m2", help="Superficie calefactada en m² para estimar demanda CTE."),
+    ] = None,
+    zona_climatica: Annotated[
+        str,
+        typer.Option("--zona-climatica", help="Zona climática invernal CTE: A, B, C, D o E."),
+    ] = "D",
+    aislamiento: Annotated[
+        str,
+        typer.Option("--aislamiento", help="Nivel de aislamiento: malo, medio o bueno."),
+    ] = "medio",
+    sistema_actual: Annotated[
+        str | None,
+        typer.Option(
+            "--sistema-actual",
+            help="Sistema actual: gas, gasoleo, electrico o aerotermia.",
+        ),
+    ] = None,
+    coste_cambio_eur: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--coste-cambio-eur",
+            "--coste-cambio",
+            help="Inversión estimada para cambiar de sistema (EUR).",
+        ),
+    ] = None,
+    rendimiento_gas: Annotated[
+        Decimal,
+        typer.Option("--rendimiento-gas", help="Rendimiento caldera gas (defecto 0,92)."),
+    ] = Decimal("0.92"),
+    scop: Annotated[
+        Decimal | None,
+        typer.Option("--scop", help="SCOP estacional de aerotermia (override por zona)."),
+    ] = None,
+    rendimiento_gasoleo: Annotated[
+        Decimal,
+        typer.Option(
+            "--rendimiento-gasoleo",
+            help="Rendimiento caldera de gasóleo C (defecto 0,85).",
+        ),
+    ] = Decimal("0.85"),
+    precio_gasoleo_c: Annotated[
+        Decimal | None,
+        typer.Option("--precio-gasoleo-c", help="Precio gasóleo C en EUR/L (imp. incl.)."),
+    ] = None,
+    acumuladores_valle: Annotated[
+        bool,
+        typer.Option(
+            "--acumuladores-valle",
+            help="Modela calefacción eléctrica como acumuladores en valle P3.",
+        ),
+    ] = False,
+    cp: Annotated[
+        str | None,
+        typer.Option("--cp", "--postal-code", help="Código postal (territorio fiscal)."),
+    ] = None,
+    territorio: Annotated[
+        str | None,
+        typer.Option(
+            "--territorio",
+            help="Territorio fiscal: peninsula, baleares, canarias, ceuta o melilla.",
+        ),
+    ] = None,
+    incluir_locales: Annotated[
+        bool,
+        typer.Option(
+            "--incluir-locales",
+            help="Incluye tarifas CNMC locales o restringidas por provincia.",
+        ),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="No usa red; lee caché SQLite o catálogo curado."),
+    ] = False,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Compara vivienda tipo 90 m² zona D 100% offline."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Devuelve JSON estricto validado en stdout."),
+    ] = False,
+) -> None:
+    """Compara coste anual y amortización: gas TUR, aerotermia, eléctrico y gasóleo C."""
+    from peseta_cli.services.gas import run_heating_comparison
+    from peseta_core.gas import GasError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        out = run_heating_comparison(
+            demo=demo,
+            thermal_demand_kwh=demanda_kwh_termicos,
+            surface_m2=m2,
+            climate_zone=zona_climatica,
+            insulation=aislamiento,
+            current_system=sistema_actual,
+            switch_cost_eur=coste_cambio_eur,
+            gas_efficiency=rendimiento_gas,
+            scop=scop,
+            oil_efficiency=rendimiento_gasoleo,
+            heating_oil_price_eur_l=precio_gasoleo_c,
+            electric_offpeak_storage=acumuladores_valle,
+            postal_code=cp,
+            territorio=territorio,
+            incluir_locales=incluir_locales,
+            offline=offline,
+        )
+    except GasError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_HEATING_INPUT",
+            hint="Indica '--demanda-kwh-termicos', '--m2' o '--demo'.",
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada por seguridad.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(out.model_dump_json(indent=2) + "\n")
+        return
+    _print_heating_summary(out)
+
+
 @gas_app.callback(invoke_without_command=True)
 def gas_main_command(
     ctx: typer.Context,

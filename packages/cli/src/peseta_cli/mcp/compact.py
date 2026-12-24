@@ -590,3 +590,38 @@ def summarize_report(report: Any) -> str:
         f"{report.total_annual_savings_eur:.2f} EUR/año "
         f"({len(report.included_verticals)} verticales incluidas)."
     )
+
+
+def compact_heating(
+    out: Any,
+    *,
+    detail_level: DetailLevel = "compact",
+) -> tuple[Any, list[str], list[str]]:
+    """Compacta comparativa de calefacción preservando los 4 sistemas y payback."""
+    if detail_level == "full":
+        return out, clean_mcp_texts(out.assumptions), clean_mcp_texts(out.warnings)
+    return (
+        out.model_copy(update={"assumptions": [], "warnings": []}),
+        clean_mcp_texts(out.assumptions, limit=4),
+        clean_mcp_texts(out.warnings, limit=4),
+    )
+
+
+def summarize_heating(out: Any) -> str:
+    """Resumen en español de la comparativa anual de calefacción."""
+    best = out.cheapest_system
+    base = (
+        f"Calefacción ({out.thermal_demand_kwh:.0f} kWh/año, zona {out.climate_zone}): "
+        f"más barata {best.system_name} ({best.total_annual_eur:.2f} EUR/año)."
+    )
+    if out.payback is not None and out.payback.annual_savings_eur > 0:
+        pb = (
+            f", payback {out.payback.payback_years:.1f} años"
+            if out.payback.payback_years is not None
+            else ""
+        )
+        base += (
+            f" Ahorro vs {out.payback.current_system}: "
+            f"{out.payback.annual_savings_eur:.2f} EUR/año{pb}."
+        )
+    return base
