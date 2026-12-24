@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -2565,8 +2566,47 @@ def create_mcp_server() -> FastMCP:
     return server
 
 
+def _stderr_showwarning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    file: Any = None,
+    line: str | None = None,
+) -> None:
+    """Redirige cualquier warning de librerías estrictamente a stderr (stdout puro)."""
+    import warnings
+
+    target = sys.stderr if file is None or file is sys.stdout else file
+    target.write(warnings.formatwarning(message, category, filename, lineno, line))
+    target.flush()
+
+
 def run_mcp_stdio_server() -> None:
     """Arranca el servidor MCP exclusivamente sobre transporte stdio."""
+    import signal
+    import warnings
+
     _configure_stderr_logging()
-    server = create_mcp_server()
-    server.run(transport="stdio", show_banner=False)
+    prev_showwarning = warnings.showwarning
+    warnings.showwarning = _stderr_showwarning
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    prev_sigterm = None
+    try:
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+    except ValueError:
+        prev_sigterm = None
+
+    try:
+        server = create_mcp_server()
+        server.run(transport="stdio", show_banner=False)
+    except (BrokenPipeError, EOFError, KeyboardInterrupt):
+        return
+    finally:
+        warnings.showwarning = prev_showwarning
+        if prev_sigterm is not None:
+            with contextlib.suppress(ValueError):
+                signal.signal(signal.SIGTERM, prev_sigterm)
