@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from datetime import date
 from functools import lru_cache
@@ -51,11 +52,54 @@ class InsurersDirectoryData(BaseModel):
     insurers: list[InsurerDirectoryEntry] = Field(min_length=1)
 
 
+_CORPORATE_BOILERPLATE_TOKENS: frozenset[str] = frozenset(
+    {
+        "s",
+        "a",
+        "sa",
+        "sau",
+        "sl",
+        "slu",
+        "ag",
+        "cia",
+        "compania",
+        "de",
+        "y",
+        "en",
+        "seguros",
+        "reaseguros",
+        "generales",
+        "aseguradora",
+        "sociedad",
+        "prima",
+        "fija",
+        "espana",
+        "sucursal",
+        "grupo",
+        "auto",
+        "autos",
+        "automovil",
+        "hogar",
+        "vida",
+        "salud",
+        "decesos",
+        "mascotas",
+    }
+)
+
+
 def _normalize_lookup_key(raw: str) -> str:
     """Normaliza mayúsculas, acentos y espacios para búsqueda tolerante."""
     decomposed = unicodedata.normalize("NFKD", raw.strip().lower())
     without_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return " ".join(without_accents.split())
+
+
+def _strip_corporate_suffixes(normalized: str) -> str:
+    """Elimina sufijos societarios y ramos genéricos sin admitir palabras ajenas."""
+    cleaned = re.sub(r"[,.;()]", " ", normalized)
+    tokens = [tok for tok in cleaned.split() if tok and tok not in _CORPORATE_BOILERPLATE_TOKENS]
+    return " ".join(tokens)
 
 
 @lru_cache(maxsize=1)
@@ -91,13 +135,24 @@ def lookup_insurer(name: str | None) -> InsurerDirectoryEntry | None:
         if query in candidates:
             return entry
 
-    # 2. Coincidencia parcial segura (ej. "Mapfre España S.A." o "Catalana Occidente Hogar").
-    for entry in entries:
-        tokens = [
-            _normalize_lookup_key(entry.display_name),
-            *(_normalize_lookup_key(alias) for alias in entry.aliases),
-        ]
-        if any(len(tok) >= 4 and (tok in query or query in tok) for tok in tokens):
-            return entry
+    # 2. Coincidencia exacta tras quitar sufijos societarios/ramo conocidos
+    #    (ej. "Mapfre España S.A." -> "mapfre", "Catalana Occidente Hogar" -> "catalana occidente").
+    #    Rechaza nombres con calificativos distintos como "Mutua Falsa" o "Allianz Direct".
+    stripped_query = _strip_corporate_suffixes(query)
+    if stripped_query:
+        for entry in entries:
+            raw_candidates = {
+                _normalize_lookup_key(entry.insurer_id.replace("_", " ")),
+                _normalize_lookup_key(entry.display_name),
+                _normalize_lookup_key(entry.legal_name),
+                *(_normalize_lookup_key(alias) for alias in entry.aliases),
+            }
+            expanded = set(raw_candidates)
+            for cand in raw_candidates:
+                stripped_cand = _strip_corporate_suffixes(cand)
+                if stripped_cand:
+                    expanded.add(stripped_cand)
+            if stripped_query in expanded:
+                return entry
 
     return None
