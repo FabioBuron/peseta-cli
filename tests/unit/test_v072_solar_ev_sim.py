@@ -343,4 +343,4 @@ def test_luz_csv_ev_solar_cli_mcp_and_zero_cups(
         )
         return len(payload.encode("utf-8"))
 
-    assert asyncio.run(_check_size()) <= 18_900
+    assert asyncio.run(_check_size()) <= 19_500

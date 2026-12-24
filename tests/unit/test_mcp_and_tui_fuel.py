@@ -227,6 +227,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
             "compare_heating_systems",
             "optimize_telco_bundle",
             "compare_insurance_renewals",
+            "analyze_insurance_deductible",
             "generate_cancellation_letter",
             "analyze_mortgage_bonuses",
             "simulate_mortgage_prepayment",

@@ -421,4 +421,4 @@ def test_via_points_ordering_maps_urls_ssrf_and_cache_isolation(
             ).encode("utf-8")
         )
 
-    assert asyncio.run(_tools_bytes()) <= 19_000
+    assert asyncio.run(_tools_bytes()) <= 19_500
