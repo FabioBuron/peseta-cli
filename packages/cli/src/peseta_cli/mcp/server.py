@@ -21,6 +21,7 @@ from mcp.types import TextContent, ToolAnnotations
 
 from peseta_cli.mcp.compact import (
     DetailLevel,
+    clean_mcp_texts,
     compact_electricity,
     compact_ev_route,
     compact_fuel_route,
@@ -33,7 +34,7 @@ from peseta_cli.mcp.compact import (
     compact_nearby_fuel,
     compact_report,
     compact_telco,
-    dedupe_texts,
+    rewrite_cli_flags_for_mcp,
     summarize_electricity,
     summarize_ev_route,
     summarize_fuel_route,
@@ -133,7 +134,9 @@ def _inspect_maps_url_for_guidance(maps_url: str) -> tuple[dict[str, Any], bool,
     )
     info: dict[str, Any] = {}
     if not missing_origin and (parsed.origin is not None or parsed.origin_coords is not None):
-        info["origin"] = _sanitize_maps_place_label(parsed.origin, fallback="Origen (Maps)")
+        orig_label = _sanitize_maps_place_label(parsed.origin, fallback="")
+        if orig_label:
+            info["origin"] = orig_label
     if parsed.destination is not None or parsed.destination_coords is not None:
         info["destination"] = _sanitize_maps_place_label(
             parsed.destination, fallback="Destino (Maps)"
@@ -157,30 +160,34 @@ def _validation_error_dict(exc: McpInputValidationError) -> dict[str, Any]:
     )
 
 
-_CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
-    ("usa --demo", "usa demo=True"),
-    ("o '--demo'", "o demo=True"),
-    ("o --demo", "o demo=True"),
-    ("en modo --offline", "con offline=True"),
-    ("(--producto)", "(productos)"),
-    (
-        "--producto 'hogar:350:220:0.20'",
-        "productos=['hogar:350:220:0.20']",
+_PROFILE_KEYS_BY_TOOL: dict[str, tuple[str, ...]] = {
+    "simulate_electricity_20td": (
+        "territorio",
+        "bono_social",
+        "potencia_p1_kw",
+        "potencia_p2_kw",
     ),
-    (
-        "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
-        "productos=['vida:420:180:0.40', 'hogar:350:220:0.20']",
+    "analyze_electricity_csv": (
+        "territorio",
+        "bono_social",
+        "potencia_p1_kw",
+        "potencia_p2_kw",
     ),
-    ("--producto ", "productos "),
-)
+    "simulate_gas_tur": ("territorio",),
+    "optimize_fuel_route": (
+        "carburante",
+        "consumo_l_100km",
+        "litros_repostaje",
+        "evitar_peajes",
+    ),
+    "find_nearby_fuel": ("carburante", "consumo_l_100km", "litros_repostaje"),
+    "optimize_ev_route": ("evitar_peajes",),
+}
 
 
 def _rewrite_cli_flags_for_mcp(text: str) -> str:
     """Adapta referencias residuales a flags CLI en mensajes de error para consumidores MCP."""
-    out = text
-    for old, new in _CLI_FLAG_REPLACEMENTS:
-        out = out.replace(old, new)
-    return out
+    return rewrite_cli_flags_for_mcp(text)
 
 
 def _profile_confirmation_question(tool_name: str) -> str:
@@ -241,7 +248,7 @@ def _resolve_mcp_profile_decision(
         # Sin bucles molestos: si ya llegaron todos los overrides de perfil, ejecuta directo.
         if explicit_profile_complete:
             return False, None
-        saved_summary = {
+        all_saved = {
             "territorio": snap.profile.territorio,
             "bono_social": snap.profile.bono_social,
             "carburante": snap.profile.carburante,
@@ -251,6 +258,12 @@ def _resolve_mcp_profile_decision(
             "potencia_p2_kw": str(snap.profile.potencia_p2_kw),
             "evitar_peajes": snap.profile.evitar_peajes,
         }
+        relevant_keys = _PROFILE_KEYS_BY_TOOL.get(tool_name)
+        saved_summary = (
+            {k: all_saved[k] for k in relevant_keys if k in all_saved}
+            if relevant_keys is not None
+            else all_saved
+        )
         already: dict[str, Any] = {}
         if known_args:
             already.update({k: v for k, v in known_args.items() if v is not None})
@@ -263,7 +276,7 @@ def _resolve_mcp_profile_decision(
             data_freshness=snap.updated_at or datetime.now(UTC),
             agent_summary=(
                 "Hay un perfil local guardado (política 'ask'). Pregunta si desea usarlo "
-                "('use_saved'), fijarlo ('always') o ignorarlo ('new'/'ignore_saved')."
+                "('use_saved'), fijarlo ('always') o ignorarlo ('new')."
             ),
             already_known=already,
             missing_fields=[
@@ -272,7 +285,7 @@ def _resolve_mcp_profile_decision(
                     label="Preferencia de uso del perfil guardado",
                     required=True,
                     suggested_default="use_saved",
-                    choices=["use_saved", "always", "ignore_saved"],
+                    choices=["use_saved", "always", "new"],
                 )
             ],
             questions_for_user=[_profile_confirmation_question(tool_name)],
@@ -818,7 +831,11 @@ def optimize_fuel_route(
                     source="maps_url_parser",
                 )
         if eff_origin:
-            known_route["origin"] = _sanitize_maps_place_label(eff_origin, fallback="Origen (Maps)")
+            orig_label = _sanitize_maps_place_label(
+                eff_origin, fallback="" if eff_url is not None else "Origen (Maps)"
+            )
+            if orig_label:
+                known_route["origin"] = orig_label
         if eff_dest:
             known_route["destination"] = _sanitize_maps_place_label(
                 eff_dest, fallback="Destino (Maps)"
@@ -1239,7 +1256,11 @@ def optimize_ev_route(
                     source="maps_url_parser",
                 )
         if eff_origin:
-            known_ev["origin"] = _sanitize_maps_place_label(eff_origin, fallback="Origen (Maps)")
+            orig_label = _sanitize_maps_place_label(
+                eff_origin, fallback="" if eff_url is not None else "Origen (Maps)"
+            )
+            if orig_label:
+                known_ev["origin"] = orig_label
         if eff_dest:
             known_ev["destination"] = _sanitize_maps_place_label(
                 eff_dest, fallback="Destino (Maps)"
@@ -1534,7 +1555,11 @@ def simulate_gas_tur(
                 never_ask_for=["CUPS", "DNI/NIF", "IBAN", "dirección exacta"],
                 next_call_hint=NextCallHint(
                     tool="simulate_gas_tur",
-                    arguments={"kwh": "<kWh>", "days": int_days or 60, "toll": toll or "<RL1|RL2>"},
+                    arguments={
+                        "kwh": "<kWh>",
+                        "days": int_days if int_days is not None else "<dias_factura>",
+                        "toll": toll or "<RL1|RL2>",
+                    },
                 ),
             )
         use_profile, prompt_dict = _resolve_mcp_profile_decision(
@@ -1899,7 +1924,16 @@ def generate_cancellation_letter(
         delivery_channel=cast("DeliveryChannel", delivery_channel),
         save_to=None,
     )
-    warnings = dedupe_texts([*result.warnings, *extra_warnings])
+    if (
+        not demo
+        and not result.insurer_directory_matched
+        and eff_insurer.strip() != "[NOMBRE_ASEGURADORA]"
+    ):
+        extra_warnings.append(
+            f"La aseguradora '{eff_insurer.strip()}' no coincide con el directorio SAC verificado; "
+            "verifica manualmente el canal oficial de notificaciones antes de enviar el escrito."
+        )
+    warnings = clean_mcp_texts([*result.warnings, *extra_warnings])
     return McpToolResponse[CancellationLetterResult](
         data=result,
         data_freshness=datetime.now(UTC),
@@ -2365,10 +2399,11 @@ def simulate_mortgage_prepayment(
         comision_pct=dec_com,
         rendimiento_alternativo_pct=dec_rend,
     )
-    assumptions = dedupe_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
-    warnings = dedupe_texts(list(res.warnings), limit=4 if dl == "compact" else None)
+    assumptions = clean_mcp_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
+    warnings = clean_mcp_texts(list(res.warnings), limit=4 if dl == "compact" else None)
+    data_out = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
     return McpToolResponse[MortgagePrepaymentResult](
-        data=res,
+        data=data_out,
         data_freshness=res.data_freshness,
         source=res.source,
         degraded_mode=res.degraded_mode,
@@ -2579,6 +2614,7 @@ def _register_compact_tool(
                     "INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "DOMAIN_ERROR"
                 )
                 msg = _rewrite_cli_flags_for_mcp(str(exc))
+                hint = "Corrige los parámetros y vuelve a invocar la tool."
                 allowed: list[str] | None = None
                 if fn.__name__ == "generate_cancellation_letter":
                     if "Tipo de escrito no válido" in msg:
@@ -2587,10 +2623,19 @@ def _register_compact_tool(
                     elif "Canal no válido" in msg:
                         err_code = "INVALID_INPUT"
                         allowed = ["burofax", "correo_electronico_certificado", "ambos"]
+                elif fn.__name__ == "analyze_mortgage_bonuses" and (
+                    "productos" in msg.lower()
+                    or "formato inválido" in msg.lower()
+                    or "valores numéricos inválidos" in msg.lower()
+                ):
+                    hint = (
+                        "Usa formato 'nombre:coste_banco:coste_libre:dto_tin', p. ej. "
+                        "productos=['hogar:350:220:0.20', 'vida:420:180:0.40']."
+                    )
                 res = build_error_response(
                     code=err_code,
                     message=msg,
-                    hint="Corrige los parámetros y vuelve a invocar la tool.",
+                    hint=hint,
                     source=fn.__name__,
                     allowed_values=allowed,
                     details=getattr(exc, "details", None),
@@ -2622,7 +2667,18 @@ def _register_prompts(server: FastMCP) -> None:
         t_low = tipo.strip().lower()
         if t_low == "ev":
             tool_hint = "`optimize_ev_route`"
-        elif t_low in {"combustion", "combustión", "fuel", "gasolina", "diesel", "diésel", "glp"}:
+        elif t_low in {
+            "combustion",
+            "combustión",
+            "combustible",
+            "carburante",
+            "coche",
+            "fuel",
+            "gasolina",
+            "diesel",
+            "diésel",
+            "glp",
+        }:
             tool_hint = "`optimize_fuel_route`"
         else:
             tool_hint = "`optimize_fuel_route` (combustión) o `optimize_ev_route` (eléctrico)"

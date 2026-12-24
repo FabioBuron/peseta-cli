@@ -279,6 +279,11 @@ def run_gas_simulation(
                 extra_assumptions.append(
                     f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
                 )
+            elif profile_snap.sources["territorio"] == "fabrica":
+                extra_assumptions.append(
+                    f"Sin código postal ni territorio: aplicado CP {resolved_cp} "
+                    "(Península, IVA 21%) por defecto."
+                )
         resolved_start = start_date or pdf_invoice.start_date.value
         resolved_end = end_date or pdf_invoice.end_date.value
         resolved_kwh = kwh if kwh is not None else pdf_invoice.consumption_kwh.value
@@ -303,6 +308,11 @@ def run_gas_simulation(
             if profile_snap.sources["territorio"] == "perfil":
                 extra_assumptions.append(
                     f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
+                )
+            elif profile_snap.sources["territorio"] == "fabrica":
+                extra_assumptions.append(
+                    f"Sin código postal ni territorio: aplicado CP {resolved_cp} "
+                    "(Península, IVA 21%) por defecto."
                 )
         resolved_start, resolved_end = _resolve_period(
             days=days,
