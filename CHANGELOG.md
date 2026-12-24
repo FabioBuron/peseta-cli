@@ -2,6 +2,19 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.7.0] — 2026-12-24
+
+### Añadido
+- **Optimización de contexto MCP y descubrimiento:** reducción de `-28,8%` en `tools/list` (`23.680 → 16.867 B`, `17/17` tools con `ToolAnnotations`), `-54,5%` en respuestas con `detail_level="compact"` (`0/13` duplicación de `structuredContent`), server `instructions` (`_MCP_INSTRUCTIONS`, `523 B`), `5` MCP Prompts (`planificar_ruta`, `optimizar_luz`, `optimizar_telco`, `revisar_hipoteca`, `auditoria_hogar`) y `peseta describe [COMANDO] --json --compact` (`-51,1%` a `-90,6%`).
+- **Flujo conversacional guiado y entradas tolerantes:** protocolo estructurado `needs_input` (`already_known`, `questions_for_user`, `never_ask_for`, `next_call_hint`), normalización de carburantes, niveles y separadores de miles españoles (`"gasolina 95"`, `"lleno"`, `"180.000 €"`, `"150k"`) y enrutado automático de URLs de Google Maps en `origin`/`destination`.
+- **Accesibilidad CLI/TUI:** soporte estricto de `NO_COLOR=1`, `TERM=dumb` y `--no-color` sin escapes ANSI ni truncamientos `…` a 80 columnas, modal de ayuda TUI actualizado (`1..7` + `Tab`/`Shift+Tab`), foco de alto contraste y *tooltips* en español.
+
+### Cambiado
+- **Bump de versión a `0.7.0`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.7.0,<0.8.0`, `__version__`, `uv.lock`, `packages/core/README.md` y `docs/RELEASE_NOTES_v0.7.0.md`.
+
+### Corregido
+- **Privacidad, precisión y ciclo de vida `stdio`:** limpieza de calle antes de geocodificar con Photon, propagación de peajes en el caso de 1 parada dentro del motor multi-parada, etiquetado honesto `Degradado`/`Fallback`/`Referencia` en informes, filtro estricto en `lookup_insurer` y cierre limpio de transporte MCP `stdio`.
+
 ## [0.6.1] — 2026-12-24
 
 ### Añadido
