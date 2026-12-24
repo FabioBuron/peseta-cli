@@ -118,7 +118,40 @@ def build_describe_index(version: str) -> DescribeIndexResponse:
     return doc
 
 
-def build_describe_command(command: str, *, version: str) -> DescribeCommandResponse:
+def _compact_schema(schema: dict[str, Any], *, full_hint: str) -> dict[str, Any]:
+    """Resume un JSON Schema conservando $schema, título, required y propiedades raíz."""
+    props = schema.get("properties")
+    compact_props: dict[str, Any] = {}
+    if isinstance(props, dict):
+        for key, prop in props.items():
+            if not isinstance(prop, dict):
+                continue
+            if "type" in prop:
+                compact_props[key] = {"type": prop["type"]}
+            elif "anyOf" in prop:
+                types = [item.get("type") for item in prop["anyOf"] if isinstance(item, dict)]
+                compact_props[key] = {"type": [t for t in types if t]}
+            else:
+                compact_props[key] = {}
+    out: dict[str, Any] = {
+        "$schema": schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+        "title": schema.get("title", "CompactSchema"),
+        "type": schema.get("type", "object"),
+        "full_schema_hint": full_hint,
+    }
+    if "required" in schema:
+        out["required"] = schema["required"]
+    if compact_props:
+        out["properties"] = compact_props
+    return out
+
+
+def build_describe_command(
+    command: str,
+    *,
+    version: str,
+    compact: bool = False,
+) -> DescribeCommandResponse:
     """Construye la especificación exhaustiva + esquemas embebidos de un comando concreto."""
     canonical = resolve_canonical_command(command)
     if canonical is None or canonical not in COMMAND_SPECS:
@@ -158,6 +191,13 @@ def build_describe_command(command: str, *, version: str) -> DescribeCommandResp
             )
         )
 
+    out_schema = _output_schema_for_command(canonical)
+    err_schema = _error_schema()
+    if compact:
+        full_hint = f"peseta describe {canonical} --json"
+        out_schema = _compact_schema(out_schema, full_hint=full_hint)
+        err_schema = _compact_schema(err_schema, full_hint=full_hint)
+
     doc = DescribeCommandResponse(
         version=version,
         command=spec.name,
@@ -171,8 +211,8 @@ def build_describe_command(command: str, *, version: str) -> DescribeCommandResp
         parameters=params,
         examples=[CommandExample(description=d, command=c) for d, c in spec.examples],
         exit_codes=[ExitCodeSpec(code=c, meaning=m) for c, m in spec.exit_codes],
-        output_schema=_output_schema_for_command(canonical),
-        error_schema=_error_schema(),
+        output_schema=out_schema,
+        error_schema=err_schema,
     )
     assert_no_pii(doc.model_dump_json(), context=f"peseta describe {canonical}")
     return doc
