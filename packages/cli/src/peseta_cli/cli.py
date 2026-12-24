@@ -4667,7 +4667,34 @@ def audit_insurance_command(
     )
 
 
+def _wrap_markdown_for_terminal(markdown: str, *, width: int) -> str:
+    """Ajusta líneas largas de Markdown al ancho del terminal sin ANSI ni truncado '…'."""
+    import textwrap
+
+    eff_width = max(40, width)
+    out_lines: list[str] = []
+    for raw_line in markdown.splitlines():
+        if len(raw_line) <= eff_width:
+            out_lines.append(raw_line)
+            continue
+        stripped = raw_line.lstrip()
+        indent_len = len(raw_line) - len(stripped)
+        base_indent = " " * min(indent_len, 8)
+        sub_indent = base_indent + ("  " if stripped.startswith(("- ", "* ", "> ")) else "")
+        wrapped = textwrap.wrap(
+            raw_line,
+            width=eff_width,
+            subsequent_indent=sub_indent,
+            break_long_words=True,
+            break_on_hyphens=False,
+        )
+        out_lines.extend(wrapped or [raw_line])
+    return "\n".join(out_lines) + ("\n" if markdown.endswith("\n") else "")
+
+
 def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> None:
+    import shutil
+
     from peseta_cli.services.report import EmptyReportError, generate_executive_report
     from peseta_core.electricity import ElectricityError
     from peseta_core.fuel import FuelError
@@ -4686,7 +4713,14 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
         if json_output:
             sys.stdout.write(payload.model_dump_json(indent=2) + "\n")
         else:
-            sys.stdout.write(payload.markdown)
+            env_cols = os.environ.get("COLUMNS", "").strip()
+            if env_cols.isdigit() and int(env_cols) > 0:
+                sys.stdout.write(_wrap_markdown_for_terminal(payload.markdown, width=int(env_cols)))
+            elif sys.stdout.isatty():
+                width = shutil.get_terminal_size(fallback=(80, 24)).columns
+                sys.stdout.write(_wrap_markdown_for_terminal(payload.markdown, width=width))
+            else:
+                sys.stdout.write(payload.markdown)
     except EmptyReportError as exc:
         _fail(
             str(exc),

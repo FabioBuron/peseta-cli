@@ -296,7 +296,7 @@ def test_guided_elicitation_and_non_looping_profile(
     )
     assert r_partial["status"] == "needs_input"
     g_partial = GuidancePayload.model_validate(r_partial["data"])
-    assert g_partial.already_known["origin"] == "Origen (Maps)"
+    assert "origin" not in g_partial.already_known
     assert g_partial.already_known["avoid_tolls"] is True
     assert g_partial.already_known["tank_capacity_l"] == 40.0
     assert {m.field for m in g_partial.missing_fields} == {"fuel_type", "initial_fuel_pct"}

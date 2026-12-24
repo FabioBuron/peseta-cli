@@ -7,6 +7,58 @@ from typing import Any, Literal
 DetailLevel = Literal["compact", "full"]
 
 
+_CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("'peseta ruta --ev --demo'", "'optimize_ev_route(demo=True)'"),
+    ("usa --demo", "usa demo=True"),
+    ("o '--demo'", "o demo=True"),
+    ("o --demo", "o demo=True"),
+    ("prueba '--demo'", "prueba demo=True"),
+    ("en modo --demo", "con demo=True"),
+    ("en modo --offline", "con offline=True"),
+    ("sin --offline", "sin offline=True"),
+    ("(--importe-actual / --actual)", "(current_monthly_eur)"),
+    ("(--importe-actual)", "(current_eur)"),
+    ("(--incluir-locales)", "(include_local_offers=True)"),
+    ("(--streaming)", "(streaming)"),
+    ("(--incluir-historicas)", "(include_historical=True)"),
+    ("usa --incluir-historicas", "usa include_historical=True"),
+    ("usa --sin-peajes", "usa avoid_tolls=True"),
+    ("Usa --sin-peajes", "Usa avoid_tolls=True"),
+    ("con --sin-peajes", "con avoid_tolls=True"),
+    ("Modo --sin-peajes", "Modo avoid_tolls=True"),
+    ("usa --verificar-desvio", "usa verify_detour=True"),
+    ("`--tipo reclamacion-dgsfp`", '`document_type="reclamacion-dgsfp"`'),
+    ("--tipo reclamacion-dgsfp", 'document_type="reclamacion-dgsfp"'),
+    ("(--producto)", "(productos)"),
+    (
+        "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
+        "productos=['vida:420:180:0.40', 'hogar:350:220:0.20']",
+    ),
+    (
+        "--producto 'hogar:350:220:0.20'",
+        "productos=['hogar:350:220:0.20']",
+    ),
+    ("--verificar-desvio", "verify_detour=True"),
+    ("--sin-peajes", "avoid_tolls=True"),
+    ("--incluir-locales", "include_local_offers=True"),
+    ("--importe-actual", "current_eur"),
+    ("--streaming", "streaming"),
+    ("--incluir-historicas", "include_historical=True"),
+    ("--tipo ", "document_type "),
+    ("--producto ", "productos "),
+    ("--offline", "offline=True"),
+    ("--demo", "demo=True"),
+)
+
+
+def rewrite_cli_flags_for_mcp(text: str) -> str:
+    """Adapta referencias residuales a flags CLI en textos devueltos por MCP."""
+    out = text
+    for old, new in _CLI_FLAG_REPLACEMENTS:
+        out = out.replace(old, new)
+    return out
+
+
 def dedupe_texts(items: list[str], *, limit: int | None = None) -> list[str]:
     """Elimina duplicados exactos conservando orden y acotando longitud opcional."""
     seen: set[str] = set()
@@ -20,6 +72,11 @@ def dedupe_texts(items: list[str], *, limit: int | None = None) -> list[str]:
         if limit is not None and len(out) >= limit:
             break
     return out
+
+
+def clean_mcp_texts(items: list[str], *, limit: int | None = None) -> list[str]:
+    """Reescribe flags CLI a parámetros MCP y deduplica preservando orden."""
+    return dedupe_texts([rewrite_cli_flags_for_mcp(raw) for raw in items], limit=limit)
 
 
 def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -127,22 +184,34 @@ def compact_report_markdown(markdown: str) -> str:
         out_lines.extend(body)
         out_lines.append("")
 
+    raw = markdown.strip()
     compact = "\n".join(out_lines).strip()
     if not compact:
         return markdown
-    return compact + "\n\n_(Usa detail_level='full' para el informe Markdown íntegro.)_\n"
+    with_footer = compact + "\n\n_(Usa detail_level='full' para el informe Markdown íntegro.)_\n"
+    if len(with_footer.encode("utf-8")) < len(raw.encode("utf-8")):
+        return with_footer
+    if len(compact.encode("utf-8")) <= len(raw.encode("utf-8")):
+        return compact
+    return raw
 
 
 def compact_electricity(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
     """Recorta listas largas de ofertas 2.0TD en modo compact manteniendo el esquema válido."""
-    assumptions = dedupe_texts(list(out.assumptions))
-    warnings = dedupe_texts(list(out.warnings))
+    assumptions = clean_mcp_texts(list(out.assumptions))
+    warnings = clean_mcp_texts(list(out.warnings))
     if detail_level == "full":
-        return out, assumptions, warnings
+        full_report = out.report.model_copy(
+            update={"warnings": clean_mcp_texts(list(out.report.warnings))}
+        )
+        full_out = out.model_copy(
+            update={"report": full_report, "assumptions": assumptions, "warnings": warnings}
+        )
+        return full_out, assumptions, warnings
     trimmed_report = out.report.model_copy(
         update={
             "comparisons": list(out.report.comparisons[:3]),
-            "warnings": dedupe_texts(list(out.report.warnings), limit=4),
+            "warnings": clean_mcp_texts(list(out.report.warnings), limit=4),
         }
     )
     trimmed = out.model_copy(
@@ -165,10 +234,11 @@ def _prioritize_gas_assumptions(assumptions: list[str], *, limit: int = 4) -> li
 
 def compact_gas(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
     """Recorta comparativas de gas en modo compact preservando best_offer y avisos de base."""
-    assumptions = dedupe_texts(list(out.assumptions))
-    warnings = dedupe_texts(list(out.warnings))
+    assumptions = clean_mcp_texts(list(out.assumptions))
+    warnings = clean_mcp_texts(list(out.warnings))
     if detail_level == "full":
-        return out, assumptions, warnings
+        full_out = out.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_out, assumptions, warnings
     trimmed = out.model_copy(
         update={
             "comparisons": list(out.comparisons[:3]),
@@ -180,15 +250,22 @@ def compact_gas(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str],
 
 
 def compact_fuel_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta paradas alternativas en compact preservando todas las paradas requeridas."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    """Recorta paradas alternativas en compact evitando duplicar best_stop en parada única."""
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
-    keep_n = max(3, int(res.stops_required or 1)) if res.is_multistop else 3
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
+    if res.is_multistop:
+        keep_n = max(3, int(res.stops_required or 1))
+        stops = list(res.stops[:keep_n])
+    elif res.best_stop is not None:
+        stops = [s for s in res.stops if s.station_id != res.best_stop.station_id][:2]
+    else:
+        stops = list(res.stops[:3])
     trimmed = res.model_copy(
         update={
-            "stops": list(res.stops[:keep_n]),
+            "stops": stops,
             "assumptions": dedupe_texts(assumptions, limit=2),
             "warnings": dedupe_texts(warnings, limit=4),
         }
@@ -197,14 +274,19 @@ def compact_fuel_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, lis
 
 
 def compact_nearby_fuel(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta gasolineras cercanas a Top-3 en compact manteniendo esquema NearbyFuelResult."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    """Recorta gasolineras cercanas en compact evitando duplicar best_stop en stops."""
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
+    if res.best_stop is not None:
+        stops = [s for s in res.stops if s.station_id != res.best_stop.station_id][:2]
+    else:
+        stops = list(res.stops[:3])
     trimmed = res.model_copy(
         update={
-            "stops": list(res.stops[:3]),
+            "stops": stops,
             "assumptions": dedupe_texts(assumptions, limit=2),
             "warnings": dedupe_texts(warnings, limit=4),
         }
@@ -213,15 +295,21 @@ def compact_nearby_fuel(res: Any, *, detail_level: DetailLevel) -> tuple[Any, li
 
 
 def compact_ev_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta paradas EV candidatas en compact preservando el plan de recarga."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    """Recorta paradas EV candidatas en compact evitando duplicar best_stop en parada única."""
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
-    keep_n = max(3, len(res.planned_stops or []))
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
+    planned_len = len(res.planned_stops or [])
+    if planned_len <= 1 and res.best_stop is not None:
+        stops = [s for s in res.stops if s.charger_id != res.best_stop.charger_id][:2]
+    else:
+        keep_n = max(3, planned_len)
+        stops = list(res.stops[:keep_n])
     trimmed = res.model_copy(
         update={
-            "stops": list(res.stops[:keep_n]),
+            "stops": stops,
             "assumptions": dedupe_texts(assumptions, limit=2),
             "warnings": dedupe_texts(warnings, limit=4),
         }
@@ -230,18 +318,24 @@ def compact_ev_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[
 
 
 def compact_telco(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta combinaciones telco a Top-3 en compact preservando best_overall."""
-    assumptions = dedupe_texts(list(out.assumptions))
-    warnings = dedupe_texts(list(out.warnings))
+    """Recorta combinaciones telco en compact evitando duplicar best_overall."""
+    assumptions = clean_mcp_texts(list(out.assumptions))
+    warnings = clean_mcp_texts(list(out.warnings))
     if detail_level == "full":
-        return out, assumptions, warnings
-    trimmed = out.model_copy(
-        update={
-            "top_combinations": list(out.top_combinations[:3]),
-            "assumptions": dedupe_texts(assumptions, limit=4),
-            "warnings": dedupe_texts(warnings, limit=4),
-        }
-    )
+        full_out = out.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_out, assumptions, warnings
+    best_id = out.best_overall.combo_id
+    alt_combos = [c for c in out.top_combinations if c.combo_id != best_id][:2]
+    update: dict[str, Any] = {
+        "top_combinations": alt_combos,
+        "assumptions": dedupe_texts(assumptions, limit=4),
+        "warnings": dedupe_texts(warnings, limit=4),
+    }
+    if out.best_single_operator is not None and out.best_single_operator.combo_id == best_id:
+        update["best_single_operator"] = None
+    if out.best_split is not None and out.best_split.combo_id == best_id:
+        update["best_split"] = None
+    trimmed = out.model_copy(update=update)
     return trimmed, trimmed.assumptions, trimmed.warnings
 
 
@@ -249,10 +343,11 @@ def compact_insurance_audit(
     res: Any, *, detail_level: DetailLevel
 ) -> tuple[Any, list[str], list[str]]:
     """Recorta presupuestos y avisos repetidos de auditoría de seguros en modo compact."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
     trimmed = res.model_copy(
         update={
             "comparisons": list(res.comparisons[:3]),
@@ -267,10 +362,11 @@ def compact_insurance_renewal(
     res: Any, *, detail_level: DetailLevel
 ) -> tuple[Any, list[str], list[str]]:
     """Recorta cambios secundarios en comparativa de renovación en modo compact."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
     trimmed = res.model_copy(
         update={
             "coverage_changes": list(res.coverage_changes[:5]),
@@ -288,10 +384,11 @@ def compact_mortgage_bonuses(
     res: Any, *, detail_level: DetailLevel
 ) -> tuple[Any, list[str], list[str]]:
     """Recorta supuestos y avisos de bonificaciones hipotecarias en modo compact."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
     trimmed = res.model_copy(
         update={
             "assumptions": dedupe_texts(assumptions, limit=2),
@@ -305,10 +402,11 @@ def compact_mortgage_switch(
     res: Any, *, detail_level: DetailLevel
 ) -> tuple[Any, list[str], list[str]]:
     """Recorta filas de sensibilidad Euríbor a 5 en modo compact."""
-    assumptions = dedupe_texts(list(res.assumptions))
-    warnings = dedupe_texts(list(res.warnings))
+    assumptions = clean_mcp_texts(list(res.assumptions))
+    warnings = clean_mcp_texts(list(res.warnings))
     if detail_level == "full":
-        return res, assumptions, warnings
+        full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
+        return full_res, assumptions, warnings
     trimmed = res.model_copy(
         update={
             "sensitivity": list(res.sensitivity[:5]),
@@ -336,7 +434,8 @@ def summarize_electricity(out: Any) -> str:
     return (
         f"Luz 2.0TD{deg}: mejor '{best.marketer} {best.tariff_name}' "
         f"({best.annualized_eur:.2f} EUR/año, ahorro {best.savings_annual_eur:+.2f} EUR/año). "
-        f"Potencia: {p_rec.recommended_p1_kw}/{p_rec.recommended_p2_kw} kW. Fuente: {out.source}."
+        f"Potencia: contratada {p_rec.current_p1_kw}/{p_rec.current_p2_kw} kW -> "
+        f"recomendada {p_rec.recommended_p1_kw}/{p_rec.recommended_p2_kw} kW. Fuente: {out.source}."
     )
 
 
@@ -424,11 +523,16 @@ def summarize_telco(out: Any) -> str:
         if out.request.current_monthly_eur is not None
         else ""
     )
+    src_note = (
+        f"{out.source} (catálogo local de referencia)"
+        if out.catalog_source == "curated_fallback" and not out.degraded_mode
+        else out.source
+    )
     return (
         f"Telco{deg}: #1 {best.strategy_label} ({ops}) "
         f"{best.definitive_monthly_eur:.2f} EUR/mes "
         f"({best.definitive_annual_eur:.2f} EUR/año{sav}). "
-        f"Fuente: {out.source}."
+        f"Fuente: {src_note}."
     )
 
 
