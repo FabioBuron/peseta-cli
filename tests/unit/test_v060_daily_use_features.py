@@ -718,7 +718,7 @@ def test_mcp_stdio_new_v060_tools_zero_pii(
         assert "find_nearby_fuel" in tools
         assert "analyze_electricity_csv" in tools
         assert "optimize_telco_bundle" in tools
-        assert len(tools) == 17
+        assert len(tools) == 18
 
         r_near = await server.call_tool(
             "find_nearby_fuel",
@@ -807,7 +807,7 @@ def test_mcp_stdio_new_v060_tools_zero_pii(
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
-    assert len(tools_msg["result"]["tools"]) == 17
+    assert len(tools_msg["result"]["tools"]) == 18
 
 
 def test_qa_r1_regressions_round_trip_urls_power_basis_and_80col_tables(

@@ -2376,6 +2376,39 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ),
         ),
     ),
+    "gas calefaccion": CommandHelpSpec(
+        name="gas calefaccion",
+        panel="Comandos principales",
+        summary=(
+            "Compara coste anual y amortización entre gas natural (TUR/libre), "
+            "aerotermia, radiadores eléctricos (o acumuladores valle P3) y gasóleo C."
+        ),
+        description=(
+            "Estima el coste anual total (energía, término fijo e impuestos/IVA/IGIC) "
+            "para cubrir la demanda térmica anual explícita o calculada según zona "
+            "climática CTE (A-E) y aislamiento. Calcula ahorro anual y payback cuando "
+            "se indica sistema actual e inversión."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Demanda térmica explícita (--demanda-kwh-termicos).",
+            "Estimación orientativa CTE España por superficie (--m2), zona (A-E) y aislamiento.",
+        ),
+        profile_integration="Hereda 'territorio' desde 'peseta perfil' si no pasas --cp.",
+        privacy_and_fallback=(
+            "100% local sin PII; reutiliza catálogos CNMC/VPS/SQLite o curado sin APIs nuevas.",
+        ),
+        examples=(
+            ("Escenario demo 90 m² zona D", "peseta gas calefaccion --demo"),
+            (
+                "Vivienda real con payback",
+                "peseta gas calefaccion --m2 90 --zona-climatica D "
+                "--sistema-actual gasoleo --coste-cambio-eur 8500 --json",
+            ),
+        ),
+        exit_codes=GLOBAL_EXIT_CODES,
+        params=(),
+    ),
 }
 
 
@@ -2389,7 +2422,10 @@ def resolve_canonical_command(raw: str) -> str | None:
 
 def format_command_epilog(command_name: str) -> str | None:
     """Construye el bloque extendido `--help` de un comando para divulgación progresiva."""
-    spec = COMMAND_SPECS.get("ruta cerca" if command_name == "cerca" else command_name)
+    mapped = {"cerca": "ruta cerca", "calefaccion": "gas calefaccion"}.get(
+        command_name, command_name
+    )
+    spec = COMMAND_SPECS.get(mapped)
     if spec is None:
         return None
 

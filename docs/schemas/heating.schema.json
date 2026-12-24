@@ -1,0 +1,376 @@
+{
+  "$defs": {
+    "HeatingPaybackSummary": {
+      "description": "Resumen de ahorro anual neto y amortización frente al sistema actual.",
+      "properties": {
+        "annual_savings_eur": {
+          "title": "Annual Savings Eur",
+          "type": "string"
+        },
+        "current_annual_eur": {
+          "title": "Current Annual Eur",
+          "type": "string"
+        },
+        "current_system": {
+          "enum": [
+            "gas",
+            "aerotermia",
+            "electrico",
+            "gasoleo"
+          ],
+          "title": "Current System",
+          "type": "string"
+        },
+        "payback_years": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payback Years"
+        },
+        "recommended_annual_eur": {
+          "title": "Recommended Annual Eur",
+          "type": "string"
+        },
+        "recommended_system": {
+          "enum": [
+            "gas",
+            "aerotermia",
+            "electrico",
+            "gasoleo"
+          ],
+          "title": "Recommended System",
+          "type": "string"
+        },
+        "switch_cost_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Switch Cost Eur"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "current_system",
+        "recommended_system",
+        "current_annual_eur",
+        "recommended_annual_eur",
+        "annual_savings_eur",
+        "verdict"
+      ],
+      "title": "HeatingPaybackSummary",
+      "type": "object"
+    },
+    "HeatingSystemCostBreakdown": {
+      "description": "Desglose anual de energía, fijo, impuestos y amortización de un sistema térmico.",
+      "properties": {
+        "annual_savings_vs_current_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annual Savings Vs Current Eur"
+        },
+        "cost_per_kwh_thermal_eur": {
+          "title": "Cost Per Kwh Thermal Eur",
+          "type": "string"
+        },
+        "efficiency_or_cop": {
+          "title": "Efficiency Or Cop",
+          "type": "string"
+        },
+        "energy_annual_eur": {
+          "title": "Energy Annual Eur",
+          "type": "string"
+        },
+        "final_energy_kwh": {
+          "title": "Final Energy Kwh",
+          "type": "string"
+        },
+        "fixed_annual_eur": {
+          "title": "Fixed Annual Eur",
+          "type": "string"
+        },
+        "liters_per_year": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Liters Per Year"
+        },
+        "payback_years": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payback Years"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "system_id": {
+          "enum": [
+            "gas",
+            "aerotermia",
+            "electrico",
+            "gasoleo"
+          ],
+          "title": "System Id",
+          "type": "string"
+        },
+        "system_name": {
+          "title": "System Name",
+          "type": "string"
+        },
+        "tariff_label": {
+          "title": "Tariff Label",
+          "type": "string"
+        },
+        "taxes_annual_eur": {
+          "title": "Taxes Annual Eur",
+          "type": "string"
+        },
+        "total_annual_eur": {
+          "title": "Total Annual Eur",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "system_id",
+        "system_name",
+        "efficiency_or_cop",
+        "final_energy_kwh",
+        "tariff_label",
+        "energy_annual_eur",
+        "fixed_annual_eur",
+        "taxes_annual_eur",
+        "total_annual_eur",
+        "cost_per_kwh_thermal_eur"
+      ],
+      "title": "HeatingSystemCostBreakdown",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contrato validado de salida CLI --json y MCP para peseta gas calefaccion.",
+  "properties": {
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "cheapest_system": {
+      "$ref": "#/$defs/HeatingSystemCostBreakdown"
+    },
+    "climate_zone": {
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E"
+      ],
+      "title": "Climate Zone",
+      "type": "string"
+    },
+    "data_freshness": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data Freshness"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "demand_source": {
+      "enum": [
+        "explicit_kwh",
+        "estimated_cte"
+      ],
+      "title": "Demand Source",
+      "type": "string"
+    },
+    "electric_offpeak_storage": {
+      "default": false,
+      "title": "Electric Offpeak Storage",
+      "type": "boolean"
+    },
+    "electricity_catalog_source": {
+      "default": "curated_fallback",
+      "enum": [
+        "cnmc_live",
+        "vps_lkg",
+        "curated_fallback",
+        "demo"
+      ],
+      "title": "Electricity Catalog Source",
+      "type": "string"
+    },
+    "gas_catalog_source": {
+      "default": "curated_fallback",
+      "enum": [
+        "cnmc_live",
+        "vps_lkg",
+        "curated_fallback",
+        "demo"
+      ],
+      "title": "Gas Catalog Source",
+      "type": "string"
+    },
+    "inferred_gas_toll": {
+      "enum": [
+        "RL1",
+        "RL2",
+        "RL3"
+      ],
+      "title": "Inferred Gas Toll",
+      "type": "string"
+    },
+    "input_mode": {
+      "enum": [
+        "demo",
+        "explicit_kwh",
+        "estimated_cte"
+      ],
+      "title": "Input Mode",
+      "type": "string"
+    },
+    "insulation": {
+      "anyOf": [
+        {
+          "enum": [
+            "malo",
+            "medio",
+            "bueno"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Insulation"
+    },
+    "payback": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HeatingPaybackSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "postal_code": {
+      "title": "Postal Code",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "surface_m2": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Surface M2"
+    },
+    "systems": {
+      "items": {
+        "$ref": "#/$defs/HeatingSystemCostBreakdown"
+      },
+      "title": "Systems",
+      "type": "array"
+    },
+    "territory": {
+      "enum": [
+        "PENINSULA_BALEARES",
+        "CANARIAS",
+        "CEUTA",
+        "MELILLA"
+      ],
+      "title": "Territory",
+      "type": "string"
+    },
+    "thermal_demand_kwh": {
+      "title": "Thermal Demand Kwh",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "input_mode",
+    "source",
+    "territory",
+    "postal_code",
+    "climate_zone",
+    "thermal_demand_kwh",
+    "demand_source",
+    "inferred_gas_toll",
+    "cheapest_system",
+    "systems"
+  ],
+  "title": "HeatingComparisonOutput",
+  "type": "object"
+}

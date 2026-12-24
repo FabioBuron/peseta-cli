@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from peseta_cli.clients.cnmc import CnmcPublicClient
     from peseta_cli.clients.vps import VpsClient
     from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.gas.heating import HeatingComparisonOutput
     from peseta_core.insurance import GasInvoicePdfExtracted
 
 
@@ -540,3 +541,228 @@ def run_gas_simulation(
         simulations_by_offer=sims_by_offer,
         scenario_label=f"Suministro Gas Natural ({filtered_out.current_toll} · CP {resolved_cp})",
     )
+
+
+def run_heating_comparison(
+    *,
+    demo: bool = False,
+    thermal_demand_kwh: Decimal | None = None,
+    surface_m2: Decimal | None = None,
+    climate_zone: str = "D",
+    insulation: str = "medio",
+    current_system: str | None = None,
+    switch_cost_eur: Decimal | None = None,
+    gas_efficiency: Decimal = Decimal("0.92"),
+    scop: Decimal | None = None,
+    oil_efficiency: Decimal = Decimal("0.85"),
+    heating_oil_price_eur_l: Decimal | None = None,
+    electric_offpeak_storage: bool = False,
+    postal_code: str | None = None,
+    territorio: str | None = None,
+    incluir_locales: bool = False,
+    offline: bool = False,
+    db: LocalDatabase | None = None,
+    cnmc_client: CnmcPublicClient | None = None,
+    vps_client: VpsClient | None = None,
+    use_profile: bool = True,
+) -> HeatingComparisonOutput:
+    """Compara sistemas de calefacción reutilizando catálogos CNMC/VPS/SQLite sin APIs nuevas."""
+    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.services.profile import load_profile_readonly
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.data import load_curated_catalog
+    from peseta_core.electricity import CatalogSource, ElectricityTariff
+    from peseta_core.gas import compare_heating_systems
+    from peseta_core.profile import factory_profile_snapshot
+
+    extra_assumptions: list[str] = []
+    extra_warnings: list[str] = []
+
+    gas_curated = load_curated_gas_catalog()
+    elec_curated = load_curated_catalog()
+    gas_tariffs: list[GasTariff] = list(gas_curated.tariffs)
+    elec_tariffs: list[ElectricityTariff] = list(elec_curated.tariffs)
+    gas_src: GasCatalogSource = "demo" if demo else "curated_fallback"
+    elec_src: CatalogSource = "demo" if demo else "curated_fallback"
+    freshness: datetime | None = _catalog_updated_at_dt(
+        max(gas_curated.updated_at, elec_curated.updated_at)
+    )
+    degraded_mode = False
+    source_parts = [f"gas:{gas_curated.source}:{gas_curated.version}"]
+    elec_part = f"elec:{elec_curated.source}:{elec_curated.version}"
+
+    if demo:
+        resolved_cp = "34001"
+        eff_demand = None
+        eff_m2: Decimal | None = Decimal("90")
+        eff_zone = "D"
+        eff_ins = "medio"
+        eff_cur: str | None = current_system or "gasoleo"
+        eff_switch: Decimal | None = (
+            switch_cost_eur if switch_cost_eur is not None else Decimal("8500")
+        )
+        input_mode: Literal["demo", "explicit_kwh", "estimated_cte"] = "demo"
+        extra_assumptions.append(
+            "Modo --demo 100% offline: vivienda tipo 90 m² en zona D (Palencia, CP 34001), "
+            "aislamiento medio, gasóleo C actual y coste estimado de cambio 8.500 EUR."
+        )
+        source_parts = ["demo.json", f"gas:{gas_curated.source}", f"elec:{elec_curated.source}"]
+        user_terr_label = resolve_territory_label(postal_code=resolved_cp, territory=None)
+    else:
+        database = db or LocalDatabase()
+        if use_profile:
+            profile_snap = (
+                database.get_user_profile() if db is not None else load_profile_readonly()
+            )
+        else:
+            profile_snap = factory_profile_snapshot()
+
+        if postal_code is not None:
+            resolved_cp = postal_code
+        elif territorio is not None:
+            resolved_cp = profile_territory_to_postal_code(normalize_profile_territory(territorio))
+        else:
+            resolved_cp = profile_territory_to_postal_code(profile_snap.profile.territorio)
+            if profile_snap.sources["territorio"] == "perfil":
+                extra_assumptions.append(
+                    f"Territorio '{profile_snap.profile.territorio}' aplicado desde peseta perfil."
+                )
+            elif profile_snap.sources["territorio"] == "fabrica":
+                extra_assumptions.append(
+                    f"Sin código postal ni territorio: aplicado CP {resolved_cp} "
+                    "(Península, IVA 21%) por defecto."
+                )
+        user_terr_label = resolve_territory_label(
+            postal_code=resolved_cp,
+            territory=territorio or profile_snap.profile.territorio,
+        )
+
+        eff_demand = thermal_demand_kwh
+        eff_m2 = surface_m2
+        eff_zone = climate_zone
+        eff_ins = insulation
+        eff_cur = current_system
+        eff_switch = switch_cost_eur
+        input_mode = "explicit_kwh" if thermal_demand_kwh is not None else "estimated_cte"
+
+        active_vps = (
+            vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
+        )
+        if active_vps is not None and not offline:
+            try:
+                snap_id, v_src, v_gas, v_fresh, v_warns = active_vps.get_gas_tariffs()
+                if v_gas:
+                    gas_tariffs = v_gas
+                    gas_src = v_src
+                    source_parts = [f"gas:vps:{v_src}:{snap_id}"]
+                    freshness = v_fresh or freshness
+                extra_warnings.extend(v_warns)
+            except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                degraded_mode = True
+                extra_warnings.append(
+                    f"VPS no disponible para gas ({exc}); usando caché local o catálogo curado."
+                )
+            try:
+                snap_e, e_src, v_elec, e_fresh, e_warns = active_vps.get_electricity_tariffs()
+                if v_elec:
+                    elec_tariffs = v_elec
+                    elec_src = e_src
+                    elec_part = f"elec:vps:{e_src}:{snap_e}"
+                    freshness = e_fresh or freshness
+                extra_warnings.extend(e_warns)
+            except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                degraded_mode = True
+                extra_warnings.append(
+                    f"VPS no disponible para luz ({exc}); usando caché local o catálogo curado."
+                )
+        elif offline:
+            g_cached = database.get_stale_catalog_cache("gas")
+            if g_cached is not None:
+                snap_id, c_src, c_at, raw = g_cached
+                gas_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw)
+                gas_src = "cnmc_live" if c_src == "cnmc_live" else "vps_lkg"
+                source_parts = [f"gas:sqlite:{gas_src}:{snap_id}"]
+                freshness = c_at
+            e_cached = database.get_stale_catalog_cache("electricity")
+            if e_cached is not None:
+                snap_e, c_esrc, c_eat, eraw = e_cached
+                elec_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(eraw)
+                elec_src = "cnmc_live" if c_esrc == "cnmc_live" else "vps_lkg"
+                elec_part = f"elec:sqlite:{elec_src}:{snap_e}"
+                freshness = c_eat or freshness
+        else:
+            from peseta_cli.clients.cnmc import CnmcPublicClient
+
+            local_cnmc = cnmc_client or CnmcPublicClient(db=database)
+            cg_res, cg_warns, cg_deg = local_cnmc.fetch_gas_tariffs(offline=False)
+            extra_warnings.extend(cg_warns)
+            degraded_mode = degraded_mode or cg_deg
+            if cg_res is not None and cg_res.tariffs:
+                gas_tariffs = list(cg_res.tariffs)
+                gas_src = cg_res.catalog_source
+                source_parts = [f"gas:{cg_res.source}"]
+                freshness = cg_res.data_freshness or freshness
+
+            ce_res, ce_warns, ce_deg = local_cnmc.fetch_electricity_tariffs(offline=False)
+            extra_warnings.extend(ce_warns)
+            degraded_mode = degraded_mode or ce_deg
+            if ce_res is not None and ce_res.tariffs:
+                elec_tariffs = list(ce_res.tariffs)
+                elec_src = ce_res.catalog_source
+                elec_part = f"elec:{ce_res.source}"
+                freshness = ce_res.data_freshness or freshness
+
+        source_parts.append(elec_part)
+
+    if not incluir_locales:
+        gas_tariffs = [
+            t
+            for t in gas_tariffs
+            if is_offer_allowed_for_location(
+                is_local_only=t.is_local_only,
+                territorial_scope=t.territorial_scope,
+                allowed_territories=t.allowed_territories,
+                allowed_provinces=t.allowed_provinces,
+                postal_code=resolved_cp,
+                territory_label=user_terr_label,
+            )
+        ] or list(gas_curated.tariffs)
+        elec_tariffs = [
+            t
+            for t in elec_tariffs
+            if is_offer_allowed_for_location(
+                is_local_only=t.is_local_only,
+                territorial_scope=t.territorial_scope,
+                allowed_territories=t.allowed_territories,
+                allowed_provinces=t.allowed_provinces,
+                postal_code=resolved_cp,
+                territory_label=user_terr_label,
+            )
+        ] or list(elec_curated.tariffs)
+
+    output = compare_heating_systems(
+        gas_tariffs=gas_tariffs,
+        electricity_tariffs=elec_tariffs,
+        thermal_demand_kwh=eff_demand,
+        surface_m2=eff_m2,
+        climate_zone=eff_zone,
+        insulation=eff_ins,
+        postal_code=resolved_cp,
+        current_system=eff_cur,
+        switch_cost_eur=eff_switch,
+        gas_efficiency=gas_efficiency,
+        scop=scop,
+        oil_efficiency=oil_efficiency,
+        heating_oil_price_eur_l=heating_oil_price_eur_l,
+        electric_offpeak_storage=electric_offpeak_storage,
+        input_mode=input_mode,
+        source=" + ".join(source_parts),
+        gas_catalog_source=gas_src,
+        electricity_catalog_source=elec_src,
+        data_freshness=freshness,
+        degraded_mode=degraded_mode,
+        extra_assumptions=extra_assumptions,
+        extra_warnings=extra_warnings,
+    )
+    assert_no_pii(output.model_dump_json(), context="gas heating comparison output")
+    return output

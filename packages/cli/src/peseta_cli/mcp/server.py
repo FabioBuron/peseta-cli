@@ -26,6 +26,7 @@ from peseta_cli.mcp.compact import (
     compact_ev_route,
     compact_fuel_route,
     compact_gas,
+    compact_heating,
     compact_insurance_audit,
     compact_insurance_renewal,
     compact_json_schema,
@@ -39,6 +40,7 @@ from peseta_cli.mcp.compact import (
     summarize_ev_route,
     summarize_fuel_route,
     summarize_gas,
+    summarize_heating,
     summarize_insurance_audit,
     summarize_insurance_renewal,
     summarize_mortgage_bonuses,
@@ -1632,6 +1634,127 @@ def simulate_gas_tur(
     ).to_safe_dict(exclude_none=True)
 
 
+def compare_heating_systems(
+    demo: bool = False,
+    thermal_demand_kwh: float | str | None = None,
+    surface_m2: float | str | None = None,
+    climate_zone: str = "D",
+    insulation: str = "medio",
+    current_system: str | None = None,
+    switch_cost_eur: float | str | None = None,
+    scop: float | str | None = None,
+    heating_oil_price_eur_l: float | str | None = None,
+    electric_offpeak_storage: bool = False,
+    postal_code: str | None = None,
+    territory: str | None = None,
+    offline: bool = False,
+    detail_level: DetailLevel = "compact",
+) -> dict[str, Any]:
+    """Compara coste anual y payback de calefacción (gas, aerotermia, eléctrico, gasóleo C)."""
+    from peseta_core.gas import HeatingComparisonOutput
+
+    try:
+        dl = _normalize_detail_level(detail_level)
+        eff_territory = normalize_territory(territory)
+        dec_demand = normalize_decimal(
+            thermal_demand_kwh,
+            field="thermal_demand_kwh",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_m2 = normalize_decimal(
+            surface_m2,
+            field="surface_m2",
+            min_value=Decimal("1"),
+            allow_thousands_dot=True,
+        )
+        dec_switch = normalize_decimal(
+            switch_cost_eur,
+            field="switch_cost_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_scop = normalize_decimal(scop, field="scop", min_value=Decimal("0.5"))
+        dec_oil = normalize_decimal(
+            heating_oil_price_eur_l,
+            field="heating_oil_price_eur_l",
+            min_value=Decimal("0.01"),
+        )
+        if not demo and dec_demand is None and dec_m2 is None:
+            known: dict[str, Any] = {"climate_zone": climate_zone, "insulation": insulation}
+            if current_system:
+                known["current_system"] = current_system
+            if eff_territory:
+                known["territory"] = eff_territory
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Falta la demanda térmica anual (kWh) o la superficie (m²) para comparar "
+                    "sistemas de calefacción."
+                ),
+                already_known=known,
+                missing_fields=[
+                    MissingFieldSpec(
+                        field="surface_m2",
+                        label="Superficie calefactada (m²)",
+                        required=True,
+                        suggested_default=90,
+                    ),
+                    MissingFieldSpec(
+                        field="thermal_demand_kwh",
+                        label="Demanda térmica anual útil (kWh/año, opcional si indicas m²)",
+                        required=False,
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Cuántos m² calefactas (o qué demanda térmica anual en kWh conoces) y "
+                    "cuál es tu zona climática CTE (A-E)?"
+                ],
+                never_ask_for=["CUPS", "DNI/NIF", "IBAN", "dirección exacta"],
+                next_call_hint=NextCallHint(
+                    tool="compare_heating_systems",
+                    arguments={
+                        **known,
+                        "surface_m2": "<m2>",
+                    },
+                ),
+            )
+    except McpInputValidationError as exc:
+        return _validation_error_dict(exc)
+
+    from peseta_cli.services.gas import run_heating_comparison
+
+    out = run_heating_comparison(
+        demo=demo,
+        thermal_demand_kwh=dec_demand,
+        surface_m2=dec_m2,
+        climate_zone=climate_zone,
+        insulation=insulation,
+        current_system=current_system,
+        switch_cost_eur=dec_switch,
+        scop=dec_scop,
+        heating_oil_price_eur_l=dec_oil,
+        electric_offpeak_storage=electric_offpeak_storage,
+        postal_code=postal_code,
+        territorio=eff_territory,
+        offline=offline,
+    )
+    data_out, assumptions, warnings = compact_heating(out, detail_level=dl)
+    status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    return McpToolResponse[HeatingComparisonOutput](
+        data=data_out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=assumptions,
+        warnings=warnings,
+        status=status,
+        agent_summary=summarize_heating(out),
+        detail_level=dl,
+    ).to_safe_dict(exclude_none=True)
+
+
 def optimize_telco_bundle(
     demo: bool = False,
     min_fiber_mbps: int | str | None = None,
@@ -2776,7 +2899,7 @@ def _register_prompts(server: FastMCP) -> None:
 
 
 def create_mcp_server() -> FastMCP:
-    """Construye la instancia de FastMCP con las 17 tools anotadas y 5 prompts."""
+    """Construye la instancia de FastMCP con las 18 tools anotadas y 5 prompts."""
     from peseta_cli import __version__
 
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
@@ -2787,6 +2910,7 @@ def create_mcp_server() -> FastMCP:
     _register_compact_tool(server, optimize_ev_route, annotations=_ANN_NET_RO)
     _register_compact_tool(server, audit_insurance_policies, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, simulate_gas_tur, annotations=_ANN_NET_RO)
+    _register_compact_tool(server, compare_heating_systems, annotations=_ANN_NET_RO)
     _register_compact_tool(server, optimize_telco_bundle, annotations=_ANN_NET_RO)
     _register_compact_tool(server, compare_insurance_renewals, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, generate_cancellation_letter, annotations=_ANN_LOCAL_RO)
