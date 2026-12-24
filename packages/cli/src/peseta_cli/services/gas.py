@@ -484,7 +484,10 @@ def run_gas_simulation(
         if filtered_out.best_offer is not None
         else Decimal("0.00")
     )
-    gas_summary_payload = {
+    is_median_baseline = any(
+        "mediana" in a.lower() or "sin importe" in a.lower() for a in filtered_out.assumptions
+    )
+    gas_summary_payload: dict[str, object] = {
         "territory": filtered_out.territory,
         "current_toll": filtered_out.current_toll,
         "inferred_toll": filtered_out.inferred_toll,
@@ -492,6 +495,7 @@ def run_gas_simulation(
         "total_kwh": str(filtered_out.total_kwh),
         "annualized_kwh": str(filtered_out.annualized_kwh),
         "baseline_annualized_eur": str(filtered_out.baseline_annualized_eur),
+        "baseline_type": "market_median" if is_median_baseline else "actual_or_tariff",
         "best_offer_marketer": (
             filtered_out.best_offer.marketer if filtered_out.best_offer else None
         ),
@@ -508,13 +512,15 @@ def run_gas_simulation(
             filtered_out.data_freshness.isoformat() if filtered_out.data_freshness else None
         ),
     }
+    baseline_note = " · ref. mediana mercado libre" if is_median_baseline else ""
     database.save_recent_analysis(
         "gas",
         source=filtered_out.source,
         degraded_mode=filtered_out.degraded_mode,
         estimated_annual_savings_eur=gas_sav_annual,
         summary_label=(
-            f"Gas {filtered_out.current_toll} ({user_terr_label}, {filtered_out.billing_days}d)"
+            f"Gas {filtered_out.current_toll} ({user_terr_label}, "
+            f"{filtered_out.billing_days}d){baseline_note}"
         ),
         payload_json=json.dumps(gas_summary_payload, separators=(",", ":"), ensure_ascii=False),
     )

@@ -622,7 +622,17 @@ def run_insurance_cancellation_letter(
     from peseta_cli.storage.db import LocalDatabase
 
     database = db or LocalDatabase()
-    if "seguros" not in database.get_recent_analyses():
+    existing_seguros = database.get_recent_analyses().get("seguros")
+    can_write_legal_draft = existing_seguros is None
+    if not can_write_legal_draft and existing_seguros is not None:
+        try:
+            existing_payload = json.loads(str(existing_seguros.get("payload_json") or "{}"))
+            can_write_legal_draft = (
+                isinstance(existing_payload, dict) and existing_payload.get("kind") == "legal_draft"
+            )
+        except json.JSONDecodeError:
+            can_write_legal_draft = False
+    if can_write_legal_draft:
         doc_labels = {
             "baja": "Borrador de baja art. 22 LCS",
             "oposicion-subida": "Oposición a subida art. 22.3 LCS",

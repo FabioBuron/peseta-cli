@@ -157,6 +157,56 @@ def _validation_error_dict(exc: McpInputValidationError) -> dict[str, Any]:
     )
 
 
+_CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("usa --demo", "usa demo=True"),
+    ("o '--demo'", "o demo=True"),
+    ("o --demo", "o demo=True"),
+    ("en modo --offline", "con offline=True"),
+    ("(--producto)", "(productos)"),
+    (
+        "--producto 'hogar:350:220:0.20'",
+        "productos=['hogar:350:220:0.20']",
+    ),
+    (
+        "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
+        "productos=['vida:420:180:0.40', 'hogar:350:220:0.20']",
+    ),
+    ("--producto ", "productos "),
+)
+
+
+def _rewrite_cli_flags_for_mcp(text: str) -> str:
+    """Adapta referencias residuales a flags CLI en mensajes de error para consumidores MCP."""
+    out = text
+    for old, new in _CLI_FLAG_REPLACEMENTS:
+        out = out.replace(old, new)
+    return out
+
+
+def _profile_confirmation_question(tool_name: str) -> str:
+    if tool_name in {"simulate_electricity_20td", "analyze_electricity_csv"}:
+        return (
+            "¿Uso tu perfil guardado (territorio/potencia P1-P2), lo dejo fijo o prefieres "
+            "ignorar el perfil en esta consulta?"
+        )
+    if tool_name == "simulate_gas_tur":
+        return (
+            "¿Uso el territorio de tu perfil guardado, lo dejo fijo o prefieres ignorarlo "
+            "en esta consulta?"
+        )
+    if tool_name in {"optimize_fuel_route", "find_nearby_fuel"}:
+        return (
+            "¿Uso tu perfil de vehículo guardado (carburante/consumo/filtros), lo dejo fijo "
+            "o prefieres ignorarlo en esta consulta?"
+        )
+    if tool_name == "optimize_ev_route":
+        return (
+            "¿Uso tu perfil EV guardado (batería/consumo/DC), lo dejo fijo o prefieres "
+            "ignorar el perfil en esta consulta?"
+        )
+    return "¿Uso tu perfil guardado, lo dejo fijo o prefieres ignorar el perfil en esta consulta?"
+
+
 def _resolve_mcp_profile_decision(
     *,
     demo: bool,
@@ -201,7 +251,7 @@ def _resolve_mcp_profile_decision(
             "potencia_p2_kw": str(snap.profile.potencia_p2_kw),
             "evitar_peajes": snap.profile.evitar_peajes,
         }
-        already: dict[str, Any] = {"saved_profile_summary": saved_summary}
+        already: dict[str, Any] = {}
         if known_args:
             already.update({k: v for k, v in known_args.items() if v is not None})
         hint_args = {k: v for k, v in (known_args or {}).items() if v is not None}
@@ -225,10 +275,7 @@ def _resolve_mcp_profile_decision(
                     choices=["use_saved", "always", "ignore_saved"],
                 )
             ],
-            questions_for_user=[
-                "¿Uso tu perfil guardado (territorio/vehículo/potencia), lo dejo fijo o prefieres "
-                "ignorar el perfil en esta consulta?"
-            ],
+            questions_for_user=[_profile_confirmation_question(tool_name)],
             never_ask_for=["DNI/NIF", "IBAN", "CUPS", "dirección exacta"],
             next_call_hint=next_hint,
             assumptions=[
@@ -240,7 +287,11 @@ def _resolve_mcp_profile_decision(
                     "Existe un perfil guardado en peseta. Pregunta al usuario si quiere usarlo "
                     "solo esta vez, siempre, o usar datos nuevos."
                 ),
-                "saved_profile": snap.model_dump(mode="json"),
+                "saved_profile": {
+                    "persisted": snap.persisted,
+                    "mcp_profile_policy": snap.mcp_profile_policy,
+                    "profile": saved_summary,
+                },
                 "options": [
                     {
                         "profile_mode": "use_saved",
@@ -269,13 +320,15 @@ def _resolve_mcp_profile_decision(
 
 
 def _configure_stderr_logging() -> None:
-    """Fuerza todo el logging a stderr para no contaminar el canal JSON-RPC en stdout."""
+    """Fuerza todo el logging a stderr sin volcar URLs de peticiones HTTP en INFO."""
     logging.basicConfig(
         level=logging.INFO,
         stream=sys.stderr,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         force=True,
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _normalize_detail_level(raw: str | None) -> DetailLevel:
@@ -300,20 +353,20 @@ def simulate_electricity_20td(
     kwh_p1: float | str | None = None,
     kwh_p2: float | str | None = None,
     kwh_p3: float | str | None = None,
-    billing_days: int = 30,
+    billing_days: int | str = 30,
     current_bill_eur: float | str | None = None,
     power_p1_kw: float | str | None = None,
     power_p2_kw: float | str | None = None,
-    power_margin_pct: float | None = None,
+    power_margin_pct: float | str | None = None,
     postal_code: str | None = None,
     territory: str | None = None,
     bono_social: str | None = None,
     no_permanence_only: bool = False,
     include_local_offers: bool = False,
-    surplus_kwh: float | None = None,
+    surplus_kwh: float | str | None = None,
     virtual_battery: bool = False,
-    virtual_battery_fee_eur_month: float = 0.0,
-    ev_monthly_km: float = 0.0,
+    virtual_battery_fee_eur_month: float | str = 0.0,
+    ev_monthly_km: float | str = 0.0,
     ev_consumption_kwh_100km: float | str | None = None,
     offline: bool = False,
     profile_mode: str | None = None,
@@ -324,12 +377,21 @@ def simulate_electricity_20td(
         dl = _normalize_detail_level(detail_level)
         eff_territory = normalize_territory(territory)
         eff_bono = normalize_bono_social(bono_social)
-        dec_kwh_p1 = normalize_decimal(kwh_p1, field="kwh_p1", min_value=Decimal("0"))
-        dec_kwh_p2 = normalize_decimal(kwh_p2, field="kwh_p2", min_value=Decimal("0"))
-        dec_kwh_p3 = normalize_decimal(kwh_p3, field="kwh_p3", min_value=Decimal("0"))
+        dec_kwh_p1 = normalize_decimal(
+            kwh_p1, field="kwh_p1", min_value=Decimal("0"), allow_thousands_dot=True
+        )
+        dec_kwh_p2 = normalize_decimal(
+            kwh_p2, field="kwh_p2", min_value=Decimal("0"), allow_thousands_dot=True
+        )
+        dec_kwh_p3 = normalize_decimal(
+            kwh_p3, field="kwh_p3", min_value=Decimal("0"), allow_thousands_dot=True
+        )
         int_days = normalize_int(billing_days, field="billing_days", min_value=1, max_value=400)
         dec_bill = normalize_decimal(
-            current_bill_eur, field="current_bill_eur", min_value=Decimal("0")
+            current_bill_eur,
+            field="current_bill_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
         )
         dec_p1 = normalize_decimal(power_p1_kw, field="power_p1_kw", min_value=Decimal("0.1"))
         dec_p2 = normalize_decimal(power_p2_kw, field="power_p2_kw", min_value=Decimal("0.1"))
@@ -339,13 +401,20 @@ def simulate_electricity_20td(
             min_value=Decimal("0"),
             max_value=Decimal("100"),
         )
-        dec_surplus = normalize_decimal(surplus_kwh, field="surplus_kwh", min_value=Decimal("0"))
+        dec_surplus = normalize_decimal(
+            surplus_kwh, field="surplus_kwh", min_value=Decimal("0"), allow_thousands_dot=True
+        )
         dec_vb_fee = normalize_decimal(
             virtual_battery_fee_eur_month,
             field="virtual_battery_fee_eur_month",
             min_value=Decimal("0"),
         )
-        dec_ev_km = normalize_decimal(ev_monthly_km, field="ev_monthly_km", min_value=Decimal("0"))
+        dec_ev_km = normalize_decimal(
+            ev_monthly_km,
+            field="ev_monthly_km",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
         dec_ev_cons = normalize_decimal(
             ev_consumption_kwh_100km,
             field="ev_consumption_kwh_100km",
@@ -492,15 +561,15 @@ def analyze_electricity_csv(
     csv_path: str | None = None,
     power_p1_kw: float | str | None = None,
     power_p2_kw: float | str | None = None,
-    power_margin_pct: float | None = None,
+    power_margin_pct: float | str | None = None,
     postal_code: str | None = None,
     territory: str | None = None,
     bono_social: str | None = None,
     current_bill_eur: float | str | None = None,
-    surplus_kwh: float | None = None,
+    surplus_kwh: float | str | None = None,
     virtual_battery: bool = False,
-    virtual_battery_fee_eur_month: float = 0.0,
-    ev_monthly_km: float = 0.0,
+    virtual_battery_fee_eur_month: float | str = 0.0,
+    ev_monthly_km: float | str = 0.0,
     ev_consumption_kwh_100km: float | str | None = None,
     no_permanence_only: bool = False,
     include_local_offers: bool = False,
@@ -522,15 +591,25 @@ def analyze_electricity_csv(
             max_value=Decimal("100"),
         )
         dec_bill = normalize_decimal(
-            current_bill_eur, field="current_bill_eur", min_value=Decimal("0")
+            current_bill_eur,
+            field="current_bill_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
         )
-        dec_surplus = normalize_decimal(surplus_kwh, field="surplus_kwh", min_value=Decimal("0"))
+        dec_surplus = normalize_decimal(
+            surplus_kwh, field="surplus_kwh", min_value=Decimal("0"), allow_thousands_dot=True
+        )
         dec_vb_fee = normalize_decimal(
             virtual_battery_fee_eur_month,
             field="virtual_battery_fee_eur_month",
             min_value=Decimal("0"),
         )
-        dec_ev_km = normalize_decimal(ev_monthly_km, field="ev_monthly_km", min_value=Decimal("0"))
+        dec_ev_km = normalize_decimal(
+            ev_monthly_km,
+            field="ev_monthly_km",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
         dec_ev_cons = normalize_decimal(
             ev_consumption_kwh_100km,
             field="ev_consumption_kwh_100km",
@@ -630,11 +709,11 @@ def optimize_fuel_route(
     fuel_type: str | None = None,
     liters: float | str | None = None,
     consumption_l_per_100km: float | str | None = None,
-    remaining_range_km: float | None = None,
+    remaining_range_km: float | str | None = None,
     tank_capacity_l: float | str | None = None,
     initial_fuel_pct: float | str | None = None,
-    reserve_margin_pct: int | None = None,
-    arrival_fuel_pct: int | None = None,
+    reserve_margin_pct: int | str | None = None,
+    arrival_fuel_pct: int | str | None = None,
     exclude_low_cost: bool | None = None,
     major_brands_only: bool | None = None,
     include_brands: list[str] | str | None = None,
@@ -643,9 +722,9 @@ def optimize_fuel_route(
     ignore_discounts: bool = False,
     round_trip: bool = False,
     avoid_tolls: bool | None = None,
-    time_value_eur_h: float = 0.0,
-    max_stops: int | None = None,
-    stop_penalty_eur: float = 2.0,
+    time_value_eur_h: float | str = 0.0,
+    max_stops: int | str | None = None,
+    stop_penalty_eur: float | str = 2.0,
     verify_detour: bool = False,
     offline: bool = False,
     profile_mode: str | None = None,
@@ -656,20 +735,26 @@ def optimize_fuel_route(
         dl = _normalize_detail_level(detail_level)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
         normalized_fuel = normalize_fuel_type(fuel_type)
-        dec_liters = normalize_decimal(liters, field="liters", min_value=Decimal("0.1"))
+        dec_liters = normalize_decimal(
+            liters, field="liters", min_value=Decimal("0.1"), allow_thousands_dot=True
+        )
         dec_cons = normalize_decimal(
             consumption_l_per_100km,
             field="consumption_l_per_100km",
             min_value=Decimal("0.1"),
         )
         dec_range = normalize_decimal(
-            remaining_range_km, field="remaining_range_km", min_value=Decimal("1")
+            remaining_range_km,
+            field="remaining_range_km",
+            min_value=Decimal("1"),
+            allow_thousands_dot=True,
         )
         dec_tank = normalize_decimal(
             tank_capacity_l,
             field="tank_capacity_l",
             min_value=Decimal("1"),
             max_value=Decimal("250"),
+            allow_thousands_dot=True,
         )
         int_init_pct = normalize_percent_level(initial_fuel_pct, field="initial_fuel_pct")
         int_reserve = normalize_int(
@@ -809,6 +894,8 @@ def optimize_fuel_route(
             questions_v: list[str] = []
             hint_v: dict[str, Any] = dict(known_route)
             if eff_url is not None:
+                hint_v.pop("origin", None)
+                hint_v.pop("destination", None)
                 hint_v["maps_url"] = "<enlace_maps_recibido>"
             need_fuel = normalized_fuel is None and not use_profile
             need_level = dec_tank is not None and int_init_pct is None
@@ -888,7 +975,7 @@ def optimize_fuel_route(
         err_code = "INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "FUEL_ROUTE_ERROR"
         return build_error_response(
             code=err_code,
-            message=str(exc),
+            message=_rewrite_cli_flags_for_mcp(str(exc)),
             hint="Revisa origen/destino, enlace de Maps y parámetros del vehículo.",
             source="fuel_route",
             details=exc.details,
@@ -916,10 +1003,10 @@ def find_nearby_fuel(
     demo: bool = False,
     fuel_type: str | None = None,
     liters: float | str | None = None,
-    radius_km: float = 10.0,
+    radius_km: float | str = 10.0,
     consumption_l_per_100km: float | str | None = None,
     one_way_detour: bool = False,
-    time_value_eur_h: float = 0.0,
+    time_value_eur_h: float | str = 0.0,
     exclude_low_cost: bool | None = None,
     major_brands_only: bool | None = None,
     include_brands: list[str] | str | None = None,
@@ -943,7 +1030,9 @@ def find_nearby_fuel(
         dl = _normalize_detail_level(detail_level)
         effective_location = location or maps_url
         normalized_fuel = normalize_fuel_type(fuel_type)
-        dec_liters = normalize_decimal(liters, field="liters", min_value=Decimal("0.1"))
+        dec_liters = normalize_decimal(
+            liters, field="liters", min_value=Decimal("0.1"), allow_thousands_dot=True
+        )
         dec_radius = normalize_decimal(radius_km, field="radius_km", min_value=Decimal("0.5"))
         dec_cons = normalize_decimal(
             consumption_l_per_100km,
@@ -1037,10 +1126,17 @@ def find_nearby_fuel(
             offline=offline,
             use_profile=use_profile,
         )
+    except MapUrlParseError as exc:
+        return build_error_response(
+            code="INVALID_MAPS_URL",
+            message=_rewrite_cli_flags_for_mcp(str(exc)),
+            hint="Pasa solo 'location' o 'maps_url' con un enlace oficial Google/Apple Maps.",
+            source="maps_url_parser",
+        )
     except FuelError as exc:
         return build_error_response(
             code="MITECO_UNAVAILABLE" if exc.details else "NEARBY_FUEL_ERROR",
-            message=str(exc),
+            message=_rewrite_cli_flags_for_mcp(str(exc)),
             hint="Reintenta más tarde o comprueba la ubicación solicitada.",
             source="miteco_fuel",
             details=exc.details,
@@ -1072,8 +1168,8 @@ def optimize_ev_route(
     consumo_ev_kwh_100km: float | str | None = None,
     potencia_max_dc_kw: float | str | None = None,
     soc_inicial_pct: float | str = 80.0,
-    margen_llegada_pct: int | None = None,
-    valor_tiempo_eur_h: float = 0.0,
+    margen_llegada_pct: int | str | None = None,
+    valor_tiempo_eur_h: float | str = 0.0,
     round_trip: bool = False,
     avoid_tolls: bool | None = None,
     verify_detour: bool = False,
@@ -1085,7 +1181,9 @@ def optimize_ev_route(
     try:
         dl = _normalize_detail_level(detail_level)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
-        dec_bat = normalize_decimal(bateria_kwh, field="bateria_kwh", min_value=Decimal("5"))
+        dec_bat = normalize_decimal(
+            bateria_kwh, field="bateria_kwh", min_value=Decimal("5"), allow_thousands_dot=True
+        )
         dec_cons = normalize_decimal(
             consumo_ev_kwh_100km, field="consumo_ev_kwh_100km", min_value=Decimal("1")
         )
@@ -1234,7 +1332,12 @@ def optimize_ev_route(
                     next_call_hint=NextCallHint(
                         tool="optimize_ev_route",
                         arguments={
-                            **known_ev,
+                            **{
+                                k: v
+                                for k, v in known_ev.items()
+                                if not (eff_url is not None and k in {"origin", "destination"})
+                            },
+                            **({"maps_url": "<enlace_maps_recibido>"} if eff_url else {}),
                             "bateria_kwh": "<kWh>",
                             "consumo_ev_kwh_100km": 17.0,
                             "soc_inicial_pct": int_soc if int_soc is not None else 80,
@@ -1265,7 +1368,7 @@ def optimize_ev_route(
     except (MapUrlParseError, FuelError) as exc:
         return build_error_response(
             code="INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "EV_ROUTE_ERROR",
-            message=str(exc),
+            message=_rewrite_cli_flags_for_mcp(str(exc)),
             hint="Revisa origen/destino, batería útil (kWh) y enlace de Maps.",
             source="ev_route",
             details=exc.details,
@@ -1365,8 +1468,8 @@ def simulate_gas_tur(
     qr_input: str | None = None,
     kwh: float | str | None = None,
     m3: float | str | None = None,
-    pcs: float = 11.7,
-    days: int = 60,
+    pcs: float | str = 11.7,
+    days: int | str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
     toll: str | None = None,
@@ -1386,11 +1489,15 @@ def simulate_gas_tur(
     try:
         dl = _normalize_detail_level(detail_level)
         eff_territory = normalize_territory(territory)
-        dec_kwh = normalize_decimal(kwh, field="kwh", min_value=Decimal("0"))
-        dec_m3 = normalize_decimal(m3, field="m3", min_value=Decimal("0"))
+        dec_kwh = normalize_decimal(
+            kwh, field="kwh", min_value=Decimal("0"), allow_thousands_dot=True
+        )
+        dec_m3 = normalize_decimal(m3, field="m3", min_value=Decimal("0"), allow_thousands_dot=True)
         dec_pcs = normalize_decimal(pcs, field="pcs", min_value=Decimal("0.1"))
         int_days = normalize_int(days, field="days", min_value=1, max_value=400)
-        dec_cur = normalize_decimal(current_eur, field="current_eur", min_value=Decimal("0"))
+        dec_cur = normalize_decimal(
+            current_eur, field="current_eur", min_value=Decimal("0"), allow_thousands_dot=True
+        )
         if not demo and not qr_input and dec_kwh is None and dec_m3 is None:
             return build_guidance_response(
                 status="needs_input",
@@ -1494,8 +1601,8 @@ def simulate_gas_tur(
 
 def optimize_telco_bundle(
     demo: bool = False,
-    min_fiber_mbps: int | str = 600,
-    mobile_lines: str = "50,100",
+    min_fiber_mbps: int | str | None = None,
+    mobile_lines: str | None = None,
     needs_landline: bool = False,
     requires_5g: bool = False,
     no_permanence_only: bool = False,
@@ -1521,10 +1628,16 @@ def optimize_telco_bundle(
         norm_exc_nets = normalize_telco_networks(excluded_networks, field="excluded_networks")
         norm_stream = normalize_streaming(streaming)
         dec_cur = normalize_decimal(
-            current_monthly_eur, field="current_monthly_eur", min_value=Decimal("0")
+            current_monthly_eur,
+            field="current_monthly_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
         )
         dec_pen = normalize_decimal(
-            cancellation_penalty_eur, field="cancellation_penalty_eur", min_value=Decimal("0")
+            cancellation_penalty_eur,
+            field="cancellation_penalty_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
         )
         int_rem = normalize_int(
             remaining_commitment_months,
@@ -1534,11 +1647,13 @@ def optimize_telco_bundle(
         )
         int_top = normalize_int(top_n, field="top_n", min_value=1, max_value=20)
         if not demo and (dec_pen is not None or int_rem is not None) and dec_cur is None:
-            known_telco: dict[str, Any] = {
-                "min_fiber_mbps": int_fiber if int_fiber is not None else 600,
-                "mobile_lines": mobile_lines,
-                "needs_landline": needs_landline,
-            }
+            known_telco: dict[str, Any] = {}
+            if int_fiber is not None:
+                known_telco["min_fiber_mbps"] = int_fiber
+            if mobile_lines is not None and mobile_lines.strip():
+                known_telco["mobile_lines"] = mobile_lines.strip()
+            if needs_landline:
+                known_telco["needs_landline"] = needs_landline
             if norm_stream:
                 known_telco["streaming"] = norm_stream
             if dec_pen is not None:
@@ -1579,7 +1694,13 @@ def optimize_telco_bundle(
     out = run_telco_optimization(
         demo=demo,
         min_fiber_mbps=int_fiber if int_fiber is not None else 600,
-        mobile_lines=parse_mobile_lines_spec(mobile_lines) if not demo else None,
+        mobile_lines=(
+            parse_mobile_lines_spec(
+                mobile_lines if mobile_lines and mobile_lines.strip() else "50,100"
+            )
+            if not demo
+            else None
+        ),
         needs_landline=needs_landline,
         requires_5g=requires_5g,
         no_permanence_only=no_permanence_only,
@@ -1707,7 +1828,7 @@ def generate_cancellation_letter(
             f"Canal no válido: '{delivery_channel}'. Usa: "
             "burofax, correo_electronico_certificado o ambos."
         )
-    normalized_doc = document_type.strip().lower()
+    normalized_doc = document_type.strip().lower().replace("_", "-")
     if normalized_doc not in VALID_CANCELLATION_DOCUMENT_TYPES:
         raise InsuranceError(
             f"Tipo de escrito no válido: '{document_type}'. Usa: "
@@ -1869,7 +1990,9 @@ def save_user_profile(
         )
         dec_p1 = normalize_decimal(potencia_p1_kw, field="potencia_p1_kw", min_value=Decimal("0.1"))
         dec_p2 = normalize_decimal(potencia_p2_kw, field="potencia_p2_kw", min_value=Decimal("0.1"))
-        dec_bat = normalize_decimal(bateria_kwh, field="bateria_kwh", min_value=Decimal("5"))
+        dec_bat = normalize_decimal(
+            bateria_kwh, field="bateria_kwh", min_value=Decimal("5"), allow_thousands_dot=True
+        )
         dec_ev_cons = normalize_decimal(
             consumo_ev_kwh_100km, field="consumo_ev_kwh_100km", min_value=Decimal("1")
         )
@@ -1959,7 +2082,7 @@ def generate_executive_report(
     demo: bool = False,
     detail_level: DetailLevel = "compact",
 ) -> dict[str, Any]:
-    """Consolida informe ejecutivo anual desde SQLite (o --demo) sin PII."""
+    """Consolida informe ejecutivo anual desde SQLite (o demo=True) sin PII."""
     try:
         dl = _normalize_detail_level(detail_level)
     except McpInputValidationError as exc:
@@ -1970,6 +2093,16 @@ def generate_executive_report(
 
     report = _build_report(demo=demo)
     data_out = compact_report(report, detail_level=dl)
+    warnings: list[str] = []
+    if report.is_partial:
+        warnings.append(
+            f"Informe parcial; faltan verticales: {', '.join(report.missing_verticals)}."
+        )
+    if not demo and "Nota de fiabilidad:" in report.markdown:
+        warnings.append(
+            "El total incluye estimaciones marcadas como Degradado, Fallback o Referencia; "
+            "no las presentes como ahorro real verificado sin advertirlo."
+        )
     return McpToolResponse[ReportJsonOutput](
         data=data_out,
         data_freshness=datetime.now(UTC),
@@ -1979,11 +2112,7 @@ def generate_executive_report(
         assumptions=[
             "Suma anual recurrente: luz + gas + seguros + telco + hipoteca (excluye ruta).",
         ],
-        warnings=(
-            [f"Informe parcial; faltan verticales: {', '.join(report.missing_verticals)}."]
-            if report.is_partial
-            else []
-        ),
+        warnings=warnings,
         status="ok",
         agent_summary=summarize_report(report),
         detail_level=dl,
@@ -1996,13 +2125,18 @@ def analyze_mortgage_bonuses(
     plazo_meses: int | str | None = None,
     tin_sin_bonificar_pct: float | str | None = None,
     productos: list[str] | None = None,
-    estado_actual: Literal["bonificada", "sin_bonificar"] = "bonificada",
+    estado_actual: Literal["bonificada", "sin_bonificar"] | None = None,
     detail_level: DetailLevel = "compact",
 ) -> dict[str, Any]:
-    """Evalúa bonificaciones hipotecarias (óptimo exacto 2^k productos)."""
+    """Evalúa bonificaciones (productos: ['nombre:coste_banco:coste_libre:dto_tin'])."""
     try:
         dl = _normalize_detail_level(detail_level)
-        dec_cap = normalize_decimal(capital_eur, field="capital_eur", min_value=Decimal("1000"))
+        dec_cap = normalize_decimal(
+            capital_eur,
+            field="capital_eur",
+            min_value=Decimal("1000"),
+            allow_thousands_dot=True,
+        )
         int_plazo = normalize_int(plazo_meses, field="plazo_meses", min_value=12, max_value=600)
         dec_tin = normalize_decimal(
             tin_sin_bonificar_pct,
@@ -2085,7 +2219,7 @@ def analyze_mortgage_bonuses(
         plazo_meses=int_plazo,
         tin_sin_bonificar_pct=dec_tin,
         product_specs=productos or [],
-        current_status=estado_actual,
+        current_status=estado_actual or "bonificada",
     )
     data_out, assumptions, warnings = compact_mortgage_bonuses(res, detail_level=dl)
     return McpToolResponse[MortgageBonusAnalysisResult](
@@ -2108,24 +2242,30 @@ def simulate_mortgage_prepayment(
     tin_pct: float | str | None = None,
     plazo_meses: int | str | None = None,
     importe_amortizar_eur: float | str | None = None,
-    tipo_hipoteca: Literal["variable", "fija"] = "variable",
-    anios_transcurridos: int = 3,
-    comision_pct: float | None = None,
-    rendimiento_alternativo_pct: float | None = None,
+    tipo_hipoteca: Literal["variable", "fija"] | None = None,
+    anios_transcurridos: int | str = 3,
+    comision_pct: float | str | None = None,
+    rendimiento_alternativo_pct: float | str | None = None,
     detail_level: DetailLevel = "compact",
 ) -> dict[str, Any]:
     """Simula amortización parcial (cuota vs plazo, LCCI 5/2019 e IRPF)."""
     try:
         dl = _normalize_detail_level(detail_level)
         dec_cap = normalize_decimal(
-            capital_pendiente_eur, field="capital_pendiente_eur", min_value=Decimal("1000")
+            capital_pendiente_eur,
+            field="capital_pendiente_eur",
+            min_value=Decimal("1000"),
+            allow_thousands_dot=True,
         )
         dec_tin = normalize_decimal(
             tin_pct, field="tin_pct", min_value=Decimal("0"), max_value=Decimal("20")
         )
         int_plazo = normalize_int(plazo_meses, field="plazo_meses", min_value=1, max_value=600)
         dec_imp = normalize_decimal(
-            importe_amortizar_eur, field="importe_amortizar_eur", min_value=Decimal("100")
+            importe_amortizar_eur,
+            field="importe_amortizar_eur",
+            min_value=Decimal("100"),
+            allow_thousands_dot=True,
         )
         int_anios = normalize_int(
             anios_transcurridos, field="anios_transcurridos", min_value=0, max_value=50
@@ -2220,7 +2360,7 @@ def simulate_mortgage_prepayment(
         tin_pct=dec_tin,
         plazo_meses=int_plazo,
         importe_amortizar_eur=dec_imp,
-        tipo_hipoteca=tipo_hipoteca,
+        tipo_hipoteca=tipo_hipoteca or "variable",
         anios_transcurridos=int_anios if int_anios is not None else 3,
         comision_pct=dec_com,
         rendimiento_alternativo_pct=dec_rend,
@@ -2245,18 +2385,18 @@ def compare_mortgage_switch(
     demo: bool = False,
     capital_pendiente_eur: float | str | None = None,
     plazo_meses: int | str | None = None,
-    modalidad_actual: Literal["variable", "fija"] = "variable",
+    modalidad_actual: Literal["variable", "fija"] | None = None,
     tin_actual_pct: float | str | None = None,
-    diferencial_actual_pct: float | None = None,
-    nueva_modalidad: Literal["fija", "mixta", "variable"] = "fija",
+    diferencial_actual_pct: float | str | None = None,
+    nueva_modalidad: Literal["fija", "mixta", "variable"] | None = None,
     nuevo_tin_pct: float | str | None = None,
-    anios_fijos: int = 0,
-    nuevo_diferencial_pct: float | None = None,
-    euribor_pct: float | None = None,
-    anios_transcurridos: int = 3,
-    tasacion_eur: float = 350.0,
-    comision_cambio_pct: float | None = None,
-    otros_gastos_eur: float = 0.0,
+    anios_fijos: int | str = 0,
+    nuevo_diferencial_pct: float | str | None = None,
+    euribor_pct: float | str | None = None,
+    anios_transcurridos: int | str = 3,
+    tasacion_eur: float | str = 350.0,
+    comision_cambio_pct: float | str | None = None,
+    otros_gastos_eur: float | str = 0.0,
     offline: bool = False,
     detail_level: DetailLevel = "compact",
 ) -> dict[str, Any]:
@@ -2264,7 +2404,10 @@ def compare_mortgage_switch(
     try:
         dl = _normalize_detail_level(detail_level)
         dec_cap = normalize_decimal(
-            capital_pendiente_eur, field="capital_pendiente_eur", min_value=Decimal("1000")
+            capital_pendiente_eur,
+            field="capital_pendiente_eur",
+            min_value=Decimal("1000"),
+            allow_thousands_dot=True,
         )
         int_plazo = normalize_int(plazo_meses, field="plazo_meses", min_value=12, max_value=600)
         dec_tin_act = normalize_decimal(
@@ -2292,7 +2435,9 @@ def compare_mortgage_switch(
         int_anios = normalize_int(
             anios_transcurridos, field="anios_transcurridos", min_value=0, max_value=50
         )
-        dec_tas = normalize_decimal(tasacion_eur, field="tasacion_eur", min_value=Decimal("0"))
+        dec_tas = normalize_decimal(
+            tasacion_eur, field="tasacion_eur", min_value=Decimal("0"), allow_thousands_dot=True
+        )
         dec_com = normalize_decimal(
             comision_cambio_pct,
             field="comision_cambio_pct",
@@ -2300,7 +2445,10 @@ def compare_mortgage_switch(
             max_value=Decimal("5"),
         )
         dec_otros = normalize_decimal(
-            otros_gastos_eur, field="otros_gastos_eur", min_value=Decimal("0")
+            otros_gastos_eur,
+            field="otros_gastos_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
         )
         if not demo and (dec_cap is None or int_plazo is None):
             known_ms = {
@@ -2357,10 +2505,10 @@ def compare_mortgage_switch(
         demo=demo,
         capital_pendiente_eur=dec_cap,
         plazo_meses=int_plazo,
-        current_modality=modalidad_actual,
+        current_modality=modalidad_actual or "variable",
         current_tin_pct=dec_tin_act,
         current_spread_pct=dec_dif_act,
-        new_modality=nueva_modalidad,
+        new_modality=nueva_modalidad or "fija",
         new_tin_pct=dec_new_tin,
         new_fixed_years=int_fijos if int_fijos is not None else 0,
         new_post_fixed_spread_pct=dec_new_dif,
@@ -2430,11 +2578,21 @@ def _register_compact_tool(
                 err_code = (
                     "INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "DOMAIN_ERROR"
                 )
+                msg = _rewrite_cli_flags_for_mcp(str(exc))
+                allowed: list[str] | None = None
+                if fn.__name__ == "generate_cancellation_letter":
+                    if "Tipo de escrito no válido" in msg:
+                        err_code = "INVALID_INPUT"
+                        allowed = ["baja", "oposicion-subida", "reclamacion-dgsfp"]
+                    elif "Canal no válido" in msg:
+                        err_code = "INVALID_INPUT"
+                        allowed = ["burofax", "correo_electronico_certificado", "ambos"]
                 res = build_error_response(
                     code=err_code,
-                    message=str(exc),
+                    message=msg,
                     hint="Corrige los parámetros y vuelve a invocar la tool.",
                     source=fn.__name__,
+                    allowed_values=allowed,
                     details=getattr(exc, "details", None),
                 )
             else:
@@ -2459,9 +2617,15 @@ def _register_prompts(server: FastMCP) -> None:
         origen: str = "",
         destino: str = "",
         maps_url: str = "",
-        tipo: str = "combustion",
+        tipo: str = "",
     ) -> str:
-        tool_name = "optimize_ev_route" if tipo.strip().lower() == "ev" else "optimize_fuel_route"
+        t_low = tipo.strip().lower()
+        if t_low == "ev":
+            tool_hint = "`optimize_ev_route`"
+        elif t_low in {"combustion", "combustión", "fuel", "gasolina", "diesel", "diésel", "glp"}:
+            tool_hint = "`optimize_fuel_route`"
+        else:
+            tool_hint = "`optimize_fuel_route` (combustión) o `optimize_ev_route` (eléctrico)"
         parts = []
         if maps_url:
             parts.append(f"maps_url='{maps_url}'")
@@ -2471,7 +2635,7 @@ def _register_prompts(server: FastMCP) -> None:
             parts.append(f"destination='{destino}'")
         ctx = ", ".join(parts) or "pide origen/destino (solo ciudad o CP) o enlace de Google Maps"
         return (
-            f"Optimiza esta ruta usando `{tool_name}` ({ctx}). "
+            f"Optimiza esta ruta usando {tool_hint} ({ctx}). "
             "No pidas dirección exacta ni DNI. Si la tool devuelve status='needs_input' o "
             "'needs_confirmation', haz únicamente las questions_for_user. "
             "Muestra siempre source, peajes, degraded_mode y warnings sin inventar precios."
@@ -2495,15 +2659,22 @@ def _register_prompts(server: FastMCP) -> None:
         description="Compara fibra, móvil, fijo, streaming y permanencia sin inventar tarifas.",
     )
     def optimizar_telco(
-        fibra_mbps: str = "600",
-        lineas: str = "50,100",
+        fibra_mbps: str = "",
+        lineas: str = "",
         streaming: str = "",
     ) -> str:
-        stream_txt = f", streaming='{streaming}'" if streaming else ""
+        args_list: list[str] = []
+        if fibra_mbps.strip():
+            args_list.append(f"min_fiber_mbps={fibra_mbps.strip()}")
+        if lineas.strip():
+            args_list.append(f"mobile_lines='{lineas.strip()}'")
+        if streaming.strip():
+            args_list.append(f"streaming='{streaming.strip()}'")
+        args_txt = f" ({', '.join(args_list)})" if args_list else ""
         return (
-            f"Ejecuta `optimize_telco_bundle` (min_fiber_mbps={fibra_mbps}, "
-            f"mobile_lines='{lineas}'{stream_txt}). "
-            "Si el usuario menciona permanencia o penalización, pide su cuota mensual actual "
+            f"Ejecuta `optimize_telco_bundle`{args_txt}. "
+            "Si el usuario no especificó fibra/líneas, pídelas solo si cambia la recomendación. "
+            "Si menciona permanencia o penalización, pide su cuota mensual actual "
             "antes de recomendar cambio y cita source y warnings."
         )
 

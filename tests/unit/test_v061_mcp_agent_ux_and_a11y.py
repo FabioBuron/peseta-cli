@@ -614,3 +614,411 @@ def test_tui_keyboard_navigation_help_7_tabs_and_focus_multi_size() -> None:
                 await pilot.pause()
 
     asyncio.run(_check())
+
+
+def test_round1_p1_1_street_stripped_before_geocoder_and_httpx_silenced(tmp_path: Path) -> None:
+    """P1-1: la calle jamás llega a Photon ni a los logs INFO de httpx/httpcore."""
+    import logging
+
+    import httpx
+
+    from peseta_cli.mcp.server import _configure_stderr_logging
+    from peseta_cli.services.fuel import run_fuel_optimization, run_nearby_fuel
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.fuel import MapUrlParseError, extract_city_or_postal_from_address
+
+    assert extract_city_or_postal_from_address("Calle Falsa 12, Palencia") == "Palencia"
+    assert (
+        extract_city_or_postal_from_address("C. Ejemplo 12, 28013 Madrid, España")
+        == "28013 Madrid, España"
+    )
+    assert extract_city_or_postal_from_address("Calle Falsa 12") is None
+
+    _configure_stderr_logging()
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+
+    seen_queries: list[str] = []
+
+    def _geo_handler(req: httpx.Request) -> httpx.Response:
+        q = req.url.params.get("q", "")
+        seen_queries.append(q)
+        coords = (-4.53, 42.01) if "Palencia" in q else (-4.42, 36.72)
+        return httpx.Response(
+            200,
+            json={
+                "features": [
+                    {
+                        "geometry": {"coordinates": list(coords)},
+                        "properties": {"name": q},
+                    }
+                ]
+            },
+        )
+
+    def _val_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "trip": {
+                    "summary": {"length": 500.0, "time": 18000.0, "has_toll": False},
+                    "legs": [
+                        {"shape": "u~{tFh}o_@??", "summary": {"length": 500.0, "time": 18000.0}}
+                    ],
+                }
+            },
+        )
+
+    class _EmptyMiteco:
+        def fetch_stations_for_corridor(self, *_a: Any, **_kw: Any) -> Any:
+            from types import SimpleNamespace
+
+            return SimpleNamespace(
+                stations=[],
+                warnings=[],
+                error_detail=SimpleNamespace(summary="HTTP 503"),
+            )
+
+    db = LocalDatabase(tmp_path / "p1_1.db")
+    with (
+        httpx.Client(transport=httpx.MockTransport(_geo_handler)) as geo_c,
+        httpx.Client(transport=httpx.MockTransport(_val_handler)) as val_c,
+    ):
+        bundle = run_fuel_optimization(
+            maps_url="https://www.google.com/maps/dir/Calle+Falsa+12,+Palencia/Malaga?avoid=tolls",
+            fuel_type="G95E5",
+            tank_capacity_l=Decimal("40"),
+            consumption_l_per_100km=Decimal("7"),
+            initial_fuel_pct=Decimal("50"),
+            db=db,
+            use_profile=False,
+            include_qr=False,
+            miteco_client=_EmptyMiteco(),  # type: ignore[arg-type]
+            geocoder_url="https://geo.invalid/api",
+            geocoder_http_client=geo_c,
+            valhalla_url="https://val.invalid",
+            valhalla_http_client=val_c,
+        )
+    assert seen_queries
+    assert all("Calle" not in q and "Falsa" not in q and "12" not in q for q in seen_queries)
+    assert any("Palencia" in q for q in seen_queries)
+    assert bundle.result.origin.label == "Origen (Maps)"
+    assert "Calle Falsa" not in bundle.result.model_dump_json()
+
+    with pytest.raises(MapUrlParseError):
+        run_nearby_fuel(location_query="Calle Falsa 12", demo=False, db=db, use_profile=False)
+
+
+def test_round1_p1_2_and_3_multistop_single_stop_preserves_toll_fields() -> None:
+    """P1-2 & P1-3: la rama de 1 parada en optimize_fuel_multistop conserva peajes y avoid_tolls."""
+    from datetime import UTC, datetime
+
+    from peseta_core.fuel import StationCandidate, optimize_fuel_multistop
+
+    origin = GeoPoint(lat=42.01, lon=-4.53, label="Palencia")
+    dest = GeoPoint(lat=40.42, lon=-3.70, label="Madrid")
+    cand = StationCandidate(
+        station_id="st-1",
+        rotulo="ESTACION TEST",
+        municipality="Arevalo",
+        province="Avila",
+        lat=41.06,
+        lon=-4.72,
+        price_eur_l=Decimal("1.459"),
+        distance_from_origin_km=Decimal("120"),
+        route_progress=Decimal("0.5"),
+        extra_km=Decimal("1.0"),
+        extra_min=Decimal("2.0"),
+    )
+    res_no_toll = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="G95E5",
+        base_distance_km=Decimal("240"),
+        base_duration_min=Decimal("150"),
+        tank_capacity_l=Decimal("40"),
+        consumption_l_per_100km=Decimal("7"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=[cand],
+        avoid_tolls=True,
+        has_toll=False,
+        toll_km=Decimal("0"),
+        toll_roads=[],
+        data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    assert res_no_toll.stops_required == 1
+    assert res_no_toll.avoid_tolls is True
+    assert res_no_toll.has_toll is False
+    assert res_no_toll.toll_km == Decimal("0")
+
+    res_toll = optimize_fuel_multistop(
+        origin=origin,
+        destination=dest,
+        fuel_type="GLP",
+        base_distance_km=Decimal("240"),
+        base_duration_min=Decimal("150"),
+        tank_capacity_l=Decimal("40"),
+        consumption_l_per_100km=Decimal("7"),
+        initial_fuel_pct=Decimal("40"),
+        candidates=[cand],
+        avoid_tolls=False,
+        has_toll=True,
+        toll_km=Decimal("71.4"),
+        toll_roads=["AP-68", "E 804"],
+        data_freshness=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    assert res_toll.stops_required == 1
+    assert res_toll.has_toll is True
+    assert res_toll.toll_km == Decimal("71.4")
+    assert res_toll.toll_roads == ["AP-68", "E 804"]
+
+
+def test_round1_p1_4_gas_median_caveat_preserved_in_compact_and_summary() -> None:
+    """P1-4: compact_gas y summarize_gas conservan el aviso de mediana de mercado libre."""
+    from types import SimpleNamespace
+
+    from peseta_cli.mcp.compact import compact_gas, summarize_gas
+
+    best = SimpleNamespace(
+        marketer="Comercializadora",
+        tariff_name="TUR",
+        annualized_eur=Decimal("848.26"),
+        savings_annual_eur=Decimal("762.12"),
+    )
+    raw_assumptions = [
+        "Catálogo TUR BOE.",
+        "Otro supuesto secundario 1.",
+        "Otro supuesto secundario 2.",
+        "Filtro territorial (CP 28013 / PENINSULA).",
+        "Sin importe actual (--importe-actual); referencia base tomada de la mediana de "
+        "mercado libre.",
+    ]
+
+    class _FakeOut:
+        def __init__(self) -> None:
+            self.current_toll = "RL2"
+            self.source = "cnmc_live"
+            self.degraded_mode = False
+            self.best_offer = best
+            self.comparisons = [best]
+            self.assumptions = list(raw_assumptions)
+            self.warnings: list[str] = []
+
+        def model_copy(self, *, update: dict[str, Any]) -> Any:
+            copy = _FakeOut()
+            copy.comparisons = update.get("comparisons", self.comparisons)
+            copy.assumptions = update.get("assumptions", self.assumptions)
+            copy.warnings = update.get("warnings", self.warnings)
+            return copy
+
+    out = _FakeOut()
+    trimmed, trimmed_assump, _ = compact_gas(out, detail_level="compact")
+    assert len(trimmed.assumptions) <= 4
+    assert any("mediana" in a.lower() for a in trimmed_assump)
+    assert any("28013" in a for a in trimmed_assump)
+    summary = summarize_gas(out)
+    assert "mediana mercado libre" in summary
+    assert "current_eur" in summary
+
+
+def test_round1_p1_5_spanish_thousands_separators_and_decimal_precision() -> None:
+    """P1-5: '180.000 €', '1.200.000', '1.250' kWh, '180 000' y '150k' sin romper 3 decimales."""
+    from peseta_cli.mcp.normalize import normalize_brand_discounts, normalize_decimal
+
+    assert normalize_decimal("180.000 €", field="capital_eur") == Decimal("180000")
+    assert normalize_decimal("10.000 €", field="importe_amortizar_eur") == Decimal("10000")
+    assert normalize_decimal("1.200.000", field="capital_eur") == Decimal("1200000")
+    assert normalize_decimal("1.250", field="kwh_p1", allow_thousands_dot=True) == Decimal("1250")
+    assert normalize_decimal("180 000", field="capital_eur") == Decimal("180000")
+    assert normalize_decimal("150k", field="capital_eur") == Decimal("150000")
+    assert normalize_decimal("12,5k", field="capital_eur") == Decimal("12500")
+    assert normalize_decimal("1.234,56 €", field="current_bill_eur") == Decimal("1234.56")
+    # Campos con 3 decimales legítimos conservan precisión si allow_thousands_dot=False.
+    assert normalize_decimal("4.600", field="power_p1_kw", allow_thousands_dot=False) == Decimal(
+        "4.600"
+    )
+    assert normalize_brand_discounts("e.leclerc:0,05,cepsa:0,10") == [
+        "e.leclerc:0.05",
+        "moeve:0.10",
+    ]
+    # Las tools aceptan los importes españoles directamente.
+    r_bonus = analyze_mortgage_bonuses(
+        capital_eur="180.000 €",
+        plazo_meses=240,
+        tin_sin_bonificar_pct="3,20",
+        productos=["hogar:350:220:0.20"],
+    )
+    assert r_bonus["status"] == "ok"
+    r_pre = simulate_mortgage_prepayment(
+        capital_pendiente_eur="180 000",
+        tin_pct="3,0",
+        plazo_meses=240,
+        importe_amortizar_eur="10.000 €",
+    )
+    assert r_pre["status"] == "ok"
+
+
+def test_round1_p1_6_insurer_lookup_rejects_partial_false_positives() -> None:
+    """P1-6: 'Mutua Falsa' y 'Allianz Direct' no coinciden erróneamente con otra aseguradora."""
+    from peseta_core.insurance import lookup_insurer
+
+    assert lookup_insurer("Mutua Falsa") is None
+    assert lookup_insurer("Allianz Direct") is None
+    assert lookup_insurer("Seguros Inventados SL") is None
+    assert lookup_insurer("Mapfre España S.A.") is not None
+    assert lookup_insurer("Mapfre España S.A.").insurer_id == "mapfre"  # type: ignore[union-attr]
+    assert lookup_insurer("Catalana Occidente Hogar") is not None
+    assert lookup_insurer("Catalana Occidente Hogar").insurer_id == "occident"  # type: ignore[union-attr]
+    assert lookup_insurer("MUTUA") is not None
+    assert lookup_insurer("MUTUA").insurer_id == "mutua_madrilena"  # type: ignore[union-attr]
+
+
+def test_round1_p1_7_honest_report_letter_persistence_and_compact_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-7: informe etiqueta Fallback/Referencia/Degradado, actualiza legal_draft y metadatos."""
+    from datetime import UTC, date, datetime
+
+    from peseta_cli.mcp.compact import compact_report_markdown
+    from peseta_cli.services.insurance import run_insurance_cancellation_letter
+    from peseta_cli.storage.db import LocalDatabase
+    from peseta_core.reporting import render_recent_analyses_report
+
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "r1_p17.db"))
+    db = LocalDatabase(tmp_path / "r1_p17.db")
+    run_insurance_cancellation_letter(
+        insurer="[NOMBRE_ASEGURADORA]",
+        ramo="auto",
+        document_type="baja",
+        expiry_date=date(2027, 6, 30),
+        reference_date=date(2026, 12, 24),
+        db=db,
+    )
+    run_insurance_cancellation_letter(
+        insurer="Mapfre",
+        ramo="hogar",
+        document_type="oposicion-subida",
+        expiry_date=date(2027, 6, 30),
+        reference_date=date(2026, 12, 24),
+        db=db,
+    )
+    assert "Hogar" in db.get_recent_analyses()["seguros"]["summary_label"]
+    assert "Mapfre" in db.get_recent_analyses()["seguros"]["summary_label"]
+
+    now = datetime(2026, 12, 24, tzinfo=UTC)
+    analyses = {
+        "luz": {
+            "executed_at": now,
+            "source": "cnmc_live",
+            "degraded_mode": True,
+            "estimated_annual_savings_eur": Decimal("100.00"),
+            "summary_label": "Luz 2.0TD",
+            "payload_json": "{}",
+        },
+        "gas": {
+            "executed_at": now,
+            "source": "cnmc_live",
+            "degraded_mode": False,
+            "estimated_annual_savings_eur": Decimal("200.00"),
+            "summary_label": "Gas RL2 (60d) · ref. mediana mercado libre",
+            "payload_json": "{}",
+        },
+        "telco": {
+            "executed_at": now,
+            "source": "curated_fallback",
+            "degraded_mode": False,
+            "estimated_annual_savings_eur": Decimal("300.00"),
+            "summary_label": "Telco",
+            "payload_json": "{}",
+        },
+    }
+    md, _payload = render_recent_analyses_report(analyses, generated_at=now)
+    assert "| Degradado |" in md
+    assert "| Referencia |" in md
+    assert "| Fallback |" in md
+    assert "Nota de fiabilidad:" in md
+
+    compact_md = compact_report_markdown(md)
+    assert "## Metadatos de frescura y fuentes" in compact_md
+    assert "curated_fallback" in compact_md
+    assert "## Sección vacía" not in compact_report_markdown(
+        "# Título\n\n## Sección vacía\n\nTexto descartado\n\n## Resumen\n\n| A | B |\n| - | - |\n"
+    )
+
+
+def test_round1_p2_quick_fixes_hint_validation_defaults_and_prompts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cubre P2-1, P2-2, P2-3, P2-4, P2-6, P2-8, P2-13 y hint_v sin 'Origen (Maps)'."""
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "r1_p2.db"))
+
+    # hint_v sin "Origen (Maps)" cuando hay maps_url
+    r_partial = optimize_fuel_route(
+        maps_url="https://www.google.com/maps/dir/Calle+Falsa+12,+Palencia/Malaga?avoid=tolls",
+        tank_capacity_l=40,
+        consumption_l_per_100km="7,0",
+    )
+    hint_args = r_partial["data"]["next_call_hint"]["arguments"]
+    assert "origin" not in hint_args
+    assert "destination" not in hint_args
+    assert hint_args["maps_url"] == "<enlace_maps_recibido>"
+
+    # P2-2: find_nearby_fuel ante URL maliciosa devuelve INVALID_MAPS_URL
+    r_ssrf = find_nearby_fuel(maps_url="https://evil.example/dir/a/b")
+    assert r_ssrf["status"] == "error"
+    assert r_ssrf["error"]["code"] == "INVALID_MAPS_URL"
+    assert r_ssrf["source"] == "maps_url_parser"
+
+    # P2-3: oposicion_subida normalizado a oposicion-subida
+    r_letter = generate_cancellation_letter(
+        expiry_date="2027-06-30",
+        reference_date="2026-12-24",
+        document_type="oposicion_subida",
+    )
+    assert r_letter["status"] == "ok"
+    assert r_letter["data"]["document_type"] == "oposicion-subida"
+
+    # P2-1: billing_days="treinta" y power_margin_pct="10,5" sin error crudo de Pydantic
+    r_bad_days = simulate_electricity_20td(billing_days="treinta")
+    assert r_bad_days["status"] == "error"
+    assert r_bad_days["error"]["code"] == "INVALID_INPUT"
+    r_margin = simulate_electricity_20td(
+        kwh_p1=100,
+        kwh_p2=100,
+        kwh_p3=120,
+        power_margin_pct="10,5",
+        surplus_kwh="12,5",
+        offline=True,
+    )
+    assert r_margin["status"] in ("ok", "degraded")
+
+    # P2-4: defaults no solicitados no se reflejan en already_known
+    r_gas_need = simulate_gas_tur()
+    assert "days" not in r_gas_need["data"]["already_known"]
+    r_telco_need = optimize_telco_bundle(
+        cancellation_penalty_eur=120,
+        remaining_commitment_months=5,
+    )
+    assert "min_fiber_mbps" not in r_telco_need["data"]["already_known"]
+    assert "mobile_lines" not in r_telco_need["data"]["already_known"]
+    r_mort_need = analyze_mortgage_bonuses()
+    assert "estado_actual" not in r_mort_need["data"]["already_known"]
+
+    # P2-6: needs_confirmation omite saved_profile_summary duplicado y sources
+    save_user_profile(territorio="canarias", mcp_profile_policy="ask")
+    r_conf = simulate_electricity_20td(kwh_p1=100, kwh_p2=100, kwh_p3=120, offline=True)
+    assert r_conf["status"] == "needs_confirmation"
+    assert "saved_profile_summary" not in r_conf["data"]["already_known"]
+    assert "sources" not in r_conf["data"]["saved_profile"]
+    assert "potencia P1-P2" in r_conf["data"]["questions_for_user"][0]
+
+    # P2-13: prompt planificar_ruta menciona ambas tools cuando tipo está vacío
+    async def _check_prompt() -> None:
+        srv = create_mcp_server()
+        res = await srv.render_prompt("planificar_ruta", {})
+        txt = str(res)
+        assert "optimize_fuel_route" in txt and "optimize_ev_route" in txt
+
+    asyncio.run(_check_prompt())

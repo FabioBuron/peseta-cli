@@ -615,13 +615,27 @@ def render_recent_analyses_report(
         "| :--- | ---: | :--- | :--- | :--- |",
     ]
 
+    def _entry_state(entry: dict[str, object], summary: str) -> str:
+        if bool(entry.get("degraded_mode")):
+            return "Degradado"
+        src_low = str(entry.get("source") or "").lower()
+        if "fallback" in src_low or "curated" in src_low:
+            return "Fallback"
+        sum_low = summary.lower()
+        if "mediana" in sum_low or "ref." in sum_low:
+            return "Referencia"
+        return "OK"
+
+    caveat_states: list[str] = []
     for v in ("luz", "gas", "seguros", "telco", "hipoteca"):
         entry = analyses.get(v)
         if entry is None:
             continue
         amount = _sav(v)
         summary = str(entry.get("summary_label") or _VERTICAL_LABELS[v])
-        state = "Degradado" if bool(entry.get("degraded_mode")) else "OK"
+        state = _entry_state(entry, summary)
+        if state in {"Degradado", "Fallback", "Referencia"}:
+            caveat_states.append(f"{_VERTICAL_LABELS[v]} ({state})")
         lines.append(
             f"| {_VERTICAL_LABELS[v]} | **{amount:.2f}** | EUR/año | {summary} | {state} |"
         )
@@ -629,7 +643,7 @@ def render_recent_analyses_report(
     if "ruta" in analyses:
         entry = analyses["ruta"]
         summary = str(entry.get("summary_label") or "Ahorro puntual por ruta (no anualizado)")
-        state = "Degradado" if bool(entry.get("degraded_mode")) else "OK"
+        state = _entry_state(entry, summary)
         lines.append(
             f"| {_VERTICAL_LABELS['ruta']} | **{fuel_sav:.2f}** | EUR/ruta | "
             f"{summary} (no anualizado) | {state} |"
@@ -640,6 +654,13 @@ def render_recent_analyses_report(
         "Suma de verticales recurrentes (luz + gas + seguros + telco + hipoteca; sin ruta) | — |"
     )
     lines.append("")
+    if caveat_states:
+        lines.append(
+            "> **Nota de fiabilidad:** el total agrega estimaciones marcadas como "
+            f"{', '.join(caveat_states)}. Revisa la tabla *Metadatos de frescura y fuentes* "
+            "antes de tratar el agregado como ahorro real verificado."
+        )
+        lines.append("")
 
     if missing:
         lines.extend(
