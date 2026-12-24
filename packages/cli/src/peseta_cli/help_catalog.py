@@ -2409,6 +2409,33 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         exit_codes=GLOBAL_EXIT_CODES,
         params=(),
     ),
+    "seguros franquicia": CommandHelpSpec(
+        name="seguros franquicia",
+        panel="Comandos principales",
+        summary=(
+            "Calcula punto de equilibrio y escenarios 1/3/5 años entre todo riesgo "
+            "sin franquicia, con franquicia y terceros ampliado."
+        ),
+        description=(
+            "Compara de forma determinista (Decimal, 100% offline) tus presupuestos reales "
+            "de seguro de coche sin inventar probabilidades de siniestro ni recargos "
+            "bonus-malus. Avisa si la prima todo riesgo supera el 12% del valor venal."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=("Primas anuales en EUR e importe de franquicia por parte culpable.",),
+        profile_integration="Independiente del perfil local; no requiere configuración previa.",
+        privacy_and_fallback=("100% offline, cero red y cero datos personales.",),
+        examples=(
+            ("Escenario demo offline", "peseta seguros franquicia --demo"),
+            (
+                "Presupuestos reales con valor venal",
+                "peseta seguros franquicia --prima-todo-riesgo 820 --prima-franquicia 490 "
+                "--franquicia 300 --prima-terceros 260 --valor-venal 5500 --json",
+            ),
+        ),
+        exit_codes=GLOBAL_EXIT_CODES,
+        params=(),
+    ),
 }
 
 
@@ -2422,9 +2449,11 @@ def resolve_canonical_command(raw: str) -> str | None:
 
 def format_command_epilog(command_name: str) -> str | None:
     """Construye el bloque extendido `--help` de un comando para divulgación progresiva."""
-    mapped = {"cerca": "ruta cerca", "calefaccion": "gas calefaccion"}.get(
-        command_name, command_name
-    )
+    mapped = {
+        "cerca": "ruta cerca",
+        "calefaccion": "gas calefaccion",
+        "franquicia": "seguros franquicia",
+    }.get(command_name, command_name)
     spec = COMMAND_SPECS.get(mapped)
     if spec is None:
         return None

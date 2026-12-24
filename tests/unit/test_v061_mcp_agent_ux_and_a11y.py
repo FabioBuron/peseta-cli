@@ -103,7 +103,7 @@ def _clean_env(tmp_home: Path, **extra: str) -> dict[str, str]:
 
 
 def test_mcp_protocol_instructions_annotations_budget_and_prompts() -> None:
-    """Verifica instructions, 18 ToolAnnotations, techo de tokens tools/list y 5 prompts."""
+    """Verifica instructions, 19 ToolAnnotations, techo de tokens tools/list y 5 prompts."""
 
     async def _check() -> None:
         server = create_mcp_server()
@@ -116,7 +116,7 @@ def test_mcp_protocol_instructions_annotations_budget_and_prompts() -> None:
         assert_no_pii(server.instructions, context="mcp instructions")
 
         tools = await server.list_tools()
-        assert len(tools) == 18
+        assert len(tools) == 19
         raw_tools: list[dict[str, Any]] = []
         by_name: dict[str, dict[str, Any]] = {}
         for tool in tools:
@@ -134,7 +134,7 @@ def test_mcp_protocol_instructions_annotations_budget_and_prompts() -> None:
                 separators=(",", ":"),
             ).encode("utf-8")
         )
-        assert tools_bytes <= 18_500, f"tools/list superó techo de regresión: {tools_bytes} B"
+        assert tools_bytes <= 19_500, f"tools/list superó techo de regresión: {tools_bytes} B"
 
         for name in _NET_RO_TOOLS:
             ann = by_name[name]["annotations"]
@@ -545,7 +545,7 @@ def test_mcp_stdio_chained_session_and_clean_eof(tmp_path: Path) -> None:
     assert rc == 0
     assert len(responses) == 13
     assert responses[0]["result"]["serverInfo"]["version"] == __version__
-    assert len(responses[1]["result"]["tools"]) == 18
+    assert len(responses[1]["result"]["tools"]) == 19
     assert len(responses[2]["result"]["prompts"]) == 5
     db_file = tmp_path / ".local" / "share" / "peseta" / "peseta.db"
     assert db_file.exists()

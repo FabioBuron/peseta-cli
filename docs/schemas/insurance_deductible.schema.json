@@ -1,0 +1,247 @@
+{
+  "$defs": {
+    "DeductibleScenarioRow": {
+      "description": "Comparativa de coste acumulado en un horizonte (años) y número de partes culpables.",
+      "properties": {
+        "at_fault_claims": {
+          "title": "At Fault Claims",
+          "type": "integer"
+        },
+        "cheaper_comprehensive_option": {
+          "enum": [
+            "franquicia",
+            "todo_riesgo",
+            "empate"
+          ],
+          "title": "Cheaper Comprehensive Option",
+          "type": "string"
+        },
+        "comprehensive_total_eur": {
+          "title": "Comprehensive Total Eur",
+          "type": "string"
+        },
+        "deductible_savings_vs_comprehensive_eur": {
+          "title": "Deductible Savings Vs Comprehensive Eur",
+          "type": "string"
+        },
+        "deductible_total_eur": {
+          "title": "Deductible Total Eur",
+          "type": "string"
+        },
+        "horizon_years": {
+          "title": "Horizon Years",
+          "type": "integer"
+        },
+        "third_party_premium_only_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Third Party Premium Only Eur"
+        }
+      },
+      "required": [
+        "horizon_years",
+        "at_fault_claims",
+        "comprehensive_total_eur",
+        "deductible_total_eur",
+        "deductible_savings_vs_comprehensive_eur",
+        "cheaper_comprehensive_option"
+      ],
+      "title": "DeductibleScenarioRow",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contrato validado CLI --json y MCP para peseta seguros franquicia.",
+  "properties": {
+    "annual_savings_deductible_vs_comprehensive_eur": {
+      "title": "Annual Savings Deductible Vs Comprehensive Eur",
+      "type": "string"
+    },
+    "annual_savings_third_party_vs_comprehensive_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Annual Savings Third Party Vs Comprehensive Eur"
+    },
+    "annual_savings_third_party_vs_deductible_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Annual Savings Third Party Vs Deductible Eur"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "break_even_months_no_claim": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Break Even Months No Claim"
+    },
+    "break_even_years_no_claim": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Break Even Years No Claim"
+    },
+    "comprehensive_pct_of_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Comprehensive Pct Of Value"
+    },
+    "comprehensive_premium_eur": {
+      "title": "Comprehensive Premium Eur",
+      "type": "string"
+    },
+    "deductible_amount_eur": {
+      "title": "Deductible Amount Eur",
+      "type": "string"
+    },
+    "deductible_pct_of_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deductible Pct Of Value"
+    },
+    "deductible_premium_eur": {
+      "title": "Deductible Premium Eur",
+      "type": "string"
+    },
+    "high_premium_to_value_alert": {
+      "default": false,
+      "title": "High Premium To Value Alert",
+      "type": "boolean"
+    },
+    "input_mode": {
+      "enum": [
+        "demo",
+        "manual"
+      ],
+      "title": "Input Mode",
+      "type": "string"
+    },
+    "max_claims_5y_before_loss": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max Claims 5Y Before Loss"
+    },
+    "recommendation": {
+      "title": "Recommendation",
+      "type": "string"
+    },
+    "scenarios": {
+      "items": {
+        "$ref": "#/$defs/DeductibleScenarioRow"
+      },
+      "title": "Scenarios",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "default": "local:deductible_analyzer",
+      "title": "Source",
+      "type": "string"
+    },
+    "third_party_premium_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Third Party Premium Eur"
+    },
+    "vehicle_market_value_eur": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Vehicle Market Value Eur"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "input_mode",
+    "comprehensive_premium_eur",
+    "deductible_premium_eur",
+    "deductible_amount_eur",
+    "annual_savings_deductible_vs_comprehensive_eur",
+    "scenarios",
+    "recommendation"
+  ],
+  "title": "InsuranceDeductibleAnalysisResult",
+  "type": "object"
+}

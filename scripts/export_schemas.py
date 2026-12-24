@@ -17,6 +17,7 @@ from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance import (
     CancellationLetterResult,
     InsuranceAuditResult,
+    InsuranceDeductibleAnalysisResult,
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
@@ -38,6 +39,7 @@ SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("telco.schema.json", TelcoOptimizationOutput),
     ("insurance.schema.json", InsuranceAuditResult),
     ("insurance_renewal.schema.json", InsuranceRenewalComparisonResult),
+    ("insurance_deductible.schema.json", InsuranceDeductibleAnalysisResult),
     ("cancellation.schema.json", CancellationLetterResult),
     ("mortgage.schema.json", MortgageOutputDocument),
     ("report.schema.json", ReportJsonOutput),

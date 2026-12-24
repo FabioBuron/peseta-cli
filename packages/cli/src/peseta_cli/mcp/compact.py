@@ -646,3 +646,31 @@ def summarize_heating(out: Any) -> str:
             f"{out.payback.annual_savings_eur:.2f} EUR/año{pb}."
         )
     return base
+
+
+def compact_insurance_deductible(
+    res: Any,
+    *,
+    detail_level: DetailLevel = "compact",
+) -> tuple[Any, list[str], list[str]]:
+    """Compacta escenarios de franquicia conservando break-even y filas clave."""
+    if detail_level == "full":
+        return res, clean_mcp_texts(res.assumptions), clean_mcp_texts(res.warnings)
+    return (
+        res.model_copy(update={"assumptions": [], "warnings": []}),
+        clean_mcp_texts(res.assumptions, limit=3),
+        clean_mcp_texts(res.warnings, limit=4),
+    )
+
+
+def summarize_insurance_deductible(res: Any) -> str:
+    """Resumen en español de la calculadora de franquicia de seguros."""
+    be = (
+        f"equilibrio {res.break_even_years_no_claim:.2f} años (~{res.break_even_months_no_claim} m)"
+        if res.break_even_years_no_claim is not None
+        else "sin ahorro frente a sin franquicia"
+    )
+    return (
+        f"Franquicia {res.deductible_amount_eur:.0f} EUR: ahorro "
+        f"{res.annual_savings_deductible_vs_comprehensive_eur:+.2f} EUR/año ({be})."
+    )

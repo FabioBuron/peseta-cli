@@ -4454,6 +4454,136 @@ def seguros_command(
     )
 
 
+def _print_deductible_summary(res: Any) -> None:
+    """Renderiza el análisis de franquicia y todo riesgo vs terceros en <= 80 cols."""
+    from rich.table import Table
+
+    console = make_console()
+    console.print("[bold cyan]Seguros - Franquicia y todo riesgo vs terceros[/bold cyan]")
+    tp_txt = (
+        f" · Terceros: {res.third_party_premium_eur:.2f} EUR/año"
+        if res.third_party_premium_eur is not None
+        else ""
+    )
+    console.print(
+        f"Todo riesgo: {res.comprehensive_premium_eur:.2f} EUR · "
+        f"Franquicia: {res.deductible_premium_eur:.2f} EUR (+{res.deductible_amount_eur:.0f}/parte)"
+        f"{tp_txt}"
+    )
+    be_txt = (
+        f"{res.break_even_years_no_claim:.2f} años (~{res.break_even_months_no_claim} meses)"
+        if res.break_even_years_no_claim is not None
+        else "sin ahorro"
+    )
+    console.print(
+        f"Ahorro franquicia vs TR: "
+        f"[bold]{res.annual_savings_deductible_vs_comprehensive_eur:+.2f} EUR/año[/bold] · "
+        f"Equilibrio: {be_txt}"
+    )
+    if res.vehicle_market_value_eur is not None and res.comprehensive_pct_of_value is not None:
+        console.print(
+            f"Valor venal: {res.vehicle_market_value_eur:.0f} EUR · "
+            f"TR={res.comprehensive_pct_of_value:.1f}% / "
+            f"Franq={res.deductible_pct_of_value:.1f}%"
+        )
+
+    table = Table(title="Coste acumulado (EUR)", padding=(0, 1))
+    table.add_column("Horiz.", justify="right", no_wrap=True)
+    table.add_column("Partes", justify="right", no_wrap=True)
+    table.add_column("TR", justify="right", no_wrap=True)
+    table.add_column("Franq.", justify="right", no_wrap=True)
+    if res.third_party_premium_eur is not None:
+        table.add_column("Terc.*", justify="right", no_wrap=True)
+    table.add_column("Dif.", justify="right", no_wrap=True)
+    for row in res.scenarios:
+        cells = [
+            f"{row.horizon_years}a",
+            str(row.at_fault_claims),
+            f"{row.comprehensive_total_eur:.0f}",
+            f"{row.deductible_total_eur:.0f}",
+        ]
+        if res.third_party_premium_eur is not None and row.third_party_premium_only_eur is not None:
+            cells.append(f"{row.third_party_premium_only_eur:.0f}")
+        cells.append(f"{row.deductible_savings_vs_comprehensive_eur:+.0f}")
+        table.add_row(*cells)
+    console.print(table)
+    console.print(f"[bold green]Conclusión:[/bold green] {res.recommendation}")
+    if res.third_party_premium_eur is not None:
+        console.print("[dim]* Terceros no incluye reparación de daños propios culpables.[/dim]")
+    for warning in res.warnings:
+        console.print(f"[yellow]Aviso: {warning}[/yellow]")
+
+
+@seguros_app.command("franquicia", cls=_PesetaHelpCommand)
+def seguros_franquicia_command(
+    prima_todo_riesgo: Annotated[
+        Decimal | None,
+        typer.Option("--prima-todo-riesgo", help="Prima anual todo riesgo sin franquicia (EUR)."),
+    ] = None,
+    prima_franquicia: Annotated[
+        Decimal | None,
+        typer.Option("--prima-franquicia", help="Prima anual todo riesgo con franquicia (EUR)."),
+    ] = None,
+    franquicia: Annotated[
+        Decimal | None,
+        typer.Option("--franquicia", help="Importe de la franquicia por parte culpable (EUR)."),
+    ] = None,
+    prima_terceros: Annotated[
+        Decimal | None,
+        typer.Option("--prima-terceros", help="Prima anual terceros ampliado opcional (EUR)."),
+    ] = None,
+    valor_venal: Annotated[
+        Decimal | None,
+        typer.Option("--valor-venal", help="Valor venal estimado del vehículo opcional (EUR)."),
+    ] = None,
+    demo: Annotated[
+        bool,
+        typer.Option("--demo", help="Ejecuta el ejemplo demo offline (820 vs 490+300 vs 260 EUR)."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto validado en stdout."),
+    ] = False,
+) -> None:
+    """Calcula punto de equilibrio entre todo riesgo, franquicia y terceros ampliado."""
+    from peseta_cli.services.insurance import run_insurance_deductible_analysis
+    from peseta_core.insurance import InsuranceError
+    from peseta_core.privacy import PiiLeakError
+
+    try:
+        res = run_insurance_deductible_analysis(
+            demo=demo,
+            comprehensive_premium_eur=prima_todo_riesgo,
+            deductible_premium_eur=prima_franquicia,
+            deductible_amount_eur=franquicia,
+            third_party_premium_eur=prima_terceros,
+            vehicle_market_value_eur=valor_venal,
+        )
+    except InsuranceError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_DEDUCTIBLE_INPUT",
+            hint="Indica --prima-todo-riesgo, --prima-franquicia y --franquicia (o --demo).",
+            json_output=json_output,
+            cause=exc,
+        )
+    except PiiLeakError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_LEAK_BLOCKED",
+            hint="Salida bloqueada por seguridad.",
+            json_output=json_output,
+            cause=exc,
+        )
+
+    if json_output:
+        sys.stdout.write(res.model_dump_json(indent=2) + "\n")
+        return
+    _print_deductible_summary(res)
+
+
 @seguros_app.command("comparar")
 def seguros_comparar_command(
     anterior_pos: Annotated[

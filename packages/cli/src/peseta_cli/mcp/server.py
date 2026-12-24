@@ -28,6 +28,7 @@ from peseta_cli.mcp.compact import (
     compact_gas,
     compact_heating,
     compact_insurance_audit,
+    compact_insurance_deductible,
     compact_insurance_renewal,
     compact_json_schema,
     compact_mortgage_bonuses,
@@ -42,6 +43,7 @@ from peseta_cli.mcp.compact import (
     summarize_gas,
     summarize_heating,
     summarize_insurance_audit,
+    summarize_insurance_deductible,
     summarize_insurance_renewal,
     summarize_mortgage_bonuses,
     summarize_mortgage_prepayment,
@@ -1963,6 +1965,126 @@ def optimize_telco_bundle(
     ).to_safe_dict(exclude_none=True)
 
 
+def analyze_insurance_deductible(
+    demo: bool = False,
+    comprehensive_premium_eur: float | str | None = None,
+    deductible_premium_eur: float | str | None = None,
+    deductible_amount_eur: float | str | None = None,
+    third_party_premium_eur: float | str | None = None,
+    vehicle_market_value_eur: float | str | None = None,
+    detail_level: DetailLevel = "compact",
+) -> dict[str, Any]:
+    """Compara todo riesgo, franquicia y terceros (equilibrio y escenarios 1/3/5 años)."""
+    from peseta_core.insurance import InsuranceDeductibleAnalysisResult
+
+    try:
+        dl = _normalize_detail_level(detail_level)
+        dec_comp = normalize_decimal(
+            comprehensive_premium_eur,
+            field="comprehensive_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_ded_p = normalize_decimal(
+            deductible_premium_eur,
+            field="deductible_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_ded_a = normalize_decimal(
+            deductible_amount_eur,
+            field="deductible_amount_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_tp = normalize_decimal(
+            third_party_premium_eur,
+            field="third_party_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_val = normalize_decimal(
+            vehicle_market_value_eur,
+            field="vehicle_market_value_eur",
+            min_value=Decimal("1"),
+            allow_thousands_dot=True,
+        )
+        if not demo and (dec_comp is None or dec_ded_p is None or dec_ded_a is None):
+            known = {
+                k: v
+                for k, v in {
+                    "comprehensive_premium_eur": float(dec_comp) if dec_comp else None,
+                    "deductible_premium_eur": float(dec_ded_p) if dec_ded_p else None,
+                    "deductible_amount_eur": float(dec_ded_a) if dec_ded_a else None,
+                    "third_party_premium_eur": float(dec_tp) if dec_tp else None,
+                    "vehicle_market_value_eur": float(dec_val) if dec_val else None,
+                }.items()
+                if v is not None
+            }
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Faltan primas de todo riesgo (sin/con franquicia) o importe de franquicia."
+                ),
+                already_known=known,
+                missing_fields=[
+                    MissingFieldSpec(
+                        field="comprehensive_premium_eur",
+                        label="Prima anual todo riesgo sin franquicia (EUR)",
+                    ),
+                    MissingFieldSpec(
+                        field="deductible_premium_eur",
+                        label="Prima anual todo riesgo con franquicia (EUR)",
+                    ),
+                    MissingFieldSpec(
+                        field="deductible_amount_eur",
+                        label="Franquicia por parte culpable (EUR)",
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Qué primas anuales te han presupuestado para todo riesgo sin franquicia, "
+                    "con franquicia y qué importe de franquicia tiene (opcional: terceros y valor "
+                    "venal)?"
+                ],
+                never_ask_for=["matrícula", "DNI/NIF", "IBAN", "número de póliza"],
+                next_call_hint=NextCallHint(
+                    tool="analyze_insurance_deductible",
+                    arguments={
+                        **known,
+                        "comprehensive_premium_eur": "<eur>",
+                        "deductible_premium_eur": "<eur>",
+                        "deductible_amount_eur": "<eur>",
+                    },
+                ),
+            )
+    except McpInputValidationError as exc:
+        return _validation_error_dict(exc)
+
+    from peseta_cli.services.insurance import run_insurance_deductible_analysis
+
+    res = run_insurance_deductible_analysis(
+        demo=demo,
+        comprehensive_premium_eur=dec_comp,
+        deductible_premium_eur=dec_ded_p,
+        deductible_amount_eur=dec_ded_a,
+        third_party_premium_eur=dec_tp,
+        vehicle_market_value_eur=dec_val,
+    )
+    data_out, assumptions, warnings = compact_insurance_deductible(res, detail_level=dl)
+    return McpToolResponse[InsuranceDeductibleAnalysisResult](
+        data=data_out,
+        data_freshness=datetime.now(UTC),
+        source=res.source,
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=assumptions,
+        warnings=warnings,
+        status="ok",
+        agent_summary=summarize_insurance_deductible(res),
+        detail_level=dl,
+    ).to_safe_dict(exclude_none=True)
+
+
 def compare_insurance_renewals(
     demo: bool = False,
     previous_pdf: str | None = None,
@@ -2973,7 +3095,7 @@ def _register_prompts(server: FastMCP) -> None:
 
 
 def create_mcp_server() -> FastMCP:
-    """Construye la instancia de FastMCP con las 18 tools anotadas y 5 prompts."""
+    """Construye la instancia de FastMCP con las 19 tools anotadas y 5 prompts."""
     from peseta_cli import __version__
 
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
@@ -2987,6 +3109,7 @@ def create_mcp_server() -> FastMCP:
     _register_compact_tool(server, compare_heating_systems, annotations=_ANN_NET_RO)
     _register_compact_tool(server, optimize_telco_bundle, annotations=_ANN_NET_RO)
     _register_compact_tool(server, compare_insurance_renewals, annotations=_ANN_LOCAL_RO)
+    _register_compact_tool(server, analyze_insurance_deductible, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, generate_cancellation_letter, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, analyze_mortgage_bonuses, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_LOCAL_RO)

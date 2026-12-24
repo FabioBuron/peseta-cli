@@ -10,6 +10,14 @@ from peseta_core.insurance.cancellation import (
     generate_cancellation_letter,
 )
 from peseta_core.insurance.comparator import compare_insurance_policies
+from peseta_core.insurance.deductible import (
+    HIGH_PREMIUM_VALUE_RATIO_PCT,
+    SCENARIO_CLAIMS_COUNTS,
+    SCENARIO_HORIZONS_YEARS,
+    DeductibleScenarioRow,
+    InsuranceDeductibleAnalysisResult,
+    analyze_insurance_deductible,
+)
 from peseta_core.insurance.directory import (
     UNVERIFIED_CHANNEL_MARKER,
     DgsfpInfo,
@@ -62,6 +70,9 @@ from peseta_core.insurance.renewal import (
 )
 
 __all__ = [
+    "HIGH_PREMIUM_VALUE_RATIO_PCT",
+    "SCENARIO_CLAIMS_COUNTS",
+    "SCENARIO_HORIZONS_YEARS",
     "UNVERIFIED_CHANNEL_MARKER",
     "VALID_CANCELLATION_DOCUMENT_TYPES",
     "CancellationDocumentType",
@@ -70,6 +81,7 @@ __all__ = [
     "CancellationWindowLabel",
     "CoverageChange",
     "CoverageItem",
+    "DeductibleScenarioRow",
     "DeliveryChannel",
     "DemoInsuranceScenario",
     "DgsfpInfo",
@@ -81,6 +93,7 @@ __all__ = [
     "GroundingCheckItem",
     "GroundingReport",
     "InsuranceAuditResult",
+    "InsuranceDeductibleAnalysisResult",
     "InsuranceError",
     "InsurancePolicyExtracted",
     "InsuranceRenewalComparisonResult",
@@ -96,6 +109,7 @@ __all__ = [
     "PremiumDelta",
     "RenewalActionRecommendation",
     "SublimitChange",
+    "analyze_insurance_deductible",
     "calculate_legal_deadlines",
     "compare_insurance_policies",
     "compare_insurance_renewals",
