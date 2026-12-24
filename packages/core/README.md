@@ -62,7 +62,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 
 - **Benchmarks deterministas:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/BENCHMARKS.md
 - **Benchmark EV 30 rutas España:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md
-- **Notas de lanzamiento (`v0.6.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.6.1.md
+- **Notas de lanzamiento (`v0.7.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.7.0.md
 - **Informe Hard Eval (`v0.3.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/HARD_EVAL_REPORT_v0.3.1.md
 - **Changelog:** https://github.com/FabioBuron/peseta-cli/blob/main/CHANGELOG.md
 - **Publicación PyPI OIDC:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/PYPI_TRUSTED_PUBLISHING.md
