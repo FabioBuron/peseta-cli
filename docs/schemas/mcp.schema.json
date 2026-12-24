@@ -1,6 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "agent_summary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Agent Summary"
+    },
     "assumptions": {
       "items": {
         "type": "string"
@@ -31,8 +43,49 @@
       "title": "Degraded Mode",
       "type": "boolean"
     },
+    "detail_level": {
+      "anyOf": [
+        {
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Detail Level"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
     "source": {
       "title": "Source",
+      "type": "string"
+    },
+    "status": {
+      "default": "ok",
+      "enum": [
+        "ok",
+        "degraded",
+        "needs_input",
+        "needs_confirmation",
+        "error"
+      ],
+      "title": "Status",
       "type": "string"
     },
     "taxes_included": {

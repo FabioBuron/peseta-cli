@@ -5170,6 +5170,13 @@ def describe_command(
         bool,
         typer.Option("--json", help="Emite el contrato estructurado en JSON para agentes de IA."),
     ] = False,
+    compact: Annotated[
+        bool,
+        typer.Option(
+            "--compact",
+            help="Reduce esquemas embebidos y formato JSON para ahorrar contexto.",
+        ),
+    ] = False,
 ) -> None:
     """Inspecciona comandos, flags, defaults de perfil y JSON Schemas embebidos."""
     from peseta_cli.describe_cmd import (
@@ -5195,7 +5202,7 @@ def describe_command(
             )
     else:
         try:
-            doc = build_describe_command(comando, version=__version__)
+            doc = build_describe_command(comando, version=__version__, compact=compact)
         except PiiLeakError as exc:
             _fail(
                 str(exc),
@@ -5216,7 +5223,10 @@ def describe_command(
             )
 
     if json_output:
-        sys.stdout.write(doc.model_dump_json(indent=2) + "\n")
+        if compact:
+            sys.stdout.write(doc.model_dump_json(exclude_none=True) + "\n")
+        else:
+            sys.stdout.write(doc.model_dump_json(indent=2) + "\n")
         return
     render_describe_human(doc)
 
