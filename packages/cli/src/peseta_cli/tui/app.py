@@ -1034,15 +1034,30 @@ class PesetaApp(App[None]):
         )
 
         if res.is_multistop:
+            net_txt = (
+                f"{res.total_trip_net_cost_eur:.2f} EUR"
+                if res.total_trip_net_cost_eur is not None
+                else "—"
+            )
+            sav_txt = (
+                f"{res.total_estimated_savings_eur:+.2f} EUR"
+                if res.total_estimated_savings_eur is not None
+                else "—"
+            )
+            avg_txt = (
+                f"{res.corridor_avg_price_eur_l:.3f} €/L"
+                if res.corridor_avg_price_eur_l is not None
+                else "—"
+            )
             self.query_one("#fuel-kpi-cost", Static).update(
                 f"[bold #38bdf8]Itinerario ({res.stops_required} paradas)[/bold #38bdf8]\n"
-                f"[bold]{res.total_trip_net_cost_eur:.2f} EUR[/bold]\n"
+                f"[bold]{net_txt}[/bold]\n"
                 f"[dim]{res.total_liters_filled:.1f} L · lleg. ~{res.final_fuel_pct:.0f}%[/dim]"
             )
             self.query_one("#fuel-kpi-savings", Static).update(
                 f"[bold #4ade80]Ahorro vs media ruta[/bold #4ade80]\n"
-                f"[bold #4ade80]{res.total_estimated_savings_eur:+.2f} EUR[/bold #4ade80]\n"
-                f"[dim]Media corredor: {res.corridor_avg_price_eur_l:.3f} €/L[/dim]"
+                f"[bold #4ade80]{sav_txt}[/bold #4ade80]\n"
+                f"[dim]Media corredor: {avg_txt}[/dim]"
             )
             total_ext_km = sum((s.extra_km for s in res.stops), Decimal("0"))
             total_ext_min = sum((s.extra_min for s in res.stops), Decimal("0"))
@@ -1070,10 +1085,15 @@ class PesetaApp(App[None]):
                 f"[bold]{best.net_cost_eur:.2f} EUR[/bold]\n"
                 f"[dim]{best.rotulo} ({best.price_eur_l:.3f} €/L)[/dim]"
             )
+            avg_txt = (
+                f"{res.corridor_avg_price_eur_l:.3f} €/L"
+                if res.corridor_avg_price_eur_l is not None
+                else "—"
+            )
             self.query_one("#fuel-kpi-savings", Static).update(
                 f"[bold #4ade80]Ahorro vs media ruta[/bold #4ade80]\n"
                 f"[bold #4ade80]{best.estimated_savings_eur:+.2f} EUR[/bold #4ade80]\n"
-                f"[dim]Media corredor: {res.corridor_avg_price_eur_l:.3f} €/L[/dim]"
+                f"[dim]Media corredor: {avg_txt}[/dim]"
             )
             self.query_one("#fuel-kpi-detour", Static).update(
                 f"[bold #38bdf8]Desvío real[/bold #38bdf8]\n"

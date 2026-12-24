@@ -181,14 +181,20 @@ def _render_gas_section(out: GasSimulationOutput) -> list[str]:
 def _render_fuel_section(res: FuelRouteOptimizationResult) -> list[str]:
     orig = res.origin.label or f"{res.origin.lat:.4f},{res.origin.lon:.4f}"
     dest = res.destination.label or f"{res.destination.lat:.4f},{res.destination.lon:.4f}"
+    avg_part = (
+        f" · Media corredor: {res.corridor_avg_price_eur_l:.3f} EUR/L"
+        if res.corridor_avg_price_eur_l is not None
+        else ""
+    )
     lines = [
         "## 3. Carburantes en Ruta",
         "",
         f"- **Ruta:** {orig} → {dest} ({res.base_distance_km} km · {res.base_duration_min} min)",
         f"- **Vehículo / Repostaje:** `{res.fuel_type}` · {res.liters_to_refuel} L · "
-        f"Consumo {res.consumption_l_per_100km} L/100km · Media corredor: "
-        f"{res.corridor_avg_price_eur_l:.3f} EUR/L",
+        f"Consumo {res.consumption_l_per_100km} L/100km{avg_part}",
     ]
+    if res.degraded_reason:
+        lines.append(f"- **Modo degradado:** {res.degraded_reason}")
     if res.remaining_range_km is not None:
         lines.append(f"- **Autonomía declarada:** {res.remaining_range_km:.1f} km")
 
