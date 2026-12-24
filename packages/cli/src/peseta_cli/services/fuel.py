@@ -1484,10 +1484,11 @@ def _run_ors_miteco_fallback(
     resolved_dest_ep: _ResolvedEndpoint | None = None,
     resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
     initial_assumptions: Sequence[str] = (),
+    disable_mirror: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
 
     if resolved_origin_ep is not None and resolved_dest_ep is not None:
         origin_ep = resolved_origin_ep
@@ -1526,7 +1527,10 @@ def _run_ors_miteco_fallback(
         if owns_ors:
             client.close()
 
-    m_client = miteco_client or MitecoClient(db=db)
+    m_client = miteco_client or MitecoClient(
+        db=db,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
             polyline, request.fuel_type, offline=False
@@ -1671,10 +1675,11 @@ def _run_valhalla_direct_fallback(
     resolved_dest_ep: _ResolvedEndpoint | None = None,
     resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
     initial_assumptions: Sequence[str] = (),
+    disable_mirror: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
 
     safe_valhalla_url = _validate_http_base_url(valhalla_base_url, "PESETA_VALHALLA_URL")
     safe_geocoder_url = _validate_http_base_url(geocoder_base_url, "PESETA_GEOCODER_URL")
@@ -1811,7 +1816,10 @@ def _run_valhalla_direct_fallback(
             if owns_val:
                 val_client.close()
 
-    m_client = miteco_client or MitecoClient(db=db)
+    m_client = miteco_client or MitecoClient(
+        db=db,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
             polyline, request.fuel_type, offline=False
@@ -2104,6 +2112,7 @@ def run_fuel_optimization(
     stop_penalty_eur: Decimal = Decimal("2.00"),
     include_qr: bool = True,
     offline: bool = False,
+    disable_mirror: bool = False,
     use_profile: bool = True,
     verify_detour: bool = False,
     db: LocalDatabase | None = None,
@@ -2375,6 +2384,7 @@ def run_fuel_optimization(
             resolved_dest_ep=dest_ep,
             resolved_wp_eps=wp_eps,
             initial_assumptions=maps_assumptions,
+            disable_mirror=disable_mirror,
         )
     else:
         raw_valhalla = (
@@ -2403,6 +2413,7 @@ def run_fuel_optimization(
             valhalla_http_client=valhalla_http_client,
             geocoder_http_client=geocoder_http_client,
             expand_http_client=expand_http_client,
+            disable_mirror=disable_mirror,
             initial_warnings=warnings,
             brand_filter=brand_filter,
             vps_fallback=vps_failed,
@@ -2578,6 +2589,7 @@ def run_nearby_fuel(
     top_n: int = 5,
     include_qr: bool = True,
     offline: bool = False,
+    disable_mirror: bool = False,
     use_profile: bool = True,
     db: LocalDatabase | None = None,
     miteco_client: MitecoClient | None = None,
@@ -2590,7 +2602,7 @@ def run_nearby_fuel(
     """Busca y ordena gasolineras cercanas (`peseta ruta cerca`) con descuentos y desvío."""
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.profile import factory_profile_snapshot
@@ -2757,7 +2769,10 @@ def run_nearby_fuel(
                 if owns_geo:
                     geo_client.close()
 
-    m_client = miteco_client or MitecoClient(db=database)
+    m_client = miteco_client or MitecoClient(
+        db=database,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     pad_deg = max(0.08, float(radius_km) / 111.0 + 0.03)
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
