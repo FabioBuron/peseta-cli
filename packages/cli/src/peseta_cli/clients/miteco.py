@@ -2,14 +2,17 @@
 
 import errno
 import json
+import os
 import socket
 import ssl
 import time
+import zlib
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
+from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -31,6 +34,59 @@ MITECO_STATIONS_URLS: tuple[str, ...] = (
     "PreciosCarburantes/EstacionesTerrestres/",
 )
 MITECO_STATIONS_URL = MITECO_STATIONS_URLS[0]
+MITECO_MIRROR_URL = (
+    "https://github.com/FabioBuron/peseta-cli/releases/download/"
+    "data-miteco-latest/miteco_snapshot.json.gz"
+)
+MITECO_MIRROR_ALLOWED_HOSTS: frozenset[str] = frozenset(
+    {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
+MITECO_MIRROR_MAX_COMPRESSED_BYTES = 2 * 1024 * 1024
+MITECO_MIRROR_MAX_DECOMPRESSED_BYTES = 15 * 1024 * 1024
+MITECO_MIRROR_MAX_REDIRECTS = 5
+MITECO_MIRROR_TIMEOUT_SECONDS = 10.0
+MITECO_MIRROR_CACHE_KEY = "mirror_snapshot"
+MITECO_MIRROR_CACHE_TTL_MINUTES = 360
+_FALSY_OR_TRUTHY_DISABLE = frozenset({"1", "true", "yes", "si", "sí"})
+
+
+def is_mirror_disabled(*, disable_mirror: bool = False) -> bool:
+    """True si el espejo GitHub de MITECO está desactivado por flag o PESETA_DISABLE_MIRROR."""
+    if disable_mirror:
+        return True
+    return os.environ.get("PESETA_DISABLE_MIRROR", "").strip().lower() in _FALSY_OR_TRUTHY_DISABLE
+
+
+def _validate_mirror_url(url: str) -> str:
+    """Allowlist estricta HTTPS para la descarga del espejo diario en GitHub Releases."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() != "https":
+        raise ValueError(f"URL de espejo MITECO rechazada (solo https://): {parsed.scheme!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL de espejo MITECO rechazada: no se permiten credenciales userinfo.")
+    if parsed.port is not None and parsed.port != 443:
+        raise ValueError(f"URL de espejo MITECO rechazada (puerto no permitido): {parsed.port}.")
+    host = (parsed.hostname or "").strip().lower()
+    if host not in MITECO_MIRROR_ALLOWED_HOSTS:
+        raise ValueError(f"Host de espejo MITECO no permitido: {host!r}.")
+    return url.strip()
+
+
+def _parse_mirror_fetched_at(payload: dict[str, Any], fallback: datetime) -> datetime:
+    raw_iso = payload.get("fetched_at_utc")
+    if isinstance(raw_iso, str) and raw_iso.strip():
+        try:
+            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
+            return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    return _parse_miteco_fecha(payload.get("Fecha"), fallback)
+
+
 MITECO_PROVINCE_PRODUCT_URL_TEMPLATES: tuple[str, ...] = (
     "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/"
     "PreciosCarburantes/EstacionesTerrestres/FiltroProvinciaProducto/{province_id}/{product_id}",
@@ -483,6 +539,9 @@ class MitecoClient:
         urls: tuple[str, ...] = MITECO_STATIONS_URLS,
         retry_delay_seconds: float = 0.5,
         ipv4_preferred: bool = True,
+        allow_mirror: bool = True,
+        mirror_url: str = MITECO_MIRROR_URL,
+        mirror_http_client: httpx.Client | None = None,
     ) -> None:
         self.db = db
         self._http_client = http_client
@@ -490,6 +549,159 @@ class MitecoClient:
         self.urls = urls
         self.retry_delay_seconds = retry_delay_seconds
         self.ipv4_preferred = ipv4_preferred
+        self.allow_mirror = allow_mirror
+        self.mirror_url = mirror_url
+        self._mirror_http_client = mirror_http_client
+
+    def _mirror_enabled(self) -> bool:
+        return self.allow_mirror and not is_mirror_disabled()
+
+    def _get_cached_mirror(self, *, now_utc: datetime) -> MitecoFetchResult | None:
+        if self.db is None or not self._mirror_enabled():
+            return None
+        cached = self.db.get_cached_miteco(
+            now_utc=now_utc,
+            ttl_minutes=MITECO_MIRROR_CACHE_TTL_MINUTES,
+            cache_key=MITECO_MIRROR_CACHE_KEY,
+        )
+        if cached is None:
+            return None
+        raw_json, fetched_at = cached
+        payload = json.loads(raw_json)
+        snapshot_dt = _parse_mirror_fetched_at(payload, fetched_at)
+        age_txt = _format_cache_age(snapshot_dt, now_utc)
+        return MitecoFetchResult(
+            stations=parse_miteco_stations(payload),
+            source="mirror:github_miteco_snapshot",
+            degraded_mode=True,
+            data_freshness=snapshot_dt,
+            warnings=[
+                f"Usando snapshot espejo diario en caché local (fecha "
+                f"{snapshot_dt.strftime('%Y-%m-%d %H:%M UTC')}, antigüedad {age_txt})."
+            ],
+        )
+
+    def _download_miteco_mirror(
+        self,
+        *,
+        now_utc: datetime,
+        live_error_detail: MitecoErrorDetail | None,
+    ) -> MitecoFetchResult | None:
+        """Descarga el snapshot diario desde GitHub Releases con límites anti zip-bomb y SSRF."""
+        if not self._mirror_enabled():
+            return None
+        try:
+            current_url = _validate_mirror_url(self.mirror_url)
+        except ValueError:
+            return None
+
+        # Aislamiento estricto en tests: si el caller inyecta http_client para mockear MITECO
+        # sin mirror_http_client explícito, no se dispara una llamada extra al espejo GitHub.
+        if self._mirror_http_client is None and self._http_client is not None:
+            return None
+        owns_client = self._mirror_http_client is None
+        client = (
+            self._mirror_http_client
+            if self._mirror_http_client is not None
+            else httpx.Client(timeout=MITECO_MIRROR_TIMEOUT_SECONDS, follow_redirects=False)
+        )
+        try:
+            headers = {
+                "Accept": "application/octet-stream, application/gzip, */*",
+                "User-Agent": _miteco_user_agent(),
+            }
+            payload: dict[str, Any] | None = None
+            for hop in range(MITECO_MIRROR_MAX_REDIRECTS + 1):
+                with client.stream(
+                    "GET",
+                    current_url,
+                    headers=headers,
+                    follow_redirects=False,
+                    timeout=MITECO_MIRROR_TIMEOUT_SECONDS,
+                ) as resp:
+                    if resp.status_code in {301, 302, 303, 307, 308}:
+                        if hop >= MITECO_MIRROR_MAX_REDIRECTS:
+                            return None
+                        location = resp.headers.get("Location")
+                        if not location:
+                            return None
+                        next_url = urljoin(current_url, location.strip())
+                        current_url = _validate_mirror_url(next_url)
+                        continue
+                    resp.raise_for_status()
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length:
+                        try:
+                            if int(content_length) > MITECO_MIRROR_MAX_COMPRESSED_BYTES:
+                                return None
+                        except ValueError:
+                            pass
+
+                    total_compressed = 0
+                    total_decompressed = 0
+                    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    out_chunks: list[bytes] = []
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        if not chunk:
+                            continue
+                        total_compressed += len(chunk)
+                        if total_compressed > MITECO_MIRROR_MAX_COMPRESSED_BYTES:
+                            return None
+                        rem_budget = MITECO_MIRROR_MAX_DECOMPRESSED_BYTES - total_decompressed + 1
+                        decoded = decompressor.decompress(chunk, max_length=rem_budget)
+                        total_decompressed += len(decoded)
+                        if (
+                            total_decompressed > MITECO_MIRROR_MAX_DECOMPRESSED_BYTES
+                            or decompressor.unconsumed_tail
+                        ):
+                            return None
+                        out_chunks.append(decoded)
+                    tail = decompressor.flush(
+                        MITECO_MIRROR_MAX_DECOMPRESSED_BYTES - total_decompressed + 1
+                    )
+                    total_decompressed += len(tail)
+                    if total_decompressed > MITECO_MIRROR_MAX_DECOMPRESSED_BYTES:
+                        return None
+                    out_chunks.append(tail)
+                    raw_text = b"".join(out_chunks).decode("utf-8")
+                    loaded = json.loads(raw_text)
+                    if not isinstance(loaded, dict):
+                        return None
+                    payload = loaded
+                    break
+            if payload is None:
+                return None
+            stations = parse_miteco_stations(payload)
+            snapshot_dt = _parse_mirror_fetched_at(payload, now_utc)
+            if self.db is not None:
+                compact = _compact_miteco_payload(payload)
+                compact["fetched_at_utc"] = snapshot_dt.isoformat()
+                self.db.save_miteco_cache(
+                    json.dumps(compact, separators=(",", ":"), ensure_ascii=False),
+                    fetched_at=now_utc,
+                    cache_key=MITECO_MIRROR_CACHE_KEY,
+                )
+            age_txt = _format_cache_age(snapshot_dt, now_utc)
+            live_reason = (
+                live_error_detail.summary if live_error_detail is not None else "error no detallado"
+            )
+            return MitecoFetchResult(
+                stations=stations,
+                source="mirror:github_miteco_snapshot",
+                degraded_mode=True,
+                data_freshness=snapshot_dt,
+                error_detail=live_error_detail,
+                warnings=[
+                    f"MITECO oficial no disponible ({live_reason}); usando snapshot espejo "
+                    f"diario de GitHub ({snapshot_dt.strftime('%Y-%m-%d %H:%M UTC')}, "
+                    f"antigüedad {age_txt}) en modo degradado."
+                ],
+            )
+        except (httpx.HTTPError, ValueError, TypeError, zlib.error, UnicodeDecodeError):
+            return None
+        finally:
+            if owns_client:
+                client.close()
 
     def _get_with_ipv4_fallback(
         self,
@@ -530,6 +742,9 @@ class MitecoClient:
                     degraded_mode=False,
                     data_freshness=_parse_miteco_fecha(payload.get("Fecha"), fetched_at),
                 )
+            cached_mirror = self._get_cached_mirror(now_utc=current_now)
+            if cached_mirror is not None:
+                return cached_mirror
 
         if offline:
             return self._fallback_stale(
@@ -601,6 +816,7 @@ class MitecoClient:
                 f"Error al consultar feed directo MITECO ({summary_txt}).",
                 now_utc=current_now,
                 error_detail=primary_detail,
+                offline=offline,
             )
         finally:
             if owns_client:
@@ -705,6 +921,9 @@ class MitecoClient:
                     degraded_mode=False,
                     data_freshness=_parse_miteco_fecha(payload.get("Fecha"), fetched_at),
                 )
+            cached_mirror = self._get_cached_mirror(now_utc=current_now)
+            if cached_mirror is not None:
+                return cached_mirror
 
         if self.urls != MITECO_STATIONS_URLS:
             return self.fetch_stations(offline=offline, now_utc=current_now)
@@ -801,9 +1020,7 @@ class MitecoClient:
                             endpoint=_endpoint_label("", province_id=missing[0]),
                         )
                     )
-                    nat_res = self.fetch_stations(offline=offline, now_utc=current_now)
-                    if nat_res.stations:
-                        return nat_res
+                    # Cadena estricta: primero caché SQLite caducada, luego espejo diario GitHub.
                     stale_loaded = False
                     for pid in missing:
                         stale = (
@@ -834,6 +1051,9 @@ class MitecoClient:
                                 f"provincial caducada (antigüedad {age_txt}) en modo degradado.",
                             ],
                         )
+                    nat_res = self.fetch_stations(offline=offline, now_utc=current_now)
+                    if nat_res.stations:
+                        return nat_res
                     return MitecoFetchResult(
                         stations=[],
                         source="unavailable",
@@ -875,6 +1095,7 @@ class MitecoClient:
         *,
         now_utc: datetime | None = None,
         error_detail: MitecoErrorDetail | None = None,
+        offline: bool = True,
     ) -> MitecoFetchResult:
         ref_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         if self.db is not None:
@@ -894,6 +1115,13 @@ class MitecoClient:
                         f"(antigüedad {age_txt}) en modo degradado."
                     ],
                 )
+        if not offline:
+            mirror_res = self._download_miteco_mirror(
+                now_utc=ref_now,
+                live_error_detail=error_detail,
+            )
+            if mirror_res is not None:
+                return mirror_res
         return MitecoFetchResult(
             stations=[],
             source="unavailable",

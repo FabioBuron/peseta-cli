@@ -1597,6 +1597,7 @@ def _execute_fuel(
     json_output: bool = False,
     no_qr: bool = False,
     offline: bool = False,
+    sin_espejo: bool = False,
     verify_detour: bool = False,
     report_md: Path | None = None,
     open_tui: bool = False,
@@ -1755,6 +1756,7 @@ def _execute_fuel(
                     stop_penalty_eur=stop_penalty_eur,
                     include_qr=not no_qr and not json_output,
                     offline=offline,
+                    disable_mirror=sin_espejo,
                     verify_detour=verify_detour,
                 )
         else:
@@ -1785,6 +1787,7 @@ def _execute_fuel(
                 stop_penalty_eur=stop_penalty_eur,
                 include_qr=not no_qr and not json_output,
                 offline=offline,
+                disable_mirror=sin_espejo,
                 verify_detour=verify_detour,
             )
         if report_md is not None:
@@ -2047,6 +2050,7 @@ def _execute_ev_route(
     json_output: bool = False,
     no_qr: bool = False,
     offline: bool = False,
+    sin_espejo: bool = False,
     verify_detour: bool = False,
 ) -> None:
     from_location, to_location, maps_url = _resolve_ruta_inputs(
@@ -2475,6 +2479,14 @@ def ruta_command(
         bool,
         typer.Option("--offline", help="No realiza llamadas de red externas."),
     ] = False,
+    sin_espejo: Annotated[
+        bool,
+        typer.Option(
+            "--sin-espejo",
+            "--no-mirror",
+            help="Desactiva el fallback al snapshot diario de MITECO en GitHub Releases.",
+        ),
+    ] = False,
     verificar_desvio: Annotated[
         bool,
         typer.Option(
@@ -2570,6 +2582,7 @@ def ruta_command(
         json_output=json_output,
         no_qr=sin_qr,
         offline=offline,
+        sin_espejo=sin_espejo,
         verify_detour=verificar_desvio,
         report_md=informe_md,
         open_tui=tui,
@@ -2656,6 +2669,14 @@ def ruta_cerca_command(
         bool,
         typer.Option("--sin-qr", "--no-qr", help="No renderiza código QR en terminal."),
     ] = False,
+    sin_espejo: Annotated[
+        bool,
+        typer.Option(
+            "--sin-espejo",
+            "--no-mirror",
+            help="Desactiva el fallback al snapshot diario de MITECO en GitHub Releases.",
+        ),
+    ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Devuelve NearbyFuelResult en JSON estricto."),
@@ -2709,6 +2730,7 @@ def ruta_cerca_command(
             ignore_discounts=sin_descuentos,
             verify_detour=verificar_desvio,
             top_n=top,
+            disable_mirror=sin_espejo,
             include_qr=not sin_qr and not json_output,
         )
     except MapUrlParseError as exc:
