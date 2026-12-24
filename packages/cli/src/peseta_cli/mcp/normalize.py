@@ -406,7 +406,14 @@ def normalize_brand_discounts(
     """Acepta descuentos como lista o cadena separada por comas normalizando alias de marca."""
     if raw is None:
         return None
-    tokens = _split_list_tokens(raw)
+    entries = [raw] if isinstance(raw, str) else list(raw)
+    tokens: list[str] = []
+    for entry in entries:
+        # Preserva comas decimales europeas como 'cepsa:0,10,repsol:0,05'.
+        for part in re.split(r",\s*(?=[A-Za-zÁÉÍÓÚáéíóúÑñ])", str(entry)):
+            item = part.strip()
+            if item:
+                tokens.append(item)
     if not tokens:
         return None
     out: list[str] = []
