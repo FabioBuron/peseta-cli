@@ -1,0 +1,488 @@
+"""Utilidades puras de compresión de esquemas y respuestas MCP sin romper contratos."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+DetailLevel = Literal["compact", "full"]
+
+
+def dedupe_texts(items: list[str], *, limit: int | None = None) -> list[str]:
+    """Elimina duplicados exactos conservando orden y acotando longitud opcional."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in items:
+        item = raw.strip()
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Compacta JSON Schema Draft 2020-12 eliminando anyOf redundantes y default:null."""
+    if not isinstance(schema, dict):
+        return schema
+
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "default" and value is None:
+            continue
+        if key == "additionalProperties" and value is False:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {k: compact_json_schema(v) for k, v in value.items()}
+            continue
+        if key == "items" and isinstance(value, dict):
+            out[key] = compact_json_schema(value)
+            continue
+        if key == "anyOf" and isinstance(value, list):
+            types: list[str] = []
+            merged_extras: dict[str, Any] = {}
+            can_collapse = True
+            for branch in value:
+                if not isinstance(branch, dict) or not isinstance(branch.get("type"), str):
+                    can_collapse = False
+                    break
+                allowed_branch_keys = {"type", "items", "additionalProperties", "enum"}
+                if not set(branch.keys()).issubset(allowed_branch_keys):
+                    can_collapse = False
+                    break
+                b_type = branch["type"]
+                if b_type not in types:
+                    types.append(b_type)
+                for extra_k in ("items", "additionalProperties", "enum"):
+                    if extra_k not in branch:
+                        continue
+                    extra_v = (
+                        compact_json_schema(branch[extra_k])
+                        if isinstance(branch[extra_k], dict)
+                        else branch[extra_k]
+                    )
+                    if extra_k in merged_extras and merged_extras[extra_k] != extra_v:
+                        can_collapse = False
+                        break
+                    merged_extras[extra_k] = extra_v
+                if not can_collapse:
+                    break
+            if can_collapse and types:
+                out["type"] = types if len(types) > 1 else types[0]
+                out.update(merged_extras)
+                continue
+            out[key] = [compact_json_schema(b) if isinstance(b, dict) else b for b in value]
+            continue
+        out[key] = compact_json_schema(value) if isinstance(value, dict) else value
+    return out
+
+
+def compact_report_markdown(markdown: str) -> str:
+    """Conserva resumen ejecutivo, tabla de fuentes/metadatos y descarta cabeceras vacías."""
+    lines = markdown.splitlines()
+    sections: list[tuple[str | None, list[str]]] = []
+    current_heading: str | None = None
+    current_body: list[str] = []
+    in_kept_table = False
+
+    def _flush() -> None:
+        if current_heading is None:
+            if any(ln.strip() for ln in current_body):
+                sections.append((None, list(current_body)))
+        elif any(ln.strip() for ln in current_body):
+            sections.append((current_heading, list(current_body)))
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            _flush()
+            current_heading = line
+            current_body = []
+            in_kept_table = True
+            continue
+        if stripped.startswith("## "):
+            _flush()
+            current_heading = line
+            current_body = []
+            in_kept_table = stripped.startswith("## Resumen") or stripped.startswith("## Metadatos")
+            continue
+        if in_kept_table:
+            current_body.append(line)
+            continue
+        if stripped.startswith(
+            ("- ", "* ", "> ", "**Ahorro", "**Total", "**Mejor", "**Recomendación")
+        ):
+            current_body.append(line)
+    _flush()
+
+    out_lines: list[str] = []
+    for heading, body in sections:
+        if heading is not None:
+            out_lines.append(heading)
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        out_lines.extend(body)
+        out_lines.append("")
+
+    compact = "\n".join(out_lines).strip()
+    if not compact:
+        return markdown
+    return compact + "\n\n_(Usa detail_level='full' para el informe Markdown íntegro.)_\n"
+
+
+def compact_electricity(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta listas largas de ofertas 2.0TD en modo compact manteniendo el esquema válido."""
+    assumptions = dedupe_texts(list(out.assumptions))
+    warnings = dedupe_texts(list(out.warnings))
+    if detail_level == "full":
+        return out, assumptions, warnings
+    trimmed_report = out.report.model_copy(
+        update={
+            "comparisons": list(out.report.comparisons[:3]),
+            "warnings": dedupe_texts(list(out.report.warnings), limit=4),
+        }
+    )
+    trimmed = out.model_copy(
+        update={
+            "report": trimmed_report,
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def _prioritize_gas_assumptions(assumptions: list[str], *, limit: int = 4) -> list[str]:
+    """Prioriza supuestos críticos (mediana de mercado libre, referencia y CP) antes de recortar."""
+    key_terms = ("mediana", "sin importe", "referencia", "código postal", "cp ")
+    critical = [a for a in assumptions if any(term in a.lower() for term in key_terms)]
+    others = [a for a in assumptions if a not in critical]
+    return dedupe_texts([*critical, *others], limit=limit)
+
+
+def compact_gas(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta comparativas de gas en modo compact preservando best_offer y avisos de base."""
+    assumptions = dedupe_texts(list(out.assumptions))
+    warnings = dedupe_texts(list(out.warnings))
+    if detail_level == "full":
+        return out, assumptions, warnings
+    trimmed = out.model_copy(
+        update={
+            "comparisons": list(out.comparisons[:3]),
+            "assumptions": _prioritize_gas_assumptions(assumptions, limit=4),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_fuel_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta paradas alternativas en compact preservando todas las paradas requeridas."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    keep_n = max(3, int(res.stops_required or 1)) if res.is_multistop else 3
+    trimmed = res.model_copy(
+        update={
+            "stops": list(res.stops[:keep_n]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_nearby_fuel(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta gasolineras cercanas a Top-3 en compact manteniendo esquema NearbyFuelResult."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    trimmed = res.model_copy(
+        update={
+            "stops": list(res.stops[:3]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_ev_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta paradas EV candidatas en compact preservando el plan de recarga."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    keep_n = max(3, len(res.planned_stops or []))
+    trimmed = res.model_copy(
+        update={
+            "stops": list(res.stops[:keep_n]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_telco(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
+    """Recorta combinaciones telco a Top-3 en compact preservando best_overall."""
+    assumptions = dedupe_texts(list(out.assumptions))
+    warnings = dedupe_texts(list(out.warnings))
+    if detail_level == "full":
+        return out, assumptions, warnings
+    trimmed = out.model_copy(
+        update={
+            "top_combinations": list(out.top_combinations[:3]),
+            "assumptions": dedupe_texts(assumptions, limit=4),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_insurance_audit(
+    res: Any, *, detail_level: DetailLevel
+) -> tuple[Any, list[str], list[str]]:
+    """Recorta presupuestos y avisos repetidos de auditoría de seguros en modo compact."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    trimmed = res.model_copy(
+        update={
+            "comparisons": list(res.comparisons[:3]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_insurance_renewal(
+    res: Any, *, detail_level: DetailLevel
+) -> tuple[Any, list[str], list[str]]:
+    """Recorta cambios secundarios en comparativa de renovación en modo compact."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    trimmed = res.model_copy(
+        update={
+            "coverage_changes": list(res.coverage_changes[:5]),
+            "sublimit_changes": list(res.sublimit_changes[:5]),
+            "exclusion_changes": list(res.exclusion_changes[:5]),
+            "branch_trap_alerts": list(res.branch_trap_alerts[:5]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_mortgage_bonuses(
+    res: Any, *, detail_level: DetailLevel
+) -> tuple[Any, list[str], list[str]]:
+    """Recorta supuestos y avisos de bonificaciones hipotecarias en modo compact."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    trimmed = res.model_copy(
+        update={
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_mortgage_switch(
+    res: Any, *, detail_level: DetailLevel
+) -> tuple[Any, list[str], list[str]]:
+    """Recorta filas de sensibilidad Euríbor a 5 en modo compact."""
+    assumptions = dedupe_texts(list(res.assumptions))
+    warnings = dedupe_texts(list(res.warnings))
+    if detail_level == "full":
+        return res, assumptions, warnings
+    trimmed = res.model_copy(
+        update={
+            "sensitivity": list(res.sensitivity[:5]),
+            "assumptions": dedupe_texts(assumptions, limit=2),
+            "warnings": dedupe_texts(warnings, limit=4),
+        }
+    )
+    return trimmed, trimmed.assumptions, trimmed.warnings
+
+
+def compact_report(report: Any, *, detail_level: DetailLevel) -> Any:
+    """Devuelve versión compacta o íntegra de ReportJsonOutput respetando su esquema."""
+    if detail_level == "full":
+        return report
+    return report.model_copy(update={"markdown": compact_report_markdown(report.markdown)})
+
+
+def summarize_electricity(out: Any) -> str:
+    """Resumen en español (1-2 líneas) de la comparativa eléctrica 2.0TD."""
+    best = out.report.best_offer
+    if best is None:
+        return f"Luz 2.0TD ({out.source}): sin ofertas evaluables."
+    p_rec = out.report.power_recommendation
+    deg = " [degradado]" if out.degraded_mode else ""
+    return (
+        f"Luz 2.0TD{deg}: mejor '{best.marketer} {best.tariff_name}' "
+        f"({best.annualized_eur:.2f} EUR/año, ahorro {best.savings_annual_eur:+.2f} EUR/año). "
+        f"Potencia: {p_rec.recommended_p1_kw}/{p_rec.recommended_p2_kw} kW. Fuente: {out.source}."
+    )
+
+
+def summarize_gas(out: Any) -> str:
+    """Resumen en español de la comparativa de gas natural."""
+    best = out.best_offer
+    deg = " [degradado]" if out.degraded_mode else ""
+    if best is None:
+        return f"Gas {out.current_toll}{deg}: sin ofertas evaluables. Fuente: {out.source}."
+    is_median_ref = any(
+        "mediana" in a.lower() or "sin importe" in a.lower() for a in out.assumptions
+    )
+    if is_median_ref:
+        return (
+            f"Gas {out.current_toll}{deg}: mejor '{best.marketer} {best.tariff_name}' "
+            f"({best.annualized_eur:.2f} EUR/año, ahorro est. {best.savings_annual_eur:+.2f} "
+            f"EUR/año vs mediana mercado libre; aporta current_eur para ahorro real). "
+            f"Fuente: {out.source}."
+        )
+    return (
+        f"Gas {out.current_toll}{deg}: mejor '{best.marketer} {best.tariff_name}' "
+        f"({best.annualized_eur:.2f} EUR/año, ahorro {best.savings_annual_eur:+.2f} EUR/año). "
+        f"Fuente: {out.source}."
+    )
+
+
+def summarize_fuel_route(res: Any) -> str:
+    """Resumen en español de la ruta de combustible (normal o degradada sin MITECO)."""
+    toll_txt = (
+        "sin peaje" if res.has_toll is False else ("con peaje" if res.has_toll else "peaje n/d")
+    )
+    if res.degraded_mode:
+        reason = res.degraded_reason or "MITECO no disponible"
+        liters = (
+            f"{res.estimated_trip_liters:.1f} L est."
+            if res.estimated_trip_liters is not None
+            else "litros n/d"
+        )
+        return (
+            f"Ruta degradada ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "
+            f"{toll_txt}, {liters}): {reason}. Sin precios inventados."
+        )
+    best = res.best_stop
+    if best is None:
+        return (
+            f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}): "
+            f"sin paradas candidatas. Fuente: {res.source}."
+        )
+    return (
+        f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}, "
+        f"{res.stops_required} parada/s): mejor '{best.rotulo}' ({best.municipality}) "
+        f"a {best.price_eur_l:.3f} €/L, neto {best.net_cost_eur:.2f} EUR. Fuente: {res.source}."
+    )
+
+
+def summarize_nearby_fuel(res: Any) -> str:
+    """Resumen en español de búsqueda de gasolineras cercanas."""
+    best = res.best_stop
+    if best is None:
+        return f"Sin gasolineras {res.fuel_type} en {res.radius_km:.1f} km. Fuente: {res.source}."
+    return (
+        f"Top cercanas {res.fuel_type} ({res.candidate_count} en {res.radius_km:.1f} km): "
+        f"#1 '{best.rotulo}' ({best.municipality}) a {best.price_eur_l:.3f} €/L, "
+        f"ahorro {best.estimated_savings_eur:+.2f} EUR. Fuente: {res.source}."
+    )
+
+
+def summarize_ev_route(res: Any) -> str:
+    """Resumen en español de ruta EV."""
+    deg = " [degradado]" if res.degraded_mode else ""
+    stops_n = len(res.planned_stops or [])
+    return (
+        f"Ruta EV{deg} ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "
+        f"{stops_n} parada/s DC). Fuente: {res.source}."
+    )
+
+
+def summarize_telco(out: Any) -> str:
+    """Resumen en español de optimización telco."""
+    best = out.best_overall
+    deg = " [degradado]" if out.degraded_mode else ""
+    ops = ", ".join(best.operators)
+    sav = (
+        f", ahorro {out.annual_savings_eur:+.2f} EUR/año"
+        if out.request.current_monthly_eur is not None
+        else ""
+    )
+    return (
+        f"Telco{deg}: #1 {best.strategy_label} ({ops}) "
+        f"{best.definitive_monthly_eur:.2f} EUR/mes "
+        f"({best.definitive_annual_eur:.2f} EUR/año{sav}). "
+        f"Fuente: {out.source}."
+    )
+
+
+def summarize_insurance_audit(res: Any) -> str:
+    """Resumen en español de auditoría de seguros."""
+    return (
+        f"Seguros ({res.line_of_business}): {len(res.comparisons)} alternativa/s, "
+        f"ahorro máx. {res.best_annual_savings_eur:+.2f} EUR/año, "
+        f"plazo art. 22 LCS {res.legal_deadlines.status}. Fuente: {res.source}."
+    )
+
+
+def summarize_insurance_renewal(res: Any) -> str:
+    """Resumen en español de comparativa de renovación."""
+    pd = res.premium_delta
+    return (
+        f"Renovación {res.insurer}: {pd.previous_eur:.2f} -> {pd.current_eur:.2f} EUR "
+        f"({pd.delta_eur:+.2f} EUR), acción '{res.action_recommendation}'. Fuente: {res.source}."
+    )
+
+
+def summarize_mortgage_bonuses(res: Any) -> str:
+    """Resumen en español de bonificaciones hipotecarias."""
+    return (
+        f"Hipoteca bonificaciones: TIN óptima {res.tin_optimal_pct:.2f}% "
+        f"(cuota {res.monthly_payment_optimal_eur:.2f} EUR/mes, "
+        f"ahorro est. {res.estimated_annual_savings_eur:+.2f} EUR/año). Fuente: {res.source}."
+    )
+
+
+def summarize_mortgage_prepayment(res: Any) -> str:
+    """Resumen en español de amortización parcial."""
+    return (
+        f"Amortización {res.importe_amortizar_eur:.0f} EUR ({res.tipo_hipoteca}): "
+        f"reducir plazo ahorra {res.reduce_term.net_savings_eur:.2f} EUR y "
+        f"{res.reduce_term.months_saved} meses. Fuente: {res.source}."
+    )
+
+
+def summarize_mortgage_switch(res: Any) -> str:
+    """Resumen en español de cambio/subrogación hipotecaria."""
+    be = f"{res.break_even_months} m" if res.break_even_months is not None else "n/d"
+    return (
+        f"Cambio hipoteca ({res.current_modality}->{res.new_modality}): "
+        f"ahorro neto vida {res.net_lifetime_savings_eur:+.2f} EUR (break-even {be}). "
+        f"Fuente: {res.source}."
+    )
+
+
+def summarize_report(report: Any) -> str:
+    """Resumen en español del informe ejecutivo."""
+    partial = " (parcial)" if report.is_partial else ""
+    return (
+        f"Informe ejecutivo{partial}: ahorro anual recurrente "
+        f"{report.total_annual_savings_eur:.2f} EUR/año "
+        f"({len(report.included_verticals)} verticales incluidas)."
+    )

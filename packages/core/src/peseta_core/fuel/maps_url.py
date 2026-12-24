@@ -39,6 +39,12 @@ _STREET_PREFIX_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _HOUSE_NUMBER_RE = re.compile(r",\s*(?:n[º°.]?\s*)?\d+[a-zA-Z]?(?:\s*,|\s*$)")
+_BARE_NUMBER_SEG_RE = re.compile(
+    r"^\s*(?:n[º°.]?\s*|piso\s+|puerta\s+|portal\s+)?\d+[a-zA-Z]?\s*$",
+    re.IGNORECASE,
+)
+_COUNTRY_ONLY_RE = re.compile(r"^\s*(?:espa[ñn]a|spain)\s*$", re.IGNORECASE)
+_TRAILING_STREET_NUM_RE = re.compile(r"\s+(?:n[º°.]?\s*)?\d+[a-zA-Z]?\s*$", re.IGNORECASE)
 
 
 class ParsedMapsUrl(BaseModel):
@@ -159,6 +165,41 @@ def is_street_address_like(raw: str | None) -> bool:
     if _STREET_PREFIX_RE.search(cleaned):
         return True
     return bool(_HOUSE_NUMBER_RE.search(cleaned))
+
+
+def extract_city_or_postal_from_address(raw: str | None) -> str | None:
+    """Extrae municipio/CP eliminando calle, número y PII antes de geocodificar."""
+    if not raw:
+        return None
+    cleaned = " ".join(raw.split())
+    if not cleaned:
+        return None
+    if not is_street_address_like(cleaned) and not contains_pii(cleaned):
+        return cleaned
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    safe_parts: list[str] = []
+    for part in parts:
+        if _STREET_PREFIX_RE.search(part):
+            continue
+        if _BARE_NUMBER_SEG_RE.match(part):
+            continue
+        if contains_pii(part):
+            continue
+        safe_parts.append(part)
+    # Si se han descartado solo calle/número y queda un municipio/CP real, devolverlo.
+    meaningful = [p for p in safe_parts if not _COUNTRY_ONLY_RE.match(p)]
+    if not meaningful:
+        return None
+    # Descarta un posible resto con número de portal al final si no parece CP español de 5 dígitos.
+    result_parts: list[str] = []
+    for part in safe_parts:
+        if not re.match(r"^\d{5}(?:\s|$)", part) and _TRAILING_STREET_NUM_RE.search(part):
+            continue
+        result_parts.append(part)
+    meaningful_after = [p for p in result_parts if not _COUNTRY_ONLY_RE.match(p)]
+    if not meaningful_after:
+        return None
+    return ", ".join(result_parts)
 
 
 def sanitize_maps_location_label(raw: str | None, *, fallback: str) -> str:

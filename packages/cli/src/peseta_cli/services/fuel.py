@@ -35,6 +35,7 @@ from peseta_core.fuel import (
     apply_brand_filter,
     apply_discounts_to_candidates,
     build_degraded_fuel_route_result,
+    extract_city_or_postal_from_address,
     is_street_address_like,
     normalize_fuel_type,
     optimize_fuel_stops,
@@ -1053,6 +1054,25 @@ class _ResolvedEndpoint:
     skip_geocode_cache: bool = False
 
 
+def _sanitize_plain_location_endpoint(raw: str, *, fallback_label: str) -> _ResolvedEndpoint:
+    """Si un texto plano contiene calle o PII, envía solo ciudad/CP al geocodificador."""
+    cleaned = raw.strip()
+    if not (is_street_address_like(cleaned) or contains_pii(cleaned)):
+        return _ResolvedEndpoint(query=cleaned, coords=None)
+    city_or_cp = extract_city_or_postal_from_address(cleaned)
+    if city_or_cp is None:
+        raise MapUrlParseError(
+            "La dirección contiene una calle sin ciudad ni código postal reconocible. "
+            "Indica solo la ciudad o código postal de salida."
+        )
+    return _ResolvedEndpoint(
+        query=city_or_cp,
+        coords=None,
+        safe_label=fallback_label,
+        skip_geocode_cache=True,
+    )
+
+
 def _endpoint_from_maps_place(
     raw_place: str | None,
     coords: tuple[float, float] | None,
@@ -1072,12 +1092,24 @@ def _endpoint_from_maps_place(
             "La URL de Maps no contiene coordenadas ni nombre de lugar reconocible."
         )
     cleaned = raw_place.strip()
-    skip_cache = is_street_address_like(cleaned) or contains_pii(cleaned)
+    if is_street_address_like(cleaned) or contains_pii(cleaned):
+        city_or_cp = extract_city_or_postal_from_address(cleaned)
+        if city_or_cp is None:
+            raise MapUrlParseError(
+                "La dirección de Maps contiene una calle sin ciudad ni código postal reconocible. "
+                "Indica solo la ciudad o código postal de salida."
+            )
+        return _ResolvedEndpoint(
+            query=city_or_cp,
+            coords=None,
+            safe_label=safe_lbl,
+            skip_geocode_cache=True,
+        )
     return _ResolvedEndpoint(
         query=cleaned,
         coords=None,
         safe_label=safe_lbl,
-        skip_geocode_cache=skip_cache,
+        skip_geocode_cache=False,
     )
 
 
@@ -1111,7 +1143,10 @@ def _resolve_maps_route_inputs(
     warnings: list[str] = []
     assumptions: list[str] = []
     url_avoid_tolls: bool | None = None
-    extra_wp_eps = [_ResolvedEndpoint(query=w, coords=None) for w in waypoints]
+    extra_wp_eps = [
+        _sanitize_plain_location_endpoint(w, fallback_label=f"Parada {i + 1}")
+        for i, w in enumerate(waypoints)
+    ]
 
     if maps_url is not None and not (origin and destination):
         parsed = _expand_and_parse_maps_input(maps_url, expand_http_client=expand_http_client)
@@ -1182,7 +1217,7 @@ def _resolve_maps_route_inputs(
             fallback="Origen (Maps)",
         )
     else:
-        origin_ep = _ResolvedEndpoint(query=origin, coords=None)
+        origin_ep = _sanitize_plain_location_endpoint(origin, fallback_label="Origen")
 
     wp_eps = []
     if looks_like_maps_url(destination):
@@ -1215,7 +1250,7 @@ def _resolve_maps_route_inputs(
                 'Pásala como único argumento: peseta ruta "<url>".'
             )
     else:
-        dest_ep = _ResolvedEndpoint(query=destination, coords=None)
+        dest_ep = _sanitize_plain_location_endpoint(destination, fallback_label="Destino")
 
     wp_eps.extend(extra_wp_eps)
     return origin_ep, dest_ep, wp_eps, url_avoid_tolls, assumptions, warnings
@@ -2673,6 +2708,10 @@ def run_nearby_fuel(
             parsed_loc.place_coords,
             fallback="Ubicación (Maps)",
         )
+        raw_query = maps_ep.query
+
+    else:
+        maps_ep = _sanitize_plain_location_endpoint(raw_query, fallback_label="Ubicación")
         raw_query = maps_ep.query
 
     if maps_ep is not None and maps_ep.coords is not None:
