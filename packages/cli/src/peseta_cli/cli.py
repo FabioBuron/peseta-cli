@@ -4,7 +4,7 @@ import contextlib
 import contextvars
 import os
 import sys
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, cast
 
@@ -943,6 +943,98 @@ def _execute_electricity(
             hint="Ejemplo: '--consumo-ev 17.0'.",
             json_output=json_output,
         )
+    for _val in (
+        power_p1,
+        power_p2,
+        margen_potencia_pct,
+        kwh_p1,
+        kwh_p2,
+        kwh_p3,
+        importe_actual,
+        excedentes_kwh,
+        cuota_bateria_virtual,
+        km_mensuales_ev,
+        consumo_ev,
+        kwh_ev_mes,
+        potencia_cargador_kw,
+        placas_kwp,
+        precio_excedente,
+        coste_instalacion_eur,
+        bateria_kwh,
+    ):
+        if _val is not None and (not _val.is_finite() or abs(_val) > Decimal("10000000")):
+            _fail(
+                "Hay un parámetro numérico fuera de rango o no finito.",
+                code=2,
+                error_code="INVALID_PARAMETER",
+                hint="Revisa los valores numéricos introducidos e inténtalo de nuevo.",
+                json_output=json_output,
+            )
+    if placas_kwp > Decimal("0") and datadis_hourly is None:
+        _fail(
+            "La simulación solar (--placas-kwp) requiere una curva horaria (--csv).",
+            code=2,
+            error_code="MISSING_CSV_FOR_SOLAR",
+            hint="Añade '--csv curva.csv' junto a '--placas-kwp'.",
+            json_output=json_output,
+        )
+    if placas_kwp < Decimal("0") or placas_kwp > Decimal("100"):
+        _fail(
+            "La potencia solar (--placas-kwp) debe estar entre 0 y 100 kWp.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--placas-kwp 4.0'.",
+            json_output=json_output,
+        )
+    if bateria_kwh < Decimal("0") or bateria_kwh > Decimal("200"):
+        _fail(
+            "La batería solar (--bateria-kwh) debe estar entre 0 y 200 kWh.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--bateria-kwh 5.0'.",
+            json_output=json_output,
+        )
+    if kwh_ev_mes < Decimal("0"):
+        _fail(
+            "Los kWh mensuales de EV (--kwh-ev-mes) no pueden ser negativos.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--kwh-ev-mes 250'.",
+            json_output=json_output,
+        )
+    if potencia_cargador_kw < Decimal("0.5") or potencia_cargador_kw > Decimal("22"):
+        _fail(
+            "La potencia del cargador EV (--potencia-cargador-kw) debe estar entre 0,5 y 22 kW.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Ejemplo: '--potencia-cargador-kw 3.7'.",
+            json_output=json_output,
+        )
+    if (precio_excedente is not None and precio_excedente < Decimal("0")) or (
+        coste_instalacion_eur is not None and coste_instalacion_eur < Decimal("0")
+    ):
+        _fail(
+            "El precio de excedente y el coste de instalación solar no pueden ser negativos.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Revisa --precio-excedente y --coste-instalacion-eur.",
+            json_output=json_output,
+        )
+    if zona_solar is not None:
+        from peseta_core.electricity import ElectricityError as _ElecErr
+        from peseta_core.energy.solar_ev_sim import normalize_solar_zone
+
+        try:
+            normalize_solar_zone(zona_solar)
+        except _ElecErr as exc:
+            _fail(
+                str(exc),
+                code=2,
+                error_code="INVALID_PARAMETER",
+                hint="Valores permitidos para --zona-solar: I, II, III, IV o V.",
+                json_output=json_output,
+                cause=exc,
+            )
 
     from peseta_cli.ai.errors import AiPipelineError
     from peseta_cli.clients.vps import VpsRateLimitedError
@@ -998,6 +1090,15 @@ def _execute_electricity(
             exc,
             service_label="el servidor eléctrico",
             json_output=json_output,
+        )
+    except InvalidOperation as exc:
+        _fail(
+            "Valor numérico inválido o fuera de rango.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Revisa los valores numéricos introducidos.",
+            json_output=json_output,
+            cause=exc,
         )
     except (
         ElectricityError,
@@ -2647,6 +2748,26 @@ def ruta_command(
             hint="Pasa como máximo 3 opciones '--pasando-por'.",
             json_output=json_output,
         )
+    if parada:
+        import re as _re
+
+        _coord_re = _re.compile(r"^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$")
+        for _wp_item in parada:
+            _stripped = _wp_item.strip()
+            if _stripped.lower().startswith(("http://", "https://")) or _coord_re.fullmatch(
+                _stripped
+            ):
+                continue
+            _parts = [p.strip() for p in _stripped.split(",") if p.strip()]
+            if len(_parts) > 3:
+                _fail(
+                    f"Máximo 3 paradas intermedias (--pasando-por); recibidas {len(_parts)} "
+                    "separadas por comas.",
+                    code=2,
+                    error_code="TOO_MANY_WAYPOINTS",
+                    hint="Pasa un '--pasando-por' por cada parada intermedia (máximo 3).",
+                    json_output=json_output,
+                )
     if sin_peajes and con_peajes:
         _fail(
             "No puedes combinar --sin-peajes y --con-peajes a la vez.",
@@ -3341,10 +3462,17 @@ def _print_heating_summary(out: Any) -> None:
     console = make_console()
     ins_txt = f" · Aislamiento: {out.insulation}" if out.insulation else ""
     m2_txt = f" ({out.surface_m2:.0f} m²)" if out.surface_m2 is not None else ""
+    _terr_labels = {
+        "PENINSULA_BALEARES": "Península/Baleares",
+        "CANARIAS": "Canarias",
+        "CEUTA": "Ceuta",
+        "MELILLA": "Melilla",
+    }
+    terr_txt = _terr_labels.get(out.territory, out.territory)
     console.print("[bold cyan]Comparativa de calefacción (coste anual real)[/bold cyan]")
     console.print(
         f"Demanda: {out.thermal_demand_kwh:.0f} kWh/año{m2_txt} · "
-        f"Zona CTE: {out.climate_zone}{ins_txt} · Territorio: {out.territory}"
+        f"Zona CTE: {out.climate_zone}{ins_txt} · Territorio: {terr_txt}"
     )
     console.print(
         f"Catálogos: gas={out.gas_catalog_source}, luz={out.electricity_catalog_source} · "
@@ -3507,9 +3635,9 @@ def gas_calefaccion_command(
             incluir_locales=incluir_locales,
             offline=offline,
         )
-    except GasError as exc:
+    except (GasError, InvalidOperation) as exc:
         _fail(
-            str(exc),
+            str(exc) if isinstance(exc, GasError) else "Valor numérico inválido o fuera de rango.",
             code=2,
             error_code="INVALID_HEATING_INPUT",
             hint="Indica '--demanda-kwh-termicos', '--m2' o '--demo'.",
@@ -4559,9 +4687,11 @@ def seguros_franquicia_command(
             third_party_premium_eur=prima_terceros,
             vehicle_market_value_eur=valor_venal,
         )
-    except InsuranceError as exc:
+    except (InsuranceError, InvalidOperation) as exc:
         _fail(
-            str(exc),
+            str(exc)
+            if isinstance(exc, InsuranceError)
+            else "Valor numérico inválido o fuera de rango.",
             code=2,
             error_code="INVALID_DEDUCTIBLE_INPUT",
             hint="Indica --prima-todo-riesgo, --prima-franquicia y --franquicia (o --demo).",
@@ -5209,6 +5339,15 @@ def _execute_report(*, demo: bool, output: Path | None, json_output: bool) -> No
                 "`seguros`) o usa 'peseta informe --demo'."
             ),
             json_output=json_output,
+        )
+    except InvalidOperation as exc:
+        _fail(
+            "Valor numérico inválido o fuera de rango.",
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Revisa los valores numéricos introducidos.",
+            json_output=json_output,
+            cause=exc,
         )
     except (
         ElectricityError,

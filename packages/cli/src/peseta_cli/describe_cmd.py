@@ -137,8 +137,16 @@ def _compact_schema(schema: dict[str, Any], *, full_hint: str) -> dict[str, Any]
             if "type" in prop:
                 compact_props[key] = {"type": prop["type"]}
             elif "anyOf" in prop:
-                types = [item.get("type") for item in prop["anyOf"] if isinstance(item, dict)]
-                compact_props[key] = {"type": [t for t in types if t]}
+                types: list[str] = []
+                for item in prop["anyOf"]:
+                    if not isinstance(item, dict):
+                        continue
+                    t = item.get("type")
+                    if not t and "$ref" in item:
+                        t = "object"
+                    if isinstance(t, str) and t not in types:
+                        types.append(t)
+                compact_props[key] = {"type": types}
             else:
                 compact_props[key] = {}
     out: dict[str, Any] = {

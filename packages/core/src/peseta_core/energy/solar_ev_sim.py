@@ -288,6 +288,14 @@ def inject_ev_valley_charging_hourly(
     baseline_max_p2_kw: Decimal | None = None,
 ) -> tuple[list[HourlyConsumptionPoint], Decimal, Decimal, list[str]]:
     """Inyecta carga EV nocturna P3 (00:00-08:00) respetando potencia de cargador."""
+    _max_dec = Decimal("10000000")
+    if (
+        not monthly_ev_kwh.is_finite()
+        or abs(monthly_ev_kwh) > _max_dec
+        or not charger_power_kw.is_finite()
+        or abs(charger_power_kw) > _max_dec
+    ):
+        raise ElectricityError("Los parámetros numéricos de carga EV deben ser finitos y válidos.")
     if monthly_ev_kwh < _ZERO:
         raise ElectricityError("Los kWh mensuales de EV no pueden ser negativos.")
     if charger_power_kw < Decimal("0.5") or charger_power_kw > Decimal("22"):
@@ -480,6 +488,15 @@ def simulate_solar_self_consumption(
     hourly_prices: Sequence[HourlyPricePoint] | None = None,
 ) -> SolarSelfConsumptionSimulation:
     """Cruza hora a hora una curva solar CTE determinista contra el CSV real."""
+    _max_dec = Decimal("10000000")
+    for _lbl, _val in (
+        ("--placas-kwp", installed_kwp),
+        ("--bateria-kwh", battery_kwh),
+        ("--coste-instalacion-eur", install_cost_eur),
+        ("--precio-excedente", surplus_price_eur_kwh),
+    ):
+        if _val is not None and (not _val.is_finite() or abs(_val) > _max_dec):
+            raise ElectricityError(f"Valor numérico fuera de rango para {_lbl}.")
     if not hourly_points:
         raise ElectricityError("La simulación solar horaria requiere al menos un punto CSV.")
     if installed_kwp <= _ZERO or installed_kwp > Decimal("100"):
