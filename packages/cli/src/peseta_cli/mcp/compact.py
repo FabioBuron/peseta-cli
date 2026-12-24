@@ -214,11 +214,21 @@ def compact_electricity(out: Any, *, detail_level: DetailLevel) -> tuple[Any, li
             "warnings": clean_mcp_texts(list(out.report.warnings), limit=4),
         }
     )
+    extra_updates: dict[str, Any] = {}
+    if getattr(out, "ev_charging_simulation", None) is not None:
+        extra_updates["ev_charging_simulation"] = out.ev_charging_simulation.model_copy(
+            update={"assumptions": [], "warnings": []}
+        )
+    if getattr(out, "solar_simulation", None) is not None:
+        extra_updates["solar_simulation"] = out.solar_simulation.model_copy(
+            update={"assumptions": [], "warnings": []}
+        )
     trimmed = out.model_copy(
         update={
             "report": trimmed_report,
             "assumptions": dedupe_texts(assumptions, limit=2),
             "warnings": dedupe_texts(warnings, limit=4),
+            **extra_updates,
         }
     )
     return trimmed, trimmed.assumptions, trimmed.warnings
@@ -431,11 +441,22 @@ def summarize_electricity(out: Any) -> str:
         return f"Luz 2.0TD ({out.source}): sin ofertas evaluables."
     p_rec = out.report.power_recommendation
     deg = " [degradado]" if out.degraded_mode else ""
+    extra = ""
+    ev_sim = getattr(out, "ev_charging_simulation", None)
+    if ev_sim is not None:
+        extra += f" EV P2: {ev_sim.p2_advice}"
+    sol_sim = getattr(out, "solar_simulation", None)
+    if sol_sim is not None:
+        extra += (
+            f" Solar zona {sol_sim.solar_zone}: autoconsumo {sol_sim.self_consumption_pct:.1f}%, "
+            f"ahorro est. {sol_sim.annual_savings_eur:.2f} EUR/año."
+        )
     return (
         f"Luz 2.0TD{deg}: mejor '{best.marketer} {best.tariff_name}' "
         f"({best.annualized_eur:.2f} EUR/año, ahorro {best.savings_annual_eur:+.2f} EUR/año). "
         f"Potencia: contratada {p_rec.current_p1_kw}/{p_rec.current_p2_kw} kW -> "
-        f"recomendada {p_rec.recommended_p1_kw}/{p_rec.recommended_p2_kw} kW. Fuente: {out.source}."
+        f"recomendada {p_rec.recommended_p1_kw}/{p_rec.recommended_p2_kw} kW.{extra} "
+        f"Fuente: {out.source}."
     )
 
 

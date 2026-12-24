@@ -15,6 +15,10 @@ from peseta_core.electricity.calendar import (
 from peseta_core.electricity.errors import ElectricityError
 from peseta_core.electricity.qr import CnmcQrInvoice
 from peseta_core.energy.power_optimizer import PowerOptimizationResult
+from peseta_core.energy.solar_ev_sim import (
+    EvHourlyChargingSimulation,
+    SolarSelfConsumptionSimulation,
+)
 from peseta_core.fiscal.rules import (
     Territory,
     get_fiscal_ruleset,
@@ -202,6 +206,8 @@ class ElectricitySimulationOutput(BaseModel):
     projection_note: str | None = None
     virtual_battery_enabled: bool = False
     ev_home_charging_kwh: Decimal = _CENT_ZERO
+    ev_charging_simulation: EvHourlyChargingSimulation | None = None
+    solar_simulation: SolarSelfConsumptionSimulation | None = None
     baseline_simulation: BillSimulationResult | None = None
     best_simulation: BillSimulationResult | None = None
     report: SimulationReport

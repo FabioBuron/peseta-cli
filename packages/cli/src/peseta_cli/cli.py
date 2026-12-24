@@ -768,6 +768,31 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
             f"Recarga EV doméstica añadida en P3 valle: "
             f"[bold]+{out.ev_home_charging_kwh:.2f} kWh[/bold]"
         )
+    if out.ev_charging_simulation is not None:
+        ev_s = out.ev_charging_simulation
+        console.print(
+            f"EV valle P3 ({ev_s.charger_power_kw:.1f} kW): "
+            f"pico P2 {ev_s.baseline_max_p2_kw:.2f} -> {ev_s.projected_max_p2_kw:.2f} kW "
+            f"({ev_s.p2_advice})"
+        )
+        console.print(
+            f"Coste por 100 km: casa P3 {ev_s.home_p3_eur_per_100km:.2f} EUR · "
+            f"rápida pública {ev_s.public_fast_eur_per_100km:.2f} EUR · "
+            f"gasolina {ev_s.gasoline_eur_per_100km:.2f} EUR"
+        )
+    if out.solar_simulation is not None:
+        sol = out.solar_simulation
+        pb_txt = f" · Payback: {sol.payback_years:.1f} años" if sol.payback_years else ""
+        console.print(
+            f"Solar CTE zona {sol.solar_zone} ({sol.installed_kwp:.2f} kWp): "
+            f"autoconsumo {sol.kwh_direct_self_consumption:.0f} kWh "
+            f"({sol.self_consumption_pct:.1f}%), cobertura {sol.solar_coverage_pct:.1f}%, "
+            f"excedentes {sol.kwh_surplus_exported:.0f} kWh"
+        )
+        console.print(
+            f"Ahorro solar est.: [bold green]{sol.annual_savings_eur:.2f} EUR/año[/bold green]"
+            f"{pb_txt}"
+        )
     if out.catalog_source == "cnmc_live":
         console.print("[dim]Fuente ofertas: Comparador de Ofertas CNMC (CC BY-SA 4.0).[/dim]")
 
@@ -806,6 +831,13 @@ def _execute_electricity(
     cuota_bateria_virtual: Decimal = Decimal("0.00"),
     km_mensuales_ev: Decimal = Decimal("0"),
     consumo_ev: Decimal | None = None,
+    kwh_ev_mes: Decimal = Decimal("0"),
+    potencia_cargador_kw: Decimal = Decimal("3.7"),
+    placas_kwp: Decimal = Decimal("0"),
+    zona_solar: str | None = None,
+    precio_excedente: Decimal | None = None,
+    coste_instalacion_eur: Decimal | None = None,
+    bateria_kwh: Decimal = Decimal("0"),
     demo: bool = False,
     json_output: bool = False,
     offline: bool = False,
@@ -947,6 +979,13 @@ def _execute_electricity(
             cuota_bateria_virtual_eur_mes=cuota_bateria_virtual,
             km_mensuales_ev=km_mensuales_ev,
             consumo_ev_kwh_100km=consumo_ev,
+            kwh_ev_mes=kwh_ev_mes,
+            potencia_cargador_kw=potencia_cargador_kw,
+            placas_kwp=placas_kwp,
+            zona_solar=zona_solar,
+            precio_excedente=precio_excedente,
+            coste_instalacion_solar_eur=coste_instalacion_eur,
+            bateria_solar_kwh=bateria_kwh,
             ai_provider=provider,
             ai_model=model,
         )
@@ -1155,6 +1194,55 @@ def luz_command(
             help="Consumo EV en kWh/100km para recarga doméstica (defecto perfil o 17.0).",
         ),
     ] = None,
+    kwh_ev_mes: Annotated[
+        Decimal,
+        typer.Option(
+            "--kwh-ev-mes",
+            help="Energía EV mensual en valle P3 (kWh/mes, alt. a --km-mensuales-ev).",
+        ),
+    ] = Decimal("0"),
+    potencia_cargador_kw: Annotated[
+        Decimal,
+        typer.Option(
+            "--potencia-cargador-kw",
+            help="Potencia del cargador doméstico EV en kW (defecto 3,7 kW).",
+        ),
+    ] = Decimal("3.7"),
+    placas_kwp: Annotated[
+        Decimal,
+        typer.Option(
+            "--placas-kwp",
+            help="Potencia solar instalada en kWp para simular sobre el CSV horario.",
+        ),
+    ] = Decimal("0"),
+    zona_solar: Annotated[
+        str | None,
+        typer.Option(
+            "--zona-solar",
+            help="Zona solar CTE España (I, II, III, IV o V); defecto según CP.",
+        ),
+    ] = None,
+    precio_excedente: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--precio-excedente",
+            help="Precio de compensación de excedentes solares en EUR/kWh.",
+        ),
+    ] = None,
+    coste_instalacion_eur: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--coste-instalacion-eur",
+            help="Coste total de la instalación solar en EUR para calcular payback.",
+        ),
+    ] = None,
+    bateria_kwh: Annotated[
+        Decimal,
+        typer.Option(
+            "--bateria-kwh",
+            help="Capacidad opcional de batería física solar en kWh.",
+        ),
+    ] = Decimal("0"),
     demo: Annotated[
         bool,
         typer.Option("--demo", help="Simula el escenario demo 2.0TD 100% offline."),
@@ -1214,6 +1302,13 @@ def luz_command(
         cuota_bateria_virtual=cuota_bateria_virtual,
         km_mensuales_ev=km_mensuales_ev,
         consumo_ev=consumo_ev,
+        kwh_ev_mes=kwh_ev_mes,
+        potencia_cargador_kw=potencia_cargador_kw,
+        placas_kwp=placas_kwp,
+        zona_solar=zona_solar,
+        precio_excedente=precio_excedente,
+        coste_instalacion_eur=coste_instalacion_eur,
+        bateria_kwh=bateria_kwh,
         demo=demo,
         json_output=json_output,
         offline=offline,

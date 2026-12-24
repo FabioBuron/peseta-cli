@@ -14,6 +14,23 @@ from peseta_core.energy.power_optimizer import (
     PowerOptimizationResult,
     optimize_contracted_power,
 )
+from peseta_core.energy.solar_ev_sim import (
+    BATTERY_ROUNDTRIP_EFFICIENCY,
+    DEFAULT_CHARGER_POWER_KW,
+    DEFAULT_EV_CONSUMPTION_KWH_100KM,
+    DEFAULT_GASOLINE_EUR_L,
+    DEFAULT_GASOLINE_L_100KM,
+    DEFAULT_PUBLIC_FAST_EUR_KWH,
+    SOLAR_ZONE_ANNUAL_KWH_PER_KWP,
+    EvHourlyChargingSimulation,
+    SolarSelfConsumptionSimulation,
+    SolarZone,
+    build_ev_hourly_charging_simulation,
+    infer_solar_zone_from_postal_code,
+    inject_ev_valley_charging_hourly,
+    normalize_solar_zone,
+    simulate_solar_self_consumption,
+)
 
 if TYPE_CHECKING:
     from peseta_core.energy.csv_parser import (
@@ -46,18 +63,33 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ACCESS_RIGHTS_EUR_PER_KW",
+    "BATTERY_ROUNDTRIP_EFFICIENCY",
+    "DEFAULT_CHARGER_POWER_KW",
+    "DEFAULT_EV_CONSUMPTION_KWH_100KM",
+    "DEFAULT_GASOLINE_EUR_L",
+    "DEFAULT_GASOLINE_L_100KM",
     "DEFAULT_HOURLY_MARGIN_PCT",
+    "DEFAULT_PUBLIC_FAST_EUR_KWH",
     "DEFAULT_QUARTER_HOURLY_MARGIN_PCT",
     "EXTENSION_RIGHTS_EUR_PER_KW",
     "HOOKUP_RIGHTS_EUR",
     "MAX_DISTRIBUTOR_CSV_BYTES",
+    "SOLAR_ZONE_ANNUAL_KWH_PER_KWP",
     "CsvGranularity",
     "DistributorCsvDataset",
     "DistributorFormat",
+    "EvHourlyChargingSimulation",
     "PowerAction",
     "PowerOptimizationResult",
+    "SolarSelfConsumptionSimulation",
+    "SolarZone",
+    "build_ev_hourly_charging_simulation",
+    "infer_solar_zone_from_postal_code",
+    "inject_ev_valley_charging_hourly",
+    "normalize_solar_zone",
     "optimize_contracted_power",
     "parse_distributor_csv",
     "read_distributor_csv",
+    "simulate_solar_self_consumption",
     "validate_safe_csv_path",
 ]
