@@ -1,11 +1,15 @@
 """Cliente directo del feed MITECO para fallback de carburantes con caché SQLite."""
 
+import errno
 import json
-from collections.abc import Sequence
+import socket
+import ssl
+import time
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -108,6 +112,27 @@ _MITECO_FUEL_FIELDS: tuple[tuple[str, FuelType], ...] = (
 )
 
 
+MitecoErrorCategory = Literal[
+    "http_status",
+    "timeout",
+    "connect_error",
+    "dns_error",
+    "tls_error",
+    "invalid_json",
+    "offline",
+    "unknown",
+]
+
+
+class MitecoErrorDetail(BaseModel):
+    """Diagnóstico estructurado y seguro de un fallo al consultar MITECO."""
+
+    category: MitecoErrorCategory
+    http_status: int | None = None
+    endpoint: str
+    summary: str
+
+
 class MitecoStation(BaseModel):
     """Estación normalizada desde el feed oficial MITECO."""
 
@@ -130,7 +155,147 @@ class MitecoFetchResult(BaseModel):
     source: str
     degraded_mode: bool = False
     data_freshness: datetime | None = None
+    error_detail: MitecoErrorDetail | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class _MitecoProvinceFetchError(ValueError):
+    """Error interno de descarga provincial con diagnóstico tipado."""
+
+    def __init__(self, message: str, *, error_detail: MitecoErrorDetail) -> None:
+        super().__init__(message)
+        self.error_detail = error_detail
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        nxt = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+        cur = nxt
+
+
+def _endpoint_label(url: str, *, province_id: str | None = None) -> str:
+    if province_id is not None:
+        return f"FiltroProvincia/{province_id}"
+    marker = "FiltroProvinciaProducto/"
+    if marker in url:
+        tail = url.split(marker, maxsplit=1)[1]
+        pid = tail.split("/", maxsplit=1)[0].strip()
+        if pid:
+            return f"FiltroProvincia/{pid}"
+    return "EstacionesTerrestres"
+
+
+def _classify_miteco_error(exc: Exception, *, endpoint: str) -> MitecoErrorDetail:
+    """Clasifica un error HTTP/red/JSON de MITECO sin exponer secretos ni stacktraces."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = int(exc.response.status_code)
+        return MitecoErrorDetail(
+            category="http_status",
+            http_status=status,
+            endpoint=endpoint,
+            summary=f"HTTP {status} en {endpoint}",
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return MitecoErrorDetail(
+            category="timeout",
+            endpoint=endpoint,
+            summary=f"timeout en {endpoint}",
+        )
+    chain = list(_iter_exception_chain(exc))
+    low_msg = " ".join(str(item).lower() for item in chain)
+    if any(isinstance(item, ssl.SSLError) for item in chain) or (
+        isinstance(exc, httpx.ConnectError)
+        and any(tok in low_msg for tok in ("ssl", "tls", "certificate"))
+    ):
+        return MitecoErrorDetail(
+            category="tls_error",
+            endpoint=endpoint,
+            summary=f"tls_error en {endpoint}",
+        )
+    if any(isinstance(item, socket.gaierror) for item in chain) or any(
+        tok in low_msg
+        for tok in (
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "getaddrinfo",
+        )
+    ):
+        return MitecoErrorDetail(
+            category="dns_error",
+            endpoint=endpoint,
+            summary=f"dns_error en {endpoint}",
+        )
+    if isinstance(exc, httpx.HTTPError):
+        return MitecoErrorDetail(
+            category="connect_error",
+            endpoint=endpoint,
+            summary=f"connect_error en {endpoint}",
+        )
+    if isinstance(exc, (json.JSONDecodeError, ValueError, TypeError)):
+        return MitecoErrorDetail(
+            category="invalid_json",
+            endpoint=endpoint,
+            summary=f"invalid_json en {endpoint}",
+        )
+    return MitecoErrorDetail(
+        category="unknown",
+        endpoint=endpoint,
+        summary=f"unknown en {endpoint}",
+    )
+
+
+def _is_transient_miteco_error(detail: MitecoErrorDetail) -> bool:
+    if detail.category in {"timeout", "connect_error"}:
+        return True
+    return detail.category == "http_status" and detail.http_status in {429, 500, 502, 503, 504}
+
+
+def _is_ipv4_bind_unavailable(exc: Exception) -> bool:
+    for item in _iter_exception_chain(exc):
+        if isinstance(item, OSError) and item.errno in {
+            errno.EAFNOSUPPORT,
+            errno.EADDRNOTAVAIL,
+            errno.ENETUNREACH,
+        }:
+            return True
+    return False
+
+
+def _create_miteco_http_client(timeout_seconds: float, *, ipv4_only: bool = True) -> httpx.Client:
+    """Crea un cliente HTTP priorizando IPv4 para evitar cuelgues IPv6 en sandboxes cloud."""
+    if ipv4_only:
+        try:
+            transport = httpx.HTTPTransport(local_address="0.0.0.0")  # nosec B104
+            return httpx.Client(timeout=timeout_seconds, transport=transport)
+        except OSError:
+            pass
+    return httpx.Client(timeout=timeout_seconds)
+
+
+def _format_cache_age(fetched_at: datetime, now_utc: datetime) -> str:
+    delta_s = max(0, int((now_utc.astimezone(UTC) - fetched_at.astimezone(UTC)).total_seconds()))
+    if delta_s < 60:
+        return f"{delta_s} s"
+    delta_m = delta_s // 60
+    if delta_m < 60:
+        return f"{delta_m} min"
+    delta_h, rem_m = divmod(delta_m, 60)
+    if delta_h < 24:
+        return f"{delta_h} h {rem_m} min" if rem_m else f"{delta_h} h"
+    delta_d, rem_h = divmod(delta_h, 24)
+    return f"{delta_d} d {rem_h} h" if rem_h else f"{delta_d} d"
+
+
+def _miteco_headers() -> dict[str, str]:
+    return {
+        "Accept": "application/json",
+        "User-Agent": _miteco_user_agent(),
+    }
 
 
 def _parse_decimal(raw: Any) -> Decimal | None:
@@ -316,11 +481,34 @@ class MitecoClient:
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 20.0,
         urls: tuple[str, ...] = MITECO_STATIONS_URLS,
+        retry_delay_seconds: float = 0.5,
+        ipv4_preferred: bool = True,
     ) -> None:
         self.db = db
         self._http_client = http_client
         self.timeout_seconds = timeout_seconds
         self.urls = urls
+        self.retry_delay_seconds = retry_delay_seconds
+        self.ipv4_preferred = ipv4_preferred
+
+    def _get_with_ipv4_fallback(
+        self,
+        client: httpx.Client,
+        url: str,
+        *,
+        timeout_seconds: float,
+        owns_client: bool,
+        using_ipv4: bool,
+    ) -> tuple[httpx.Response, httpx.Client, bool]:
+        headers = _miteco_headers()
+        try:
+            return client.get(url, headers=headers), client, using_ipv4
+        except httpx.HTTPError as exc:
+            if owns_client and using_ipv4 and _is_ipv4_bind_unavailable(exc):
+                client.close()
+                fallback_client = _create_miteco_http_client(timeout_seconds, ipv4_only=False)
+                return fallback_client.get(url, headers=headers), fallback_client, False
+            raise
 
     def fetch_stations(
         self,
@@ -344,48 +532,75 @@ class MitecoClient:
                 )
 
         if offline:
-            return self._fallback_stale("Modo offline activo: no se descarga el feed MITECO.")
+            return self._fallback_stale(
+                "Modo offline activo: no se descarga el feed MITECO.",
+                now_utc=current_now,
+                error_detail=MitecoErrorDetail(
+                    category="offline",
+                    endpoint="EstacionesTerrestres",
+                    summary="modo offline en EstacionesTerrestres",
+                ),
+            )
 
         owns_client = self._http_client is None
-        client = self._http_client or httpx.Client(timeout=self.timeout_seconds)
-        errors: list[str] = []
+        using_ipv4 = owns_client and self.ipv4_preferred
+        client = (
+            self._http_client
+            if self._http_client is not None
+            else _create_miteco_http_client(self.timeout_seconds, ipv4_only=self.ipv4_preferred)
+        )
+        pass_errors: list[MitecoErrorDetail] = []
         try:
-            for idx, candidate_url in enumerate(self.urls):
-                try:
-                    resp = client.get(
-                        candidate_url,
-                        headers={
-                            "Accept": "application/json",
-                            "User-Agent": _miteco_user_agent(),
-                        },
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                    if not isinstance(payload, dict):
-                        raise ValueError("JSON MITECO inesperado: raíz no es objeto.")
-                    stations = parse_miteco_stations(payload)
-                    if self.db is not None:
-                        compact = _compact_miteco_payload(payload)
-                        self.db.save_miteco_cache(json.dumps(compact), fetched_at=current_now)
-                    warnings = (
-                        [
-                            "Endpoint primario MITECO no disponible; resuelto vía espejo oficial "
-                            f"({candidate_url})."
-                        ]
-                        if idx > 0
-                        else []
-                    )
-                    return MitecoFetchResult(
-                        stations=stations,
-                        source="miteco_direct",
-                        degraded_mode=False,
-                        data_freshness=_parse_miteco_fecha(payload.get("Fecha"), current_now),
-                        warnings=warnings,
-                    )
-                except (httpx.HTTPError, ValueError, TypeError) as exc:
-                    errors.append(f"{candidate_url}: {exc}")
+            for attempt in range(2):
+                pass_errors = []
+                for idx, candidate_url in enumerate(self.urls):
+                    endpoint = _endpoint_label(candidate_url)
+                    try:
+                        resp, client, using_ipv4 = self._get_with_ipv4_fallback(
+                            client,
+                            candidate_url,
+                            timeout_seconds=self.timeout_seconds,
+                            owns_client=owns_client,
+                            using_ipv4=using_ipv4,
+                        )
+                        resp.raise_for_status()
+                        payload = resp.json()
+                        if not isinstance(payload, dict):
+                            raise ValueError("JSON MITECO inesperado: raíz no es objeto.")
+                        stations = parse_miteco_stations(payload)
+                        if self.db is not None:
+                            compact = _compact_miteco_payload(payload)
+                            self.db.save_miteco_cache(json.dumps(compact), fetched_at=current_now)
+                        warnings = (
+                            [
+                                "Endpoint primario MITECO no disponible; resuelto vía espejo "
+                                f"oficial ({candidate_url})."
+                            ]
+                            if idx > 0
+                            else []
+                        )
+                        return MitecoFetchResult(
+                            stations=stations,
+                            source="miteco_direct",
+                            degraded_mode=False,
+                            data_freshness=_parse_miteco_fecha(payload.get("Fecha"), current_now),
+                            warnings=warnings,
+                        )
+                    except (httpx.HTTPError, ValueError, TypeError) as exc:
+                        pass_errors.append(_classify_miteco_error(exc, endpoint=endpoint))
+                if attempt == 0 and any(_is_transient_miteco_error(d) for d in pass_errors):
+                    if self.retry_delay_seconds > 0:
+                        time.sleep(self.retry_delay_seconds)
+                    continue
+                break
+
+            primary_detail = pass_errors[0]
+            unique_summaries = list(dict.fromkeys(d.summary for d in pass_errors))
+            summary_txt = "; ".join(unique_summaries)
             return self._fallback_stale(
-                f"Error al consultar feed directo MITECO ({'; '.join(errors)})."
+                f"Error al consultar feed directo MITECO ({summary_txt}).",
+                now_utc=current_now,
+                error_detail=primary_detail,
             )
         finally:
             if owns_client:
@@ -400,48 +615,70 @@ class MitecoClient:
         current_now: datetime,
         http_client: httpx.Client | None,
     ) -> tuple[list[MitecoStation], datetime, list[str]]:
-        errors: list[str] = []
+        endpoint = _endpoint_label("", province_id=province_id)
         owns = http_client is None
-        client = http_client or httpx.Client(timeout=10.0)
+        using_ipv4 = owns and self.ipv4_preferred
+        timeout_s = min(self.timeout_seconds, 10.0)
+        client = (
+            http_client
+            if http_client is not None
+            else _create_miteco_http_client(timeout_s, ipv4_only=self.ipv4_preferred)
+        )
+        pass_errors: list[MitecoErrorDetail] = []
         try:
-            for idx, tmpl in enumerate(MITECO_PROVINCE_PRODUCT_URL_TEMPLATES):
-                url = tmpl.format(province_id=province_id, product_id=product_id)
-                try:
-                    resp = client.get(
-                        url,
-                        headers={
-                            "Accept": "application/json",
-                            "User-Agent": _miteco_user_agent(),
-                        },
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                    if not isinstance(payload, dict):
-                        raise ValueError("JSON MITECO provincial inesperado: raíz no es objeto.")
-                    stations = parse_miteco_stations(payload, fixed_fuel_type=fuel_type)
-                    if self.db is not None:
-                        compact = _compact_miteco_payload(payload, fixed_fuel_type=fuel_type)
-                        self.db.save_miteco_cache(
-                            json.dumps(compact),
-                            fetched_at=current_now,
-                            cache_key=f"prov:{province_id}:prod:{product_id}",
+            for attempt in range(2):
+                pass_errors = []
+                for idx, tmpl in enumerate(MITECO_PROVINCE_PRODUCT_URL_TEMPLATES):
+                    url = tmpl.format(province_id=province_id, product_id=product_id)
+                    try:
+                        resp, client, using_ipv4 = self._get_with_ipv4_fallback(
+                            client,
+                            url,
+                            timeout_seconds=timeout_s,
+                            owns_client=owns,
+                            using_ipv4=using_ipv4,
                         )
-                    warnings = (
-                        [
-                            f"Endpoint primario MITECO provincial ({province_id}) no disponible; "
-                            f"resuelto vía espejo oficial."
-                        ]
-                        if idx > 0
-                        else []
-                    )
-                    return (
-                        stations,
-                        _parse_miteco_fecha(payload.get("Fecha"), current_now),
-                        warnings,
-                    )
-                except (httpx.HTTPError, ValueError, TypeError) as exc:
-                    errors.append(f"{url}: {exc}")
-            raise ValueError("; ".join(errors))
+                        resp.raise_for_status()
+                        payload = resp.json()
+                        if not isinstance(payload, dict):
+                            raise ValueError(
+                                "JSON MITECO provincial inesperado: raíz no es objeto."
+                            )
+                        stations = parse_miteco_stations(payload, fixed_fuel_type=fuel_type)
+                        if self.db is not None:
+                            compact = _compact_miteco_payload(payload, fixed_fuel_type=fuel_type)
+                            self.db.save_miteco_cache(
+                                json.dumps(compact),
+                                fetched_at=current_now,
+                                cache_key=f"prov:{province_id}:prod:{product_id}",
+                            )
+                        warnings = (
+                            [
+                                f"Endpoint primario MITECO provincial ({province_id}) no "
+                                "disponible; resuelto vía espejo oficial."
+                            ]
+                            if idx > 0
+                            else []
+                        )
+                        return (
+                            stations,
+                            _parse_miteco_fecha(payload.get("Fecha"), current_now),
+                            warnings,
+                        )
+                    except (httpx.HTTPError, ValueError, TypeError) as exc:
+                        pass_errors.append(_classify_miteco_error(exc, endpoint=endpoint))
+                if attempt == 0 and any(_is_transient_miteco_error(d) for d in pass_errors):
+                    if self.retry_delay_seconds > 0:
+                        time.sleep(self.retry_delay_seconds)
+                    continue
+                break
+
+            primary_detail = pass_errors[0]
+            unique_summaries = list(dict.fromkeys(d.summary for d in pass_errors))
+            raise _MitecoProvinceFetchError(
+                "; ".join(unique_summaries),
+                error_detail=primary_detail,
+            )
         finally:
             if owns:
                 client.close()
@@ -555,15 +792,70 @@ class MitecoClient:
                             freshness_dates.append(prov_dt)
                             warnings.extend(prov_warns)
                     used_network = True
-                except (httpx.HTTPError, ValueError, TypeError):
-                    return self.fetch_stations(offline=offline, now_utc=current_now)
+                except (httpx.HTTPError, ValueError, TypeError) as exc:
+                    prov_err = (
+                        exc.error_detail
+                        if isinstance(exc, _MitecoProvinceFetchError)
+                        else _classify_miteco_error(
+                            exc,
+                            endpoint=_endpoint_label("", province_id=missing[0]),
+                        )
+                    )
+                    nat_res = self.fetch_stations(offline=offline, now_utc=current_now)
+                    if nat_res.stations:
+                        return nat_res
+                    stale_loaded = False
+                    for pid in missing:
+                        stale = (
+                            self.db.get_stale_cached_miteco(cache_key=f"prov:{pid}:prod:{prod_id}")
+                            if self.db is not None
+                            else None
+                        )
+                        if stale is None:
+                            continue
+                        raw_json, fetched_at = stale
+                        payload = json.loads(raw_json)
+                        for st in parse_miteco_stations(payload, fixed_fuel_type=fuel_type):
+                            stations_by_id[st.station_id] = st
+                        freshness_dates.append(fetched_at)
+                        stale_loaded = True
+                    if stale_loaded and stations_by_id:
+                        oldest = min(freshness_dates) if freshness_dates else current_now
+                        age_txt = _format_cache_age(oldest, current_now)
+                        return MitecoFetchResult(
+                            stations=list(stations_by_id.values()),
+                            source="sqlite_stale_cache:miteco_provincial",
+                            degraded_mode=True,
+                            data_freshness=oldest,
+                            error_detail=prov_err,
+                            warnings=[
+                                *warnings,
+                                f"MITECO live no disponible ({prov_err.summary}); usando caché "
+                                f"provincial caducada (antigüedad {age_txt}) en modo degradado.",
+                            ],
+                        )
+                    return MitecoFetchResult(
+                        stations=[],
+                        source="unavailable",
+                        degraded_mode=True,
+                        data_freshness=None,
+                        error_detail=prov_err,
+                        warnings=[
+                            f"MITECO no disponible ({prov_err.summary}) y sin caché local "
+                            "en SQLite."
+                        ],
+                    )
 
         if not stations_by_id:
             return self.fetch_stations(offline=offline, now_utc=current_now)
 
         if used_stale:
             source = "sqlite_stale_cache:miteco_provincial"
-            warnings.append("Modo offline activo: usando caché provincial de MITECO.")
+            oldest = min(freshness_dates) if freshness_dates else current_now
+            age_txt = _format_cache_age(oldest, current_now)
+            warnings.append(
+                f"Modo offline activo: usando caché provincial de MITECO (antigüedad {age_txt})."
+            )
         elif used_network:
             source = "miteco_provincial"
         else:
@@ -577,23 +869,36 @@ class MitecoClient:
             warnings=warnings,
         )
 
-    def _fallback_stale(self, reason: str) -> MitecoFetchResult:
+    def _fallback_stale(
+        self,
+        reason: str,
+        *,
+        now_utc: datetime | None = None,
+        error_detail: MitecoErrorDetail | None = None,
+    ) -> MitecoFetchResult:
+        ref_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         if self.db is not None:
             stale = self.db.get_stale_cached_miteco()
             if stale is not None:
                 raw_json, fetched_at = stale
                 payload = json.loads(raw_json)
+                age_txt = _format_cache_age(fetched_at, ref_now)
                 return MitecoFetchResult(
                     stations=parse_miteco_stations(payload),
                     source="sqlite_stale_cache:miteco",
                     degraded_mode=True,
                     data_freshness=fetched_at,
-                    warnings=[f"{reason} Usando caché local de MITECO en modo degradado."],
+                    error_detail=error_detail,
+                    warnings=[
+                        f"{reason} Usando caché local de MITECO caducada "
+                        f"(antigüedad {age_txt}) en modo degradado."
+                    ],
                 )
         return MitecoFetchResult(
             stations=[],
             source="unavailable",
             degraded_mode=True,
             data_freshness=None,
+            error_detail=error_detail,
             warnings=[f"{reason} No hay estaciones MITECO cacheadas en SQLite."],
         )

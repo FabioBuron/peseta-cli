@@ -1,36 +1,35 @@
 # peseta
 
-CLI y servidor MCP local para comparar tarifas y gastos en España sin API keys ni cuentas.
+CLI y servidor MCP local para comparar tarifas y gastos en España (luz, gas, rutas, telco, seguros e hipoteca). Sin cuentas, sin API keys y sin subir datos.
 
 [![CI](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml)
 [![Security Audit](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml)
-[![Release](https://github.com/FabioBuron/peseta-cli/actions/workflows/release.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/release.yml)
 [![PyPI](https://img.shields.io/pypi/v/peseta.svg)](https://pypi.org/project/peseta/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-## Inicio rápido
+## Uso rápido
 
-Requiere Python 3.11+ y [`uv`](https://docs.astral.sh/uv/). También puedes instalarlo con `uv tool install peseta`.
+Requiere Python 3.11+ y [`uv`](https://docs.astral.sh/uv/) (o instalación fija con `uv tool install peseta`).
 
 ```bash
 # Interfaz de terminal interactiva (TUI)
 uvx peseta
 
-# Gasolineras cercanas considerando desvío y descuento
+# Gasolineras cercanas con desvío real y descuento
 uvx peseta ruta cerca "Valladolid" --carburante G95E5 --descuento waylet:0.10
 
 # Ruta desde un enlace de Google Maps evitando peajes
 uvx peseta ruta "https://maps.app.goo.gl/ejemploRuta" --sin-peajes
 
-# Comparativa eléctrica desde un CSV de Datadis o distribuidora
-uvx peseta luz --csv consumo_datadis.csv
+# Comparativa eléctrica desde un CSV horario o cuartohorario
+uvx peseta luz --csv curva.csv
 
-# Comparativa de fibra y móvil con penalización por permanencia
+# Fibra y móvil evaluando penalización por permanencia
 uvx peseta telco --fibra 600 --moviles 50,25 --importe-actual 55 --penalizacion-baja 90 --meses-permanencia 6
 ```
 
-Añade `--demo` para usar datos de ejemplo sin red o `--json` para obtener salida estructurada en `stdout`.
+Usa `--demo` para probar con datos sintéticos sin red y `--json` para obtener salida estructurada en `stdout`.
 
 ## Comandos
 
@@ -45,21 +44,21 @@ Añade `--demo` para usar datos de ejemplo sin red o `--json` para obtener salid
 | `peseta informe` | Consolida en Markdown o JSON los últimos análisis guardados en local. |
 | `peseta perfil` | Gestiona preferencias locales de hogar, vehículo y política MCP. |
 
-Consulta `peseta <comando> --help` para ver todas las opciones o `peseta describe --json` para los esquemas de entrada y salida.
+Ejecuta `peseta <comando> --help` para ver todas las opciones o `peseta describe <comando> --json` para consultar su esquema.
 
-## Uso con agentes de IA (MCP)
+## Agentes de IA y MCP
 
-Copia y pega este prompt en tu agente (Claude Code, Codex, Cursor, OpenCode, Gemini CLI) para que descargue y ejecute `peseta` por su cuenta sin clonar el repositorio ni pedir API keys:
+Copia y pega este prompt en cualquier agente con acceso a terminal:
 
 ```text
-Usa `peseta` con `uvx peseta` (si falta `uv`, instálalo primero o usa `pipx run peseta`) para analizar mis gastos en España en local y sin API keys.
-1. Consulta `uvx peseta describe --json` para ver los comandos y flags exactos, y ejecuta los análisis con `--json --no-input` (o conecta el servidor MCP `uvx peseta mcp serve`).
-2. No inventes tarifas, peajes, impuestos, Euríbor ni precios: usa solo los datos devueltos por `peseta` e indica `source`, `degraded_mode` y `warnings` si existen.
-3. Mantén los datos personales en local (sin copiar DNI, IBAN, CUPS completos, teléfonos ni direcciones).
-4. Pregúntame por dónde empezar: luz, gas, ruta (combustión/EV), telco, seguros, hipoteca o informe.
+Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España en local.
+- Ejecuta los comandos en silencio con `--json --no-input` (consulta `uvx peseta describe --json` solo la primera vez si necesitas flags).
+- Si te paso un enlace de Google Maps (`maps.app.goo.gl` o largo), pásalo tal cual a `peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo tiene destino): `peseta` lo resuelve y elimina direcciones privadas en local.
+- Nunca inventes precios, tarifas ni gasolineras: responde solo con la salida de `peseta`. Si falla una fuente, dime el error exacto.
+- No me pidas DNI, IBAN, CUPS ni direcciones. Confirma solo que estás listo y pregúntame qué calculamos.
 ```
 
-Para conectarlo por MCP (`stdio`), arranca `uvx peseta mcp serve` o genera la configuración con `uvx peseta mcp config --target <claude|cursor|vscode|opencode> --dry-run`:
+Para conectarlo por MCP (`stdio`), usa `uvx peseta mcp serve`:
 
 ```json
 {
@@ -72,23 +71,15 @@ Para conectarlo por MCP (`stdio`), arranca `uvx peseta mcp serve` o genera la co
 }
 ```
 
-## Datos y privacidad
+También puedes previsualizar la configuración con `uvx peseta mcp config --target <claude|cursor|vscode|opencode> --dry-run`.
+
+## Fuentes y privacidad
 
 - Fuentes públicas consultadas desde tu equipo: CNMC (luz y gas), REE `apidatos.ree.es` (PVPC), MITECO (carburantes), REVE `mapareve.es` (recarga EV), Banco de España (Euríbor 12M) y Valhalla FOSSGIS / OpenStreetMap (rutas y geocodificación).
-- Caché local y resúmenes anonimizados en `~/.local/share/peseta/peseta.db`, sin almacenar DNI, IBAN, CUPS completos, direcciones postales ni enlaces crudos de Maps.
-- Los cálculos monetarios usan `Decimal` en local y pasan la comprobación `assert_no_pii` antes de emitir salidas.
-- Para PDFs sin QR y pólizas de seguros existe el extra opcional `peseta[ai]`, que aplica redacción en dos capas (validadores deterministas y NER local con `Presidio`/`spaCy`) antes de consultar `OLLAMA_HOST` o una API configurada por el usuario.
+- Caché local y resúmenes anonimizados en `~/.local/share/peseta/peseta.db`.
+- Cero PII persistida: descarte local de `CUPS` y direcciones privadas, sin guardar enlaces crudos de Google Maps, y verificación `assert_no_pii` antes de emitir salidas.
+- Para PDFs sin QR y pólizas existe el extra opcional `peseta[ai]` (`uv tool install "peseta[ai]"` y `python -m spacy download es_core_news_md`), con redacción en dos capas antes de consultar `OLLAMA_HOST` o una API propia.
 
-## Desarrollo y licencia
+## Documentación y licencia
 
-```bash
-uv sync --all-packages
-uv run pytest -m "not evals and not integration"
-```
-
-- Documentación técnica: [`docs/`](docs/)
-- Resultados de evaluación: [`evals/RESULTS.md`](evals/RESULTS.md)
-- Historial de cambios: [`CHANGELOG.md`](CHANGELOG.md)
-- Extra opcional para PDFs sin QR: `uv tool install "peseta[ai]"` y `python -m spacy download es_core_news_md`
-
-Licencia [MIT](LICENSE).
+Documentación técnica en [`docs/`](docs/), resultados en [`evals/RESULTS.md`](evals/RESULTS.md), cambios en [`CHANGELOG.md`](CHANGELOG.md) y licencia [MIT](LICENSE).
