@@ -1,5 +1,8 @@
 """Punto de entrada CLI de peseta."""
 
+import contextlib
+import contextvars
+import os
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -10,6 +13,28 @@ from typer._click.exceptions import ClickException
 from typer.core import TyperCommand, TyperGroup
 
 from peseta_cli import __version__
+
+_NO_COLOR_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "peseta_no_color", default=False
+)
+
+
+def no_color_enabled() -> bool:
+    """Devuelve True cuando se solicita salida sin color (--no-color, NO_COLOR o TERM=dumb)."""
+    if _NO_COLOR_CTX.get():
+        return True
+    if os.environ.get("NO_COLOR", ""):
+        return True
+    return os.environ.get("TERM", "").strip().lower() == "dumb"
+
+
+def make_console(*, stderr: bool = False) -> Any:
+    """Crea una Rich Console respetando --no-color, NO_COLOR y TERM=dumb (import lazy)."""
+    from rich.console import Console
+
+    disable_color = no_color_enabled()
+    return Console(stderr=stderr, no_color=disable_color, highlight=not disable_color)
+
 
 if TYPE_CHECKING:
     from datetime import date
@@ -89,48 +114,57 @@ class _PesetaRootGroup(TyperGroup):
         **extra: Any,
     ) -> Any:
         argv = list(args) if args is not None else sys.argv[1:]
-        if "--json" in argv and standalone_mode:
-            import json
+        no_color_flag = "--no-color" in argv
+        if no_color_flag:
+            argv = [item for item in argv if item != "--no-color"]
+            args = argv
+        token = _NO_COLOR_CTX.set(True) if no_color_flag else None
+        try:
+            if "--json" in argv and standalone_mode:
+                import json
 
-            try:
-                rv = super().main(
-                    args=args,
-                    prog_name=prog_name,
-                    complete_var=complete_var,
-                    standalone_mode=False,
-                    windows_expand_args=windows_expand_args,
-                    **extra,
-                )
-                sys.exit(rv if isinstance(rv, int) else 0)
-            except typer.Abort:
-                err_payload = {
-                    "error": {
-                        "code": "ABORTED",
-                        "message": "Ejecución cancelada antes de completar el comando.",
-                        "hint": "Proporciona los argumentos necesarios o usa '--no-input'.",
+                try:
+                    rv = super().main(
+                        args=args,
+                        prog_name=prog_name,
+                        complete_var=complete_var,
+                        standalone_mode=False,
+                        windows_expand_args=windows_expand_args,
+                        **extra,
+                    )
+                    sys.exit(rv if isinstance(rv, int) else 0)
+                except typer.Abort:
+                    err_payload = {
+                        "error": {
+                            "code": "ABORTED",
+                            "message": "Ejecución cancelada antes de completar el comando.",
+                            "hint": "Proporciona los argumentos necesarios o usa '--no-input'.",
+                        }
                     }
-                }
-                sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
-                sys.exit(1)
-            except ClickException as exc:
-                err_payload = {
-                    "error": {
-                        "code": "VALIDATION_ERROR",
-                        "message": exc.format_message(),
-                        "hint": "Usa 'peseta --help', 'peseta ayuda COMANDO' o "
-                        "'peseta describe COMANDO --json'.",
+                    sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                    sys.exit(1)
+                except ClickException as exc:
+                    err_payload = {
+                        "error": {
+                            "code": "VALIDATION_ERROR",
+                            "message": exc.format_message(),
+                            "hint": "Usa 'peseta --help', 'peseta ayuda COMANDO' o "
+                            "'peseta describe COMANDO --json'.",
+                        }
                     }
-                }
-                sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
-                sys.exit(exc.exit_code)
-        return super().main(
-            args=args,
-            prog_name=prog_name,
-            complete_var=complete_var,
-            standalone_mode=standalone_mode,
-            windows_expand_args=windows_expand_args,
-            **extra,
-        )
+                    sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                    sys.exit(exc.exit_code)
+            return super().main(
+                args=args,
+                prog_name=prog_name,
+                complete_var=complete_var,
+                standalone_mode=standalone_mode,
+                windows_expand_args=windows_expand_args,
+                **extra,
+            )
+        finally:
+            if token is not None:
+                _NO_COLOR_CTX.reset(token)
 
 
 class _PesetaHelpCommand(TyperCommand):
@@ -411,8 +445,14 @@ def main(
         bool,
         typer.Option("--json", help="Formatea errores de nivel raíz en JSON sobre stderr."),
     ] = False,
+    no_color: Annotated[
+        bool,
+        typer.Option("--no-color", help="Desactiva colores ANSI en la salida de terminal."),
+    ] = False,
 ) -> None:
     """Callback principal de la CLI de peseta."""
+    if no_color:
+        _NO_COLOR_CTX.set(True)
     if version:
         typer.echo(f"peseta {__version__}")
         raise typer.Exit()
@@ -603,10 +643,9 @@ def _resolve_luz_entrada(
 
 def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
     """Renderiza el resumen legible de electricidad en terminal sin --json."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     out = bundle.output
     report = out.report
 
@@ -1277,10 +1316,9 @@ def simulate_electricity_command(
 
 def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
     """Renderiza el resumen legible de carburantes (0, 1 o N paradas) a 80 cols sin '…'."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     res = bundle.result
 
     console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
@@ -1682,9 +1720,14 @@ def _execute_fuel(
 
     try:
         if open_tui and not demo and not offline:
-            from rich.console import Console
-
-            with Console(stderr=True).status("Calculando ruta y consultando gasolineras MITECO..."):
+            spinner_ctx: Any = (
+                make_console(stderr=True).status(
+                    "Calculando ruta y consultando gasolineras MITECO..."
+                )
+                if sys.stderr.isatty() and not no_color_enabled()
+                else contextlib.nullcontext()
+            )
+            with spinner_ctx:
                 bundle = run_fuel_optimization(
                     demo=demo,
                     origin=from_location,
@@ -1837,10 +1880,9 @@ def _print_ev_summary(
     highlight_combustion: bool = False,
 ) -> None:
     """Renderiza el resumen legible de optimización EV (0, 1 o N paradas) y comparativa."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     res = bundle.result
     console.print(f"[bold cyan]{bundle.scenario_label}[/bold cyan]")
     console.print(
@@ -2139,10 +2181,9 @@ def _execute_ev_route(
 
 def _print_nearby_fuel_summary(bundle: Any) -> None:
     """Renderiza el resumen local de `peseta ruta cerca` en 80 cols sin '…'."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     res = bundle.result
     mode_lbl = "solo ida (1x)" if res.one_way_detour else "ida y vuelta (2x)"
     console.print(
@@ -2798,10 +2839,9 @@ def optimize_fuel_command(
 
 def _print_insurance_summary(bundle: "InsuranceAuditBundle") -> None:
     """Renderiza el resumen legible de auditoría de pólizas y preaviso legal."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     res = bundle.result
     curr = res.current_policy.particular_conditions
     deadlines = res.legal_deadlines
@@ -2820,28 +2860,31 @@ def _print_insurance_summary(bundle: "InsuranceAuditBundle") -> None:
         f"Preaviso aseguradora (2m): {deadlines.insurer_notice_deadline.isoformat()}"
     )
 
-    table = Table(title="Comparativa de presupuestos frente a póliza actual")
-    table.add_column("#", justify="right")
-    table.add_column("Aseguradora")
-    table.add_column("Producto")
-    table.add_column("Prima/año", justify="right")
-    table.add_column("Ahorro/año", justify="right")
-    table.add_column("Franquicia", justify="right")
-    table.add_column("Cobertura / Riesgo")
+    table = Table(
+        title="Comparativa de presupuestos frente a póliza actual",
+        padding=(0, 1),
+    )
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Aseg.", overflow="fold")
+    table.add_column("Producto", overflow="fold")
+    table.add_column("Prima", justify="right", no_wrap=True)
+    table.add_column("Ahorro", justify="right", no_wrap=True)
+    table.add_column("Franq.", justify="right", no_wrap=True)
+    table.add_column("Riesgo", overflow="fold")
 
     for item in res.comparisons:
         ded_text = (
-            f"{item.general_deductible_eur:.2f} EUR"
+            f"{item.general_deductible_eur:.0f}€"
             if item.general_deductible_eur is not None
             else "—"
         )
-        risk_label = "TRAMPA COBERTURA" if item.has_coverage_trap else "EQUIVALENTE / MEJORA"
+        risk_label = "TRAMPA COBERTURA" if item.has_coverage_trap else "EQUIVALENTE"
         table.add_row(
             str(item.rank),
             item.insurer,
             item.product_name,
-            f"{item.annual_premium_eur:.2f} EUR",
-            f"{item.annual_savings_eur:+.2f} EUR",
+            f"{item.annual_premium_eur:.2f}€",
+            f"{item.annual_savings_eur:+.2f}€",
             ded_text,
             risk_label,
         )
@@ -2863,10 +2906,9 @@ def _print_insurance_summary(bundle: "InsuranceAuditBundle") -> None:
 
 def _print_gas_summary(bundle: "GasSimulationBundle") -> None:
     """Renderiza el resumen legible de Gas Natural en terminal sin --json."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     out = bundle.output
 
     proj = " (proyección anual)" if out.is_annual_projection else ""
@@ -2888,15 +2930,18 @@ def _print_gas_summary(bundle: "GasSimulationBundle") -> None:
         "sin permanencia ni servicios añadidos, frente al mercado libre.[/dim]"
     )
 
-    table = Table(title=f"Comparativa Gas Natural {out.current_toll} (TUR BOE vs Mercado Libre)")
-    table.add_column("#", justify="right")
-    table.add_column("Comercializadora")
-    table.add_column("Tarifa")
-    table.add_column("Tipo")
-    table.add_column("Perm.", justify="right")
-    table.add_column("Periodo (EUR)", justify="right")
-    table.add_column("Anual (EUR)", justify="right")
-    table.add_column("Ahorro/año", justify="right")
+    table = Table(
+        title=f"Comparativa Gas Natural {out.current_toll} (TUR BOE vs Libre)",
+        padding=(0, 1),
+    )
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Comerc.", overflow="fold")
+    table.add_column("Tarifa", overflow="fold")
+    table.add_column("Tipo", overflow="fold")
+    table.add_column("Perm.", justify="right", no_wrap=True)
+    table.add_column("Periodo", justify="right", no_wrap=True)
+    table.add_column("Anual", justify="right", no_wrap=True)
+    table.add_column("Ahorro/año", justify="right", no_wrap=True)
 
     for item in out.comparisons:
         tipo = "TUR BOE" if item.tariff_type == "TUR" else "Libre"
@@ -3470,11 +3515,10 @@ def _execute_insurance(
 
 def _print_telco_summary(out: Any) -> None:
     """Renderiza en consola la comparativa de combinaciones fibra + móvil + fijo."""
-    from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     best = out.best_overall
     req = out.request
     lines_txt = (
@@ -4146,7 +4190,6 @@ def seguros_comparar_command(
     """Compara tu renovación frente a la póliza del año anterior (PDF o JSON, art. 22 LCS)."""
     from datetime import date as _date
 
-    from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
 
@@ -4259,7 +4302,7 @@ def seguros_comparar_command(
         PesetaApp(demo=demo, renewal_result=res, initial_tab="tab-insurance").run()
         return
 
-    console = Console()
+    console = make_console()
     pd = res.premium_delta
     pct_txt = f" ({pd.delta_pct:+.2f}%)" if pd.delta_pct is not None else ""
     summary_lines = [
@@ -4334,10 +4377,9 @@ def seguros_directorio_command(
         sys.stdout.write(serialized + "\n")
         return
 
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     dgsfp = directory.dgsfp
     if (buscar and buscar.strip()) or len(entries) <= 3:
         console.print(
@@ -4771,10 +4813,9 @@ def config_mcp_command(
 
 def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
     """Renderiza el perfil local en una tabla Rich limpia."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     prof = snapshot.profile
     state_label = "Guardado en SQLite local" if snapshot.persisted else "Valores de fábrica"
     table = Table(title=f"Perfil local peseta ({state_label})")
@@ -5356,10 +5397,9 @@ def hipoteca_bonificaciones_command(
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
 
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     console.print("[bold cyan]Hipoteca — Análisis de bonificaciones[/bold cyan]")
     console.print(
         f"Capital: {res.capital_eur:.2f} EUR · Plazo: {res.plazo_meses} meses · "
@@ -5499,10 +5539,9 @@ def hipoteca_amortizar_command(
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
 
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     console.print("[bold cyan]Hipoteca — Amortización parcial (Ley 5/2019 LCCI)[/bold cyan]")
     console.print(
         f"Capital: {res.capital_pendiente_eur:.2f} EUR · "
@@ -5693,10 +5732,9 @@ def hipoteca_cambiar_command(
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
 
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    console = make_console()
     console.print("[bold cyan]Hipoteca — Subrogación / Novación[/bold cyan]")
     eu_txt = (
         f"Euríbor 12M: {res.euribor.rate_pct:.3f}% "

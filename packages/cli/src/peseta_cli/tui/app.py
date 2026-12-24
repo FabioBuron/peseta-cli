@@ -138,20 +138,26 @@ class HelpModalScreen(ModalScreen[None]):
         content = (
             "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
-            "  • [bold]1 / 2 / 3 / 4 / 5 / 6[/bold]  "
-            "Cambiar entre Luz, Ruta, Seguros, Gas, Telco y Perfil\n"
-            "  • [bold]↑ / ↓[/bold]              Navegar por filas de tarifas, paradas o pólizas\n"
-            "  • [bold]r[/bold]                  Alternar detalle de subperiodos fiscales\n"
-            "  • [bold]m[/bold]                  Ver QR de Google Maps completo (pestaña Ruta)\n"
-            "  • [bold]?[/bold]                  Abrir o cerrar esta pantalla de ayuda\n"
-            "  • [bold]q[/bold]                  Salir de peseta\n\n"
+            "  • [bold]1 / 2 / 3 / 4 / 5 / 6 / 7[/bold]  "
+            "Cambiar entre Luz, Ruta, Seguros, Gas, Telco, Perfil e Hipoteca\n"
+            "  • [bold]Tab / Shift+Tab[/bold]        "
+            "Mover el foco entre pestañas, tablas y campos de formulario\n"
+            "  • [bold]↑ / ↓[/bold]                  "
+            "Navegar por filas de tarifas, paradas o pólizas\n"
+            "  • [bold]r[/bold]                      Alternar detalle de subperiodos fiscales\n"
+            "  • [bold]m[/bold]                      "
+            "Ver QR de Google Maps completo (pestaña Ruta)\n"
+            "  • [bold]?[/bold]                      Abrir o cerrar esta pantalla de ayuda\n"
+            "  • [bold]q[/bold]                      Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
             "  1. [cyan]Luz (2.0TD)[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
             "  2. [cyan]Ruta (Gasolina / EV)[/cyan]: repostaje o recarga rápida y QR Maps\n"
             "  3. [cyan]Seguros[/cyan]: auditoría, citas PDF, art. 22 LCS y borrador DGSFP\n"
             "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
             "  5. [cyan]Telco[/cyan]: fibra, fijo, móvil y streaming (17 operadores)\n"
-            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche/EV y MCP)\n\n"
+            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche/EV y MCP)\n"
+            "  7. [cyan]Hipoteca[/cyan]: "
+            "bonificaciones, amortización parcial y subrogación (BdE)\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
@@ -395,6 +401,14 @@ class PesetaApp(App[None]):
         padding: 0 1;
         margin: 0 1;
     }
+
+    DataTable:focus {
+        border: heavy #38bdf8;
+    }
+
+    Input:focus, Select:focus, Button:focus, Tab:focus {
+        border: tall #facc15;
+    }
     """
 
     def __init__(
@@ -527,6 +541,7 @@ class PesetaApp(App[None]):
                                     allow_blank=False,
                                     id="profile-territorio",
                                     classes="profile-control",
+                                    tooltip="Territorio fiscal (IVA / IGIC / IPSI)",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Bono social", classes="profile-label")
@@ -540,6 +555,7 @@ class PesetaApp(App[None]):
                                     allow_blank=False,
                                     id="profile-bono-social",
                                     classes="profile-control",
+                                    tooltip="Nivel de bono social eléctrico aplicable",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Pot. P1 (kW)", classes="profile-label")
@@ -548,6 +564,7 @@ class PesetaApp(App[None]):
                                     placeholder="ej. 3.45",
                                     id="profile-p1",
                                     classes="profile-control",
+                                    tooltip="Potencia contratada en periodo punta P1 (kW)",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Pot. P2 (kW)", classes="profile-label")
@@ -556,6 +573,7 @@ class PesetaApp(App[None]):
                                     placeholder="ej. 3.45",
                                     id="profile-p2",
                                     classes="profile-control",
+                                    tooltip="Potencia contratada en periodo valle P2 (kW)",
                                 )
                         with Vertical(classes="profile-col"):
                             yield Static("Vehículo y Política MCP", classes="profile-col-title")
@@ -573,6 +591,7 @@ class PesetaApp(App[None]):
                                     allow_blank=False,
                                     id="profile-carburante",
                                     classes="profile-control",
+                                    tooltip="Carburante habitual del vehículo",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Consumo L/100", classes="profile-label")
@@ -581,6 +600,7 @@ class PesetaApp(App[None]):
                                     placeholder="ej. 5.8",
                                     id="profile-consumo",
                                     classes="profile-control",
+                                    tooltip="Consumo medio del vehículo en L/100 km",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Litros/repost.", classes="profile-label")
@@ -589,6 +609,7 @@ class PesetaApp(App[None]):
                                     placeholder="ej. 45",
                                     id="profile-litros",
                                     classes="profile-control",
+                                    tooltip="Litros habituales por repostaje",
                                 )
                             with Horizontal(classes="profile-field-row"):
                                 yield Label("Política MCP", classes="profile-label")
@@ -602,6 +623,7 @@ class PesetaApp(App[None]):
                                     allow_blank=False,
                                     id="profile-mcp-policy",
                                     classes="profile-control",
+                                    tooltip="Política MCP al detectar perfil guardado",
                                 )
                     with Horizontal(id="profile-ev-row"):
                         with Vertical(classes="profile-col"):
@@ -713,9 +735,23 @@ class PesetaApp(App[None]):
                                     classes="profile-control",
                                 )
                 with Horizontal(id="profile-actions"):
-                    yield Button("Guardar perfil", id="btn-profile-save", variant="success")
-                    yield Button("Recargar", id="btn-profile-reload")
-                    yield Button("Restablecer fábrica", id="btn-profile-reset", variant="error")
+                    yield Button(
+                        "Guardar perfil",
+                        id="btn-profile-save",
+                        variant="success",
+                        tooltip="Guarda tus preferencias en SQLite local sin PII",
+                    )
+                    yield Button(
+                        "Recargar",
+                        id="btn-profile-reload",
+                        tooltip="Descarta cambios sin guardar y recarga SQLite",
+                    )
+                    yield Button(
+                        "Restablecer fábrica",
+                        id="btn-profile-reset",
+                        variant="error",
+                        tooltip="Restaura todos los valores por defecto de fábrica",
+                    )
                 yield Static(
                     "[dim]Los cambios se guardan localmente en SQLite sin PII.[/dim]",
                     id="profile-feedback",

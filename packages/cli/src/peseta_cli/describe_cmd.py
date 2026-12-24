@@ -220,10 +220,11 @@ def build_describe_command(
 
 def render_describe_human(doc: DescribeIndexResponse | DescribeCommandResponse) -> None:
     """Renderiza una vista legible con Rich para humanos cuando no se pasa `--json`."""
-    from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    from peseta_cli.cli import make_console
+
+    console = make_console()
     if isinstance(doc, DescribeIndexResponse):
         console.print(f"[bold cyan]peseta {doc.version} — Índice de comandos[/bold cyan]")
         table = Table(title="Comandos disponibles (usa 'peseta describe COMANDO --json')")
