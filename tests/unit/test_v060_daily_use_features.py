@@ -628,9 +628,9 @@ def test_telco_commitment_switch_wait_stay_and_cli_validation() -> None:
 def test_sqlite_chained_migration_to_v10(tmp_path: Path) -> None:
     """Migra BD desde esquema v9 (y vacía) hasta v10 sin perder preferencias existentes."""
     empty_db = LocalDatabase(tmp_path / "empty.db")
-    assert empty_db.SCHEMA_VERSION == 11
+    assert empty_db.SCHEMA_VERSION == 12
     with sqlite3.connect(empty_db.db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         cols = {row[1] for row in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
     assert "descuentos_marca" in cols
 

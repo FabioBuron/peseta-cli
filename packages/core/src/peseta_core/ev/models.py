@@ -227,6 +227,7 @@ class EvRouteOptimizationResult(BaseModel):
 
     origin: GeoPoint
     destination: GeoPoint
+    via_points: list[GeoPoint] = Field(default_factory=list)
     base_distance_km: Decimal
     base_duration_min: Decimal
     bateria_kwh: Decimal

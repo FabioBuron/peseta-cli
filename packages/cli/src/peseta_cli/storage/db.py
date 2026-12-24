@@ -11,7 +11,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -192,7 +192,9 @@ def _is_locked_error(exc: sqlite3.OperationalError) -> bool:
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 11
+    SCHEMA_VERSION = 12
+    FUEL_PRICE_HISTORY_RETENTION_DAYS = 30
+    FUEL_PRICE_HISTORY_MAX_ROWS = 8000
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
@@ -648,6 +650,25 @@ class LocalDatabase:
                                 f"ALTER TABLE cache_routes ADD COLUMN {col_name} {col_def}"
                             )
 
+            if current_version < 12:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS fuel_price_history (
+                        station_id TEXT NOT NULL,
+                        fuel_type TEXT NOT NULL,
+                        day TEXT NOT NULL,
+                        price_eur_l TEXT NOT NULL,
+                        PRIMARY KEY (station_id, fuel_type, day)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_fuel_price_history_day
+                    ON fuel_price_history(day)
+                    """
+                )
+
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
         if needs_compact:
@@ -658,6 +679,93 @@ class LocalDatabase:
         with self._connection() as conn:
             row = conn.execute("PRAGMA user_version").fetchone()
         return int(row[0]) if row is not None else 0
+
+    def record_fuel_price_history(
+        self,
+        observations: Sequence[tuple[str, str, Decimal]],
+        *,
+        day: date | None = None,
+    ) -> int:
+        """Guarda observaciones diarias de gasolineras con poda a 30 días y tope de 8.000 filas."""
+        if self.read_only or not observations:
+            return 0
+        obs_day = day or datetime.now(UTC).date()
+        day_iso = obs_day.isoformat()
+        cutoff_iso = (
+            obs_day - timedelta(days=self.FUEL_PRICE_HISTORY_RETENTION_DAYS - 1)
+        ).isoformat()
+        rows = [
+            (str(st_id).strip(), str(fuel).strip().upper(), day_iso, f"{price:.3f}")
+            for st_id, fuel, price in observations
+            if str(st_id).strip() and str(fuel).strip() and price > Decimal("0")
+        ]
+        if not rows:
+            return 0
+        with self._connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO fuel_price_history (station_id, fuel_type, day, price_eur_l)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(station_id, fuel_type, day)
+                DO UPDATE SET price_eur_l = excluded.price_eur_l
+                """,
+                rows,
+            )
+            conn.execute("DELETE FROM fuel_price_history WHERE day < ?", (cutoff_iso,))
+            cnt_row = conn.execute("SELECT COUNT(*) FROM fuel_price_history").fetchone()
+            total = int(cnt_row[0]) if cnt_row is not None else 0
+            overflow = total - self.FUEL_PRICE_HISTORY_MAX_ROWS
+            if overflow > 0:
+                conn.execute(
+                    """
+                    DELETE FROM fuel_price_history
+                    WHERE (station_id, fuel_type, day) IN (
+                        SELECT station_id, fuel_type, day
+                        FROM fuel_price_history
+                        ORDER BY day ASC, station_id ASC, fuel_type ASC
+                        LIMIT ?
+                    )
+                    """,
+                    (overflow,),
+                )
+        return len(rows)
+
+    def get_fuel_price_history(
+        self,
+        station_ids: Sequence[str],
+        fuel_type: str,
+        *,
+        today: date | None = None,
+    ) -> dict[str, list[tuple[date, Decimal]]]:
+        """Lee observaciones locales de los últimos 30 días para las estaciones indicadas."""
+        cleaned = [str(s).strip() for s in station_ids if str(s).strip()]
+        if not cleaned:
+            return {}
+        ref_day = today or datetime.now(UTC).date()
+        cutoff_iso = (
+            ref_day - timedelta(days=self.FUEL_PRICE_HISTORY_RETENTION_DAYS - 1)
+        ).isoformat()
+        placeholders = ",".join("?" for _ in cleaned)
+        params: list[Any] = [str(fuel_type).strip().upper(), cutoff_iso, *cleaned]
+        out: dict[str, list[tuple[date, Decimal]]] = {}
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT station_id, day, price_eur_l
+                FROM fuel_price_history
+                WHERE fuel_type = ? AND day >= ? AND station_id IN ({placeholders})
+                ORDER BY day ASC
+                """,  # nosec B608 - placeholders son solo '?'
+                params,
+            ).fetchall()
+        for r in rows:
+            try:
+                obs_dt = date.fromisoformat(str(r["day"]))
+                obs_px = Decimal(str(r["price_eur_l"]))
+            except (ValueError, InvalidOperation):
+                continue
+            out.setdefault(str(r["station_id"]), []).append((obs_dt, obs_px))
+        return out
 
     def list_tables(self) -> set[str]:
         """Devuelve los nombres de tablas presentes en la base SQLite."""

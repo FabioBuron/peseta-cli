@@ -1456,6 +1456,9 @@ def _print_fuel_summary(bundle: "FuelOptimizationBundle") -> None:
         toll_km_txt = f" (~{res.toll_km:.1f} km)" if res.toll_km else ""
         roads_txt = f" ({', '.join(res.toll_roads)})" if res.toll_roads else ""
         console.print(f"[yellow]Peajes detectados{toll_km_txt}{roads_txt}.[/yellow]")
+    if res.via_points:
+        via_lbls = ", ".join(p.label or f"{p.lat:.3f},{p.lon:.3f}" for p in res.via_points)
+        console.print(f"[dim]Pasando por: {via_lbls}[/dim]")
 
     if (
         res.degraded_mode
@@ -2003,6 +2006,9 @@ def _print_ev_summary(
         console.print(
             "[yellow]Peajes: --sin-peajes solicitado pero quedan tramos de peaje.[/yellow]"
         )
+    if res.via_points:
+        via_lbls = ", ".join(p.label or f"{p.lat:.3f},{p.lon:.3f}" for p in res.via_points)
+        console.print(f"[dim]Pasando por: {via_lbls}[/dim]")
 
     if res.stops_required == 0:
         console.print(
@@ -2340,6 +2346,20 @@ def _print_nearby_fuel_summary(bundle: Any) -> None:
             f"[bold green]Mejor opción:[/bold green] {best.rotulo}{disc_note} · "
             f"Neto {best.net_cost_eur:.2f} EUR · Ahorro {best.estimated_savings_eur:+.2f} EUR"
         )
+        trend_lines = [
+            (
+                f"#{s.rank} {s.rotulo}: {s.price_trend.label} "
+                f"({s.price_trend.delta_vs_avg_eur_l:+.3f} vs media 30d "
+                f"{s.price_trend.avg_30d:.3f}, 7d {s.price_trend.avg_7d:.3f}, "
+                f"{s.price_trend.days_observed}d)"
+            )
+            for s in res.stops
+            if s.price_trend is not None
+        ]
+        if trend_lines:
+            console.print("[dim]Tendencia local:[/dim]")
+            for tl in trend_lines:
+                console.print(f"  {tl}")
         console.print(f"Google Maps: {best.google_maps_url}")
     for warn in res.warnings:
         console.print(f"[yellow]Aviso: {warn}[/yellow]")
@@ -2373,7 +2393,12 @@ def ruta_command(
     ] = None,
     parada: Annotated[
         list[str] | None,
-        typer.Option("--parada", "--via", help="Parada intermedia opcional (repetible)."),
+        typer.Option(
+            "--pasando-por",
+            "--parada",
+            "--via",
+            help="Parada intermedia obligatoria (máx. 3, repetible; ciudad o URL Maps).",
+        ),
     ] = None,
     url: Annotated[
         str | None,
@@ -2614,6 +2639,14 @@ def ruta_command(
     """Encuentra la parada más rentable en ruta (combustión o --ev, ORIGEN DESTINO o Maps URL)."""
     if ctx.invoked_subcommand is not None:
         return
+    if parada and len(parada) > 3:
+        _fail(
+            "Máximo 3 paradas intermedias (--pasando-por).",
+            code=2,
+            error_code="TOO_MANY_WAYPOINTS",
+            hint="Pasa como máximo 3 opciones '--pasando-por'.",
+            json_output=json_output,
+        )
     if sin_peajes and con_peajes:
         _fail(
             "No puedes combinar --sin-peajes y --con-peajes a la vez.",

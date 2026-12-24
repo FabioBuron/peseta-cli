@@ -175,6 +175,17 @@
           "title": "Price Eur L",
           "type": "string"
         },
+        "price_trend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StationPriceTrend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "province": {
           "title": "Province",
           "type": "string"
@@ -257,6 +268,46 @@
         "apple_maps_url"
       ],
       "title": "RankedFuelStop",
+      "type": "object"
+    },
+    "StationPriceTrend": {
+      "description": "Tendencia local de precios (7/30 días) calculada desde SQLite para una estación.",
+      "properties": {
+        "avg_30d": {
+          "title": "Avg 30D",
+          "type": "string"
+        },
+        "avg_7d": {
+          "title": "Avg 7D",
+          "type": "string"
+        },
+        "days_observed": {
+          "minimum": 3,
+          "title": "Days Observed",
+          "type": "integer"
+        },
+        "delta_vs_avg_eur_l": {
+          "title": "Delta Vs Avg Eur L",
+          "type": "string"
+        },
+        "label": {
+          "enum": [
+            "barata hoy",
+            "en media",
+            "cara hoy"
+          ],
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "days_observed",
+        "avg_7d",
+        "avg_30d",
+        "delta_vs_avg_eur_l",
+        "label"
+      ],
+      "title": "StationPriceTrend",
       "type": "object"
     }
   },
@@ -606,6 +657,13 @@
       ],
       "default": "0.00",
       "title": "Total Trip Net Cost Eur"
+    },
+    "via_points": {
+      "items": {
+        "$ref": "#/$defs/GeoPoint"
+      },
+      "title": "Via Points",
+      "type": "array"
     },
     "warnings": {
       "items": {
