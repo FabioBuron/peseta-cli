@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -164,6 +165,30 @@ class CachedRouteEntry:
     toll_roads: tuple[str, ...] = ()
 
 
+def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "not a database",
+            "database disk image is malformed",
+            "malformed",
+            "file is encrypted",
+            "corrupt",
+        )
+    )
+
+
+def _is_readonly_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "readonly" in msg or "read-only" in msg
+
+
+def _is_locked_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
@@ -171,7 +196,30 @@ class LocalDatabase:
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
+        self.recovery_warnings: list[str] = []
+        self.read_only: bool = False
         self._init_schema()
+
+    def _quarantine_corrupt_db(self, exc: sqlite3.DatabaseError) -> None:
+        """Aparta un archivo SQLite dañado a `.corrupt.<timestamp>` y limpia sidecars WAL/SHM."""
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.db_path.with_name(f"{self.db_path.name}.corrupt.{ts}")
+        counter = 1
+        while backup.exists():
+            backup = self.db_path.with_name(f"{self.db_path.name}.corrupt.{ts}.{counter}")
+            counter += 1
+        if self.db_path.exists():
+            self.db_path.replace(backup)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
+        warn = (
+            f"Base SQLite corrupta detectada ({exc}); apartada a '{backup.name}' "
+            "y reconstruida limpiamente."
+        )
+        logger.warning(warn)
+        self.recovery_warnings.append(warn)
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -179,17 +227,65 @@ class LocalDatabase:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA synchronous = NORMAL")
+        if not self.read_only:
+            try:
+                conn.execute("PRAGMA synchronous = NORMAL")
+            except sqlite3.OperationalError as exc:
+                if _is_readonly_error(exc):
+                    self.read_only = True
+                else:
+                    conn.close()
+                    raise
         try:
             with conn:
                 yield conn
+        except sqlite3.OperationalError as exc:
+            if _is_readonly_error(exc):
+                self.read_only = True
+                raise PermissionError(
+                    f"La base SQLite local '{self.db_path.name}' es de solo lectura."
+                ) from exc
+            raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
-        """Aplica migraciones idempotentes hasta SCHEMA_VERSION usando PRAGMA user_version."""
+        """Aplica migraciones idempotentes hasta SCHEMA_VERSION con recuperación de corrupción."""
+        for attempt in range(3):
+            try:
+                self._init_schema_once()
+                return
+            except sqlite3.OperationalError as exc:
+                if _is_readonly_error(exc):
+                    self.read_only = True
+                    warn = (
+                        f"Base SQLite '{self.db_path.name}' abierta en modo solo lectura; "
+                        "no se persistirán nuevas cachés ni análisis."
+                    )
+                    logger.warning(warn)
+                    if warn not in self.recovery_warnings:
+                        self.recovery_warnings.append(warn)
+                    return
+                if _is_locked_error(exc) and attempt < 2:
+                    time.sleep(0.15 * (attempt + 1))
+                    continue
+                if _is_corruption_error(exc) and attempt == 0:
+                    self._quarantine_corrupt_db(exc)
+                    continue
+                raise
+            except sqlite3.DatabaseError as exc:
+                if _is_corruption_error(exc) and attempt == 0:
+                    self._quarantine_corrupt_db(exc)
+                    continue
+                raise
+
+    def _init_schema_once(self) -> None:
+        """Ejecuta comprobación rápida y migraciones idempotentes sobre SQLite."""
         needs_compact = False
         with self._connection() as conn:
+            check_row = conn.execute("PRAGMA quick_check(1)").fetchone()
+            if check_row is not None and str(check_row[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(f"quick_check falló: {check_row[0]}")
             row = conn.execute("PRAGMA user_version").fetchone()
             current_version = int(row[0]) if row is not None else 0
             if current_version == 0:
@@ -199,7 +295,8 @@ class LocalDatabase:
                 ).fetchone()
                 if table_row is not None and int(table_row[0]) == 0:
                     conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-            conn.execute("PRAGMA journal_mode = WAL")
+            if not self.read_only:
+                conn.execute("PRAGMA journal_mode = WAL")
             if current_version >= self.SCHEMA_VERSION:
                 return
 
