@@ -4,20 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-ROOT_HELP_EPILOG = (
-    "\b\n"
-    "Contrato --json y modo agente:\n"
-    "  • --json      JSON estricto en stdout; diagnósticos y errores en stderr.\n"
-    "  • --no-input  Automático fuera de TTY; jamás monta la TUI ni bloquea.\n"
-    "\n"
-    "Códigos de salida:\n"
-    "  • 0           Operación completada correctamente.\n"
-    "  • 1           Error operativo, de red/APIs públicas o fuga de PII.\n"
-    "  • 2           Error de validación, uso incorrecto o modo no-TTY.\n"
-    "\n"
-    "Para detalle completo de un comando usa 'peseta COMANDO --help', "
-    "'peseta ayuda COMANDO' o 'peseta describe COMANDO --json'."
-)
+from peseta_cli._root_help import ROOT_HELP_EPILOG as ROOT_HELP_EPILOG
 
 GLOBAL_EXIT_CODES: tuple[tuple[int, str], ...] = (
     (0, "Éxito: resultado válido emitido en stdout."),

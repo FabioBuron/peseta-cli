@@ -73,7 +73,7 @@ class _PesetaRootGroup(TyperGroup):
     """Grupo raíz ligero (sin Rich) con paneles ordenados e interceptación JSON."""
 
     def get_help(self, ctx: "ClickContext") -> str:
-        from peseta_cli.help_catalog import ROOT_HELP_EPILOG
+        from peseta_cli._root_help import ROOT_HELP_EPILOG
 
         self.epilog = ROOT_HELP_EPILOG
         return super().get_help(ctx)

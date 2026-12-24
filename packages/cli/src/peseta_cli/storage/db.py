@@ -255,6 +255,16 @@ class LocalDatabase:
             try:
                 self._init_schema_once()
                 return
+            except PermissionError:
+                self.read_only = True
+                warn = (
+                    f"Base SQLite '{self.db_path.name}' abierta en modo solo lectura; "
+                    "no se persistirán nuevas cachés ni análisis."
+                )
+                logger.warning(warn)
+                if warn not in self.recovery_warnings:
+                    self.recovery_warnings.append(warn)
+                return
             except sqlite3.OperationalError as exc:
                 if _is_readonly_error(exc):
                     self.read_only = True

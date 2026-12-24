@@ -1238,7 +1238,7 @@ def optimize_ev_route(
         return _validation_error_dict(exc)
 
     from peseta_cli.services.ev_route import run_ev_route_optimization
-    from peseta_core.ev import EvRouteOptimizationResult
+    from peseta_core.ev import EvRouteError, EvRouteOptimizationResult
     from peseta_core.fuel_errors import FuelError, MapUrlParseError
 
     if not demo:
@@ -1386,13 +1386,21 @@ def optimize_ev_route(
             verify_detour=verify_detour,
             use_profile=use_profile,
         )
-    except (MapUrlParseError, FuelError) as exc:
+    except (MapUrlParseError, FuelError, EvRouteError) as exc:
+        err_code = (
+            "INVALID_MAPS_URL"
+            if isinstance(exc, MapUrlParseError)
+            else (getattr(exc, "code", None) or "EV_ROUTE_ERROR")
+        )
         return build_error_response(
-            code="INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "EV_ROUTE_ERROR",
+            code=err_code,
             message=_rewrite_cli_flags_for_mcp(str(exc)),
-            hint="Revisa origen/destino, batería útil (kWh) y enlace de Maps.",
+            hint=_rewrite_cli_flags_for_mcp(
+                getattr(exc, "hint", None)
+                or "Revisa origen/destino, batería útil (kWh) y enlace de Maps."
+            ),
             source="ev_route",
-            details=exc.details,
+            details=getattr(exc, "details", None),
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_ev_route(res, detail_level=dl)

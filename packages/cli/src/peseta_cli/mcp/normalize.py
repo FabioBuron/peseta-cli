@@ -436,7 +436,7 @@ def normalize_brand_discounts(
     for entry in entries:
         # Preserva comas decimales europeas como 'cepsa:0,10,repsol:0,05' o 'e.leclerc:0,05'.
         for part in re.split(r",(?=\s*[^,:]+:)", str(entry)):
-            item = part.strip()
+            item = part.strip(" ,\t\r\n")
             if item:
                 tokens.append(item)
     if not tokens:
