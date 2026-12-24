@@ -32,6 +32,7 @@ from peseta_core.fuel.maps import (
 )
 from peseta_core.fuel.maps_url import (
     ParsedMapsUrl,
+    extract_city_or_postal_from_address,
     is_google_maps_url,
     is_street_address_like,
     parse_google_maps_url,
@@ -96,6 +97,7 @@ __all__ = [
     "compile_brand_discounts",
     "compute_effective_price",
     "estimate_trip_fuel_requirements",
+    "extract_city_or_postal_from_address",
     "is_google_maps_url",
     "is_street_address_like",
     "normalize_fuel_type",

@@ -79,26 +79,55 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def compact_report_markdown(markdown: str) -> str:
-    """Conserva el resumen ejecutivo y secciones principales en detail_level='compact'."""
+    """Conserva resumen ejecutivo, tabla de fuentes/metadatos y descarta cabeceras vacías."""
     lines = markdown.splitlines()
-    kept: list[str] = []
-    in_summary_table = False
+    sections: list[tuple[str | None, list[str]]] = []
+    current_heading: str | None = None
+    current_body: list[str] = []
+    in_kept_table = False
+
+    def _flush() -> None:
+        if current_heading is None:
+            if any(ln.strip() for ln in current_body):
+                sections.append((None, list(current_body)))
+        elif any(ln.strip() for ln in current_body):
+            sections.append((current_heading, list(current_body)))
+
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("# ") or stripped.startswith("## Resumen"):
-            in_summary_table = True
-            kept.append(line)
+        if stripped.startswith("# "):
+            _flush()
+            current_heading = line
+            current_body = []
+            in_kept_table = True
             continue
         if stripped.startswith("## "):
-            in_summary_table = False
-            kept.append(line)
+            _flush()
+            current_heading = line
+            current_body = []
+            in_kept_table = stripped.startswith("## Resumen") or stripped.startswith("## Metadatos")
             continue
-        if in_summary_table:
-            kept.append(line)
+        if in_kept_table:
+            current_body.append(line)
             continue
-        if stripped.startswith(("- ", "* ", "**Ahorro", "**Total", "**Mejor", "**Recomendación")):
-            kept.append(line)
-    compact = "\n".join(kept).strip()
+        if stripped.startswith(
+            ("- ", "* ", "> ", "**Ahorro", "**Total", "**Mejor", "**Recomendación")
+        ):
+            current_body.append(line)
+    _flush()
+
+    out_lines: list[str] = []
+    for heading, body in sections:
+        if heading is not None:
+            out_lines.append(heading)
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        out_lines.extend(body)
+        out_lines.append("")
+
+    compact = "\n".join(out_lines).strip()
     if not compact:
         return markdown
     return compact + "\n\n_(Usa detail_level='full' para el informe Markdown íntegro.)_\n"
@@ -126,8 +155,16 @@ def compact_electricity(out: Any, *, detail_level: DetailLevel) -> tuple[Any, li
     return trimmed, trimmed.assumptions, trimmed.warnings
 
 
+def _prioritize_gas_assumptions(assumptions: list[str], *, limit: int = 4) -> list[str]:
+    """Prioriza supuestos críticos (mediana de mercado libre, referencia y CP) antes de recortar."""
+    key_terms = ("mediana", "sin importe", "referencia", "código postal", "cp ")
+    critical = [a for a in assumptions if any(term in a.lower() for term in key_terms)]
+    others = [a for a in assumptions if a not in critical]
+    return dedupe_texts([*critical, *others], limit=limit)
+
+
 def compact_gas(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta comparativas de gas en modo compact preservando best_offer y esquema."""
+    """Recorta comparativas de gas en modo compact preservando best_offer y avisos de base."""
     assumptions = dedupe_texts(list(out.assumptions))
     warnings = dedupe_texts(list(out.warnings))
     if detail_level == "full":
@@ -135,7 +172,7 @@ def compact_gas(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str],
     trimmed = out.model_copy(
         update={
             "comparisons": list(out.comparisons[:3]),
-            "assumptions": dedupe_texts(assumptions, limit=2),
+            "assumptions": _prioritize_gas_assumptions(assumptions, limit=4),
             "warnings": dedupe_texts(warnings, limit=4),
         }
     )
@@ -201,7 +238,7 @@ def compact_telco(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str
     trimmed = out.model_copy(
         update={
             "top_combinations": list(out.top_combinations[:3]),
-            "assumptions": dedupe_texts(assumptions, limit=2),
+            "assumptions": dedupe_texts(assumptions, limit=4),
             "warnings": dedupe_texts(warnings, limit=4),
         }
     )
@@ -309,6 +346,16 @@ def summarize_gas(out: Any) -> str:
     deg = " [degradado]" if out.degraded_mode else ""
     if best is None:
         return f"Gas {out.current_toll}{deg}: sin ofertas evaluables. Fuente: {out.source}."
+    is_median_ref = any(
+        "mediana" in a.lower() or "sin importe" in a.lower() for a in out.assumptions
+    )
+    if is_median_ref:
+        return (
+            f"Gas {out.current_toll}{deg}: mejor '{best.marketer} {best.tariff_name}' "
+            f"({best.annualized_eur:.2f} EUR/año, ahorro est. {best.savings_annual_eur:+.2f} "
+            f"EUR/año vs mediana mercado libre; aporta current_eur para ahorro real). "
+            f"Fuente: {out.source}."
+        )
     return (
         f"Gas {out.current_toll}{deg}: mejor '{best.marketer} {best.tariff_name}' "
         f"({best.annualized_eur:.2f} EUR/año, ahorro {best.savings_annual_eur:+.2f} EUR/año). "

@@ -218,14 +218,21 @@ def normalize_fuel_type(raw: str | None, *, field: str = "fuel_type") -> str | N
     return resolved
 
 
+_MULTI_DOT_THOUSANDS_RE = re.compile(r"^-?\d{1,3}(?:\.\d{3}){2,}$")
+_SINGLE_DOT_THOUSANDS_RE = re.compile(r"^-?\d{1,3}\.\d{3}$")
+_K_SUFFIX_RE = re.compile(r"^(-?\d+(?:[.,]\d+)?)[kK]$")
+_CURRENCY_RE = re.compile(r"(?:€|eur\b)", re.IGNORECASE)
+
+
 def normalize_decimal(
     raw: int | float | Decimal | str | None,
     *,
     field: str,
     min_value: Decimal | None = None,
     max_value: Decimal | None = None,
+    allow_thousands_dot: bool = False,
 ) -> Decimal | None:
-    """Convierte números o strings europeos ('4,6', '78 €') a Decimal validado."""
+    """Convierte números o strings europeos ('4,6', '180.000 €', '150k') a Decimal validado."""
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -243,24 +250,40 @@ def normalize_decimal(
         text = raw.strip()
         if not text:
             return None
+        has_currency = bool(_CURRENCY_RE.search(text))
         text = _UNIT_SUFFIX_RE.sub("", text).strip()
-        if "," in text and "." in text:
+        compact_text = text.replace(" ", "").replace("\u00a0", "")
+        k_match = _K_SUFFIX_RE.fullmatch(compact_text)
+        multiplier = Decimal("1")
+        if k_match is not None:
+            compact_text = k_match.group(1)
+            multiplier = Decimal("1000")
+        if "," in compact_text and "." in compact_text:
             # Formato español "1.234,56" -> "1234.56" si la coma va al final
-            if text.rfind(",") > text.rfind("."):
-                text = text.replace(".", "").replace(",", ".")
+            if compact_text.rfind(",") > compact_text.rfind("."):
+                compact_text = compact_text.replace(".", "").replace(",", ".")
             else:
-                text = text.replace(",", "")
-        elif "," in text:
-            text = text.replace(",", ".")
-        text = text.replace(" ", "")
+                compact_text = compact_text.replace(",", "")
+        elif _MULTI_DOT_THOUSANDS_RE.fullmatch(compact_text):
+            # Formato español con varios separadores de miles: "1.200.000" -> "1200000"
+            compact_text = compact_text.replace(".", "")
+        elif (
+            (allow_thousands_dot or has_currency)
+            and multiplier == Decimal("1")
+            and _SINGLE_DOT_THOUSANDS_RE.fullmatch(compact_text)
+        ):
+            # Formato español de miles en importes/kWh/km: "180.000 €", "1.250" -> "180000", "1250"
+            compact_text = compact_text.replace(".", "")
+        elif "," in compact_text:
+            compact_text = compact_text.replace(",", ".")
         try:
-            val = Decimal(text)
+            val = Decimal(compact_text) * multiplier
         except InvalidOperation as exc:
             raise McpInputValidationError(
                 field=field,
                 value=raw,
                 message=f"Valor numérico inválido en '{field}': {raw!r}.",
-                hint="Usa un número como 4.6 o '4,6'.",
+                hint="Usa un número como 4.6, '4,6' o '180.000 €'.",
             ) from exc
 
     if not val.is_finite():
@@ -307,13 +330,15 @@ def normalize_int(
     field: str,
     min_value: int | None = None,
     max_value: int | None = None,
+    allow_thousands_dot: bool = True,
 ) -> int | None:
-    """Convierte enteros o strings numéricos simples ('5 meses') a int validado."""
+    """Convierte enteros o strings numéricos simples ('5 meses', '1.200') a int validado."""
     dec = normalize_decimal(
         raw,
         field=field,
         min_value=Decimal(min_value) if min_value is not None else None,
         max_value=Decimal(max_value) if max_value is not None else None,
+        allow_thousands_dot=allow_thousands_dot,
     )
     if dec is None:
         return None
@@ -409,8 +434,8 @@ def normalize_brand_discounts(
     entries = [raw] if isinstance(raw, str) else list(raw)
     tokens: list[str] = []
     for entry in entries:
-        # Preserva comas decimales europeas como 'cepsa:0,10,repsol:0,05'.
-        for part in re.split(r",\s*(?=[A-Za-zÁÉÍÓÚáéíóúÑñ])", str(entry)):
+        # Preserva comas decimales europeas como 'cepsa:0,10,repsol:0,05' o 'e.leclerc:0,05'.
+        for part in re.split(r",(?=\s*[^,:]+:)", str(entry)):
             item = part.strip()
             if item:
                 tokens.append(item)
