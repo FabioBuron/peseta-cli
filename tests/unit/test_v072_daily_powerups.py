@@ -664,3 +664,160 @@ def test_tui_pilot_multi_size_smoke() -> None:
                 await pilot.pause()
 
     asyncio.run(_run())
+
+
+def test_round1_qa_regressions_f1_f2_f3_f4_f5_f6_f8_f9(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regresiones verificadas tras la Ronda 1 de QA ciego (F1-F6, F8, F9)."""
+    from peseta_cli.mcp.server import create_mcp_server, optimize_telco_bundle
+    from peseta_core.electricity.errors import ElectricityError
+    from peseta_core.gas import HeatingError
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "r1_qa.db"))
+    runner = CliRunner()
+
+    # F1: Decimales absurdos/no finitos -> exit 2 JSON / error estructurado MCP (sin traceback).
+    for cli_args in (
+        [
+            "seguros",
+            "franquicia",
+            "--prima-todo-riesgo",
+            "1e400",
+            "--prima-franquicia",
+            "1",
+            "--franquicia",
+            "1",
+            "--json",
+        ],
+        [
+            "seguros",
+            "franquicia",
+            "--prima-todo-riesgo",
+            "1" + "0" * 26,
+            "--prima-franquicia",
+            "1",
+            "--franquicia",
+            "1",
+            "--json",
+        ],
+        ["gas", "calefaccion", "--m2", "1e400", "--offline", "--json"],
+        ["luz", "--kwh-p1", "1e400", "--offline", "--json"],
+    ):
+        res = runner.invoke(app, cli_args)
+        assert res.exit_code == 2, f"{cli_args} -> rc={res.exit_code} out={res.output}"
+        assert "Traceback" not in res.output
+
+    m_str = mcp_deductible(
+        comprehensive_premium_eur="1e400", deductible_premium_eur=1, deductible_amount_eur=1
+    )
+    m_flt = mcp_deductible(
+        comprehensive_premium_eur=1e308, deductible_premium_eur=1, deductible_amount_eur=1
+    )
+    assert m_str["status"] == "error" and m_str["error"]["code"] == "INVALID_INPUT"
+    assert m_flt["status"] == "error" and m_flt["error"]["code"] == "INVALID_INPUT"
+
+    with pytest.raises(HeatingError):
+        compare_heating_systems(
+            gas_tariffs=load_curated_gas_catalog().tariffs,
+            electricity_tariffs=load_curated_catalog().tariffs,
+            thermal_demand_kwh=Decimal("1e400"),
+        )
+    with pytest.raises(ElectricityError):
+        inject_ev_valley_charging_hourly(
+            _hourly_points(days=1),
+            monthly_ev_kwh=Decimal("1e400"),
+        )
+
+    # F2: Potencia recomendada P2 coherente con carga EV nocturna (sin contradicción).
+    csv_path = tmp_path / "curva_f2.csv"
+    _write_synthetic_datadis_csv(csv_path, days=7)
+    r_f2 = runner.invoke(
+        app,
+        [
+            "luz",
+            "--csv",
+            str(csv_path),
+            "--potencia-p1",
+            "4.6",
+            "--potencia-p2",
+            "3.45",
+            "--kwh-ev-mes",
+            "250",
+            "--potencia-cargador-kw",
+            "3.7",
+            "--offline",
+            "--json",
+        ],
+    )
+    assert r_f2.exit_code == 0, r_f2.output
+    parsed_f2 = ElectricitySimulationOutput.model_validate_json(r_f2.output)
+    assert parsed_f2.ev_charging_simulation is not None
+    assert parsed_f2.power_optimization is not None
+    ev_rec_p2 = parsed_f2.ev_charging_simulation.recommended_p2_kw
+    assert parsed_f2.power_optimization.recommended_p2_kw >= ev_rec_p2
+    assert parsed_f2.report.power_recommendation.recommended_p2_kw >= ev_rec_p2
+
+    # F3: --placas-kwp sin --csv o fuera de rango -> exit 2 y hint correcto (no red).
+    r_f3 = runner.invoke(
+        app, ["luz", "--placas-kwp", "3.0", "--kwh-p1", "100", "--offline", "--json"]
+    )
+    assert r_f3.exit_code == 2
+    err_txt = (getattr(r_f3, "stderr", "") or "") + r_f3.output
+    assert "MISSING_CSV_FOR_SOLAR" in err_txt
+    assert "--csv" in err_txt
+    r_f3_rng = runner.invoke(
+        app, ["luz", "--csv", str(csv_path), "--placas-kwp", "150", "--offline", "--json"]
+    )
+    assert r_f3_rng.exit_code == 2
+
+    # F4 & F5: telco {} -> needs_input y mobile_lines acepta lista [50, 25].
+    t_empty = optimize_telco_bundle()
+    assert t_empty["status"] == "needs_input"
+    mf_telco = {m["field"] for m in t_empty["data"]["missing_fields"]}
+    assert {"min_fiber_mbps", "mobile_lines"} <= mf_telco
+
+    t_arr = optimize_telco_bundle(min_fiber_mbps=600, mobile_lines=[50, 25], offline=True)
+    assert t_arr["status"] == "ok"
+    t_bad = optimize_telco_bundle(mobile_lines=[])
+    assert t_bad["status"] == "error" and t_bad["error"]["code"] == "INVALID_INPUT"
+
+    async def _tools_bytes() -> int:
+        srv = create_mcp_server()
+        tools = await srv.list_tools()
+        return len(
+            json.dumps(
+                [t.to_mcp_tool().model_dump(mode="json", exclude_none=True) for t in tools],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+
+    assert asyncio.run(_tools_bytes()) <= 19_500
+
+    # F6: --pasando-por "A,B,C,D" rechazado con exit 2.
+    r_f6 = runner.invoke(app, ["ruta", "Madrid", "Palencia", "--pasando-por", "A,B,C,D", "--json"])
+    assert r_f6.exit_code == 2
+
+    # F8: describe "gas calefaccion" --compact declara payback como ["object", "null"].
+    r_f8 = runner.invoke(app, ["describe", "gas calefaccion", "--json", "--compact"])
+    assert r_f8.exit_code == 0, r_f8.output
+    f8_doc = json.loads(r_f8.output)
+    assert f8_doc["output_schema"]["properties"]["payback"]["type"] == ["object", "null"]
+
+    # F9: Etiqueta legible de territorio + aviso TUR en Canarias/Ceuta/Melilla.
+    r_f9 = runner.invoke(app, ["gas", "calefaccion", "--demo"])
+    assert r_f9.exit_code == 0, r_f9.output
+    assert "Península/Baleares" in r_f9.output
+    assert "PENINSULA_BALEARES" not in r_f9.output
+    can_out = compare_heating_systems(
+        gas_tariffs=load_curated_gas_catalog().tariffs,
+        electricity_tariffs=load_curated_catalog().tariffs,
+        surface_m2=Decimal("80"),
+        climate_zone="A",
+        postal_code="35001",
+    )
+    assert any("Canarias, Ceuta o Melilla" in w for w in can_out.warnings)

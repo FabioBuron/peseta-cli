@@ -1834,7 +1834,7 @@ def compare_heating_systems(
 def optimize_telco_bundle(
     demo: bool = False,
     min_fiber_mbps: int | str | None = None,
-    mobile_lines: str | None = None,
+    mobile_lines: str | list[int | str] | None = None,
     needs_landline: bool = False,
     requires_5g: bool = False,
     no_permanence_only: bool = False,
@@ -1878,12 +1878,88 @@ def optimize_telco_bundle(
             max_value=60,
         )
         int_top = normalize_int(top_n, field="top_n", min_value=1, max_value=20)
+        norm_mobile_lines: str | None = None
+        if isinstance(mobile_lines, list):
+            if not mobile_lines:
+                raise McpInputValidationError(
+                    field="mobile_lines",
+                    value=mobile_lines,
+                    message="'mobile_lines' no puede ser una lista vacía.",
+                    hint="Ejemplo: '50,25' o [50, 25].",
+                )
+            parts: list[str] = []
+            for item in mobile_lines:
+                if isinstance(item, bool):
+                    raise McpInputValidationError(
+                        field="mobile_lines",
+                        value=mobile_lines,
+                        message="Valor booleano no válido en 'mobile_lines'.",
+                        hint="Ejemplo: '50,25' o [50, 25].",
+                    )
+                token = str(item).strip()
+                if not token:
+                    raise McpInputValidationError(
+                        field="mobile_lines",
+                        value=mobile_lines,
+                        message="Elemento vacío en 'mobile_lines'.",
+                        hint="Ejemplo: '50,25' o [50, 25].",
+                    )
+                parts.append(token)
+            norm_mobile_lines = ",".join(parts)
+        elif isinstance(mobile_lines, str):
+            norm_mobile_lines = mobile_lines.strip() or None
+        elif mobile_lines is not None:
+            raise McpInputValidationError(
+                field="mobile_lines",
+                value=mobile_lines,
+                message="'mobile_lines' debe ser texto o lista de GB.",
+                hint="Ejemplo: '50,25' o [50, 25].",
+            )
+        if (
+            not demo
+            and int_fiber is None
+            and norm_mobile_lines is None
+            and not needs_landline
+            and not norm_stream
+            and dec_cur is None
+            and dec_pen is None
+            and int_rem is None
+        ):
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Faltan datos mínimos de fibra, líneas móviles o cuota actual para "
+                    "optimizar tu tarifa telco."
+                ),
+                already_known={},
+                missing_fields=[
+                    MissingFieldSpec(field="min_fiber_mbps", label="Fibra mínima (Mbps)"),
+                    MissingFieldSpec(
+                        field="mobile_lines", label="GB por línea móvil (ej. '50,25')"
+                    ),
+                    MissingFieldSpec(
+                        field="current_monthly_eur",
+                        label="Cuota mensual actual (EUR/mes)",
+                        required=False,
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Qué velocidad de fibra necesitas (o solo móvil)?",
+                    "¿Cuántas líneas móviles y cuántos GB por línea (ej. 50,25)?",
+                    "¿Cuánto pagas al mes ahora (opcional, para calcular ahorro)?",
+                ],
+                never_ask_for=["DNI/NIF", "IBAN", "número de teléfono", "dirección exacta"],
+                next_call_hint=NextCallHint(
+                    tool="optimize_telco_bundle",
+                    arguments={"min_fiber_mbps": 600, "mobile_lines": "50,25"},
+                ),
+            )
         if not demo and (dec_pen is not None or int_rem is not None) and dec_cur is None:
             known_telco: dict[str, Any] = {}
             if int_fiber is not None:
                 known_telco["min_fiber_mbps"] = int_fiber
-            if mobile_lines is not None and mobile_lines.strip():
-                known_telco["mobile_lines"] = mobile_lines.strip()
+            if norm_mobile_lines is not None:
+                known_telco["mobile_lines"] = norm_mobile_lines
             if needs_landline:
                 known_telco["needs_landline"] = needs_landline
             if norm_stream:
@@ -1927,9 +2003,7 @@ def optimize_telco_bundle(
         demo=demo,
         min_fiber_mbps=int_fiber if int_fiber is not None else 600,
         mobile_lines=(
-            parse_mobile_lines_spec(
-                mobile_lines if mobile_lines and mobile_lines.strip() else "50,100"
-            )
+            parse_mobile_lines_spec(norm_mobile_lines if norm_mobile_lines else "50,100")
             if not demo
             else None
         ),

@@ -359,6 +359,19 @@ def compare_heating_systems(
     ins_level = normalize_insulation_level(insulation)
     norm_current = normalize_heating_system(current_system) if current_system is not None else None
 
+    _max_dec = Decimal("10000000")
+    for _lbl, _val in (
+        ("--demanda-kwh-termicos", thermal_demand_kwh),
+        ("--m2", surface_m2),
+        ("--coste-cambio-eur", switch_cost_eur),
+        ("--rendimiento-gas", gas_efficiency),
+        ("--rendimiento-gasoleo", oil_efficiency),
+        ("--scop", scop),
+        ("--precio-gasoleo-c", heating_oil_price_eur_l),
+    ):
+        if _val is not None and (not _val.is_finite() or abs(_val) > _max_dec):
+            raise HeatingError(f"Valor numérico fuera de rango para {_lbl}.")
+
     if thermal_demand_kwh is None and surface_m2 is None:
         raise HeatingError(
             "Debes indicar la demanda térmica anual (--demanda-kwh-termicos) "
@@ -395,6 +408,11 @@ def compare_heating_systems(
 
     assumptions: list[str] = [*extra_assumptions]
     warnings: list[str] = [*extra_warnings]
+    if territory in ("CANARIAS", "CEUTA", "MELILLA"):
+        warnings.append(
+            "El gas natural canalizado (TUR) no está extendido de forma generalizada en "
+            "Canarias, Ceuta o Melilla; la fila de gas se muestra solo como referencia teórica."
+        )
 
     if thermal_demand_kwh is not None:
         demand_kwh = thermal_demand_kwh.quantize(_TWO_DP, rounding=ROUND_HALF_UP)

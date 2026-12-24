@@ -1092,6 +1092,12 @@ def run_electricity_simulation(
             opt_distributor = hourly_ds.distributor
             opt_obs_p1 = hourly_ds.observed_max_p1_kw
             opt_obs_p2 = hourly_ds.observed_max_p2_kw
+        if ev_projected_p2_kw is not None and ev_monthly_kwh_eff > Decimal("0"):
+            opt_obs_p2 = max(opt_obs_p2, ev_projected_p2_kw)
+            assumptions.append(
+                "La optimización de potencia P2 incorpora el pico nocturno EV simulado "
+                f"({ev_projected_p2_kw:.2f} kW)."
+            )
         power_optimization = optimize_contracted_power(
             current_p1_kw=p1_kw,
             current_p2_kw=p2_kw,

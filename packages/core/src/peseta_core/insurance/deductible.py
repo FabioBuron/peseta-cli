@@ -58,6 +58,16 @@ class InsuranceDeductibleAnalysisResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+_MAX_DECIMAL_INPUT = Decimal("10000000")
+
+
+def _validate_positive_bounded(value: Decimal, label: str) -> None:
+    if not value.is_finite() or value > _MAX_DECIMAL_INPUT:
+        raise InsuranceError(f"{label} debe ser un importe finito y realista (<= 10.000.000 EUR).")
+    if value <= _ZERO:
+        raise InsuranceError(f"{label} debe ser mayor que 0 EUR.")
+
+
 def analyze_insurance_deductible(
     *,
     comprehensive_premium_eur: Decimal,
@@ -68,16 +78,13 @@ def analyze_insurance_deductible(
     input_mode: Literal["demo", "manual"] = "manual",
 ) -> InsuranceDeductibleAnalysisResult:
     """Evalúa punto de equilibrio y escenarios 1/3/5 años con 0/1/2 partes culpables."""
-    if comprehensive_premium_eur <= _ZERO:
-        raise InsuranceError("La prima a todo riesgo sin franquicia debe ser mayor que 0 EUR.")
-    if deductible_premium_eur <= _ZERO:
-        raise InsuranceError("La prima a todo riesgo con franquicia debe ser mayor que 0 EUR.")
-    if deductible_amount_eur <= _ZERO:
-        raise InsuranceError("El importe de la franquicia debe ser mayor que 0 EUR.")
-    if third_party_premium_eur is not None and third_party_premium_eur <= _ZERO:
-        raise InsuranceError("La prima a terceros debe ser mayor que 0 EUR.")
-    if vehicle_market_value_eur is not None and vehicle_market_value_eur <= _ZERO:
-        raise InsuranceError("El valor venal del vehículo debe ser mayor que 0 EUR.")
+    _validate_positive_bounded(comprehensive_premium_eur, "La prima a todo riesgo sin franquicia")
+    _validate_positive_bounded(deductible_premium_eur, "La prima a todo riesgo con franquicia")
+    _validate_positive_bounded(deductible_amount_eur, "El importe de la franquicia")
+    if third_party_premium_eur is not None:
+        _validate_positive_bounded(third_party_premium_eur, "La prima a terceros")
+    if vehicle_market_value_eur is not None:
+        _validate_positive_bounded(vehicle_market_value_eur, "El valor venal del vehículo")
 
     comp_p = round_eur(comprehensive_premium_eur)
     ded_p = round_eur(deductible_premium_eur)
