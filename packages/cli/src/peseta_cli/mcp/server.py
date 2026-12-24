@@ -586,6 +586,13 @@ def analyze_electricity_csv(
     virtual_battery_fee_eur_month: float | str = 0.0,
     ev_monthly_km: float | str = 0.0,
     ev_consumption_kwh_100km: float | str | None = None,
+    ev_monthly_kwh: float | str = 0.0,
+    ev_charger_kw: float | str = 3.7,
+    solar_kwp: float | str = 0.0,
+    solar_zone: str | None = None,
+    surplus_price_eur_kwh: float | str | None = None,
+    solar_install_cost_eur: float | str | None = None,
+    solar_battery_kwh: float | str = 0.0,
     no_permanence_only: bool = False,
     include_local_offers: bool = False,
     offline: bool = False,
@@ -629,6 +636,41 @@ def analyze_electricity_csv(
             ev_consumption_kwh_100km,
             field="ev_consumption_kwh_100km",
             min_value=Decimal("0.1"),
+        )
+        dec_ev_kwh = normalize_decimal(
+            ev_monthly_kwh,
+            field="ev_monthly_kwh",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_charger = normalize_decimal(
+            ev_charger_kw,
+            field="ev_charger_kw",
+            min_value=Decimal("0.5"),
+            max_value=Decimal("22"),
+        )
+        dec_solar_kwp = normalize_decimal(
+            solar_kwp,
+            field="solar_kwp",
+            min_value=Decimal("0"),
+            max_value=Decimal("100"),
+        )
+        dec_surplus_px = normalize_decimal(
+            surplus_price_eur_kwh,
+            field="surplus_price_eur_kwh",
+            min_value=Decimal("0"),
+        )
+        dec_solar_cost = normalize_decimal(
+            solar_install_cost_eur,
+            field="solar_install_cost_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_bat_kwh = normalize_decimal(
+            solar_battery_kwh,
+            field="solar_battery_kwh",
+            min_value=Decimal("0"),
+            max_value=Decimal("200"),
         )
         if not csv_path or not csv_path.strip():
             return build_guidance_response(
@@ -695,6 +737,13 @@ def analyze_electricity_csv(
         cuota_bateria_virtual_eur_mes=dec_vb_fee or Decimal("0"),
         km_mensuales_ev=dec_ev_km or Decimal("0"),
         consumo_ev_kwh_100km=dec_ev_cons,
+        kwh_ev_mes=dec_ev_kwh or Decimal("0"),
+        potencia_cargador_kw=dec_charger or Decimal("3.7"),
+        placas_kwp=dec_solar_kwp or Decimal("0"),
+        zona_solar=solar_zone,
+        precio_excedente=dec_surplus_px,
+        coste_instalacion_solar_eur=dec_solar_cost,
+        bateria_solar_kwh=dec_bat_kwh or Decimal("0"),
         offline=offline,
         use_profile=use_profile,
     )
