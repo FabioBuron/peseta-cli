@@ -236,3 +236,23 @@ def test_tui_layout_clean_at_standard_sizes(size: tuple[int, int]) -> None:
             await pilot.press("q")
 
     asyncio.run(_run())
+
+
+def test_mcp_validation_error_redacts_pii_and_truncates() -> None:
+    """Los errores de validación MCP no deben reflejar PII ni payloads desmedidos."""
+    from peseta_cli.mcp.normalize import McpInputValidationError
+    from peseta_cli.mcp.server import _validation_error_dict
+
+    leak_email = "cliente.prueba@ejemplo.es"
+    exc = McpInputValidationError(
+        field="detail_level",
+        value=leak_email,
+        message=f"Valor inválido para 'detail_level': {leak_email!r}. " + ("x" * 300),
+        allowed_values=["compact", "full"],
+        hint=f"No uses {leak_email}. Usa 'compact' o 'full'.",
+    )
+    envelope = _validation_error_dict(exc)
+    raw_json = json.dumps(envelope, ensure_ascii=False)
+    assert leak_email not in raw_json
+    assert len(envelope["error"]["message"]) <= 240
+    assert len(envelope["error"]["hint"]) <= 240

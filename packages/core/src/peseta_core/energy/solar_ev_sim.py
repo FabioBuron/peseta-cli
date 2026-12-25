@@ -807,6 +807,7 @@ def simulate_solar_self_consumption(
         proj_soc = _ZERO
         proj_direct_sav_raw = _ZERO
         proj_surplus_comp_raw = _ZERO
+        proj_raw_surplus_vb = _ZERO
         is_vb = virtual_battery and tariff.mode != "pvpc"
 
         for month in range(1, 13):
@@ -868,11 +869,13 @@ def simulate_solar_self_consumption(
             m_grid_energy_raw = max(_ZERO, m_base_energy_raw - m_direct_sav_raw)
             m_raw_surplus = round_eur(m_exported * eff_surplus_price)
             if is_vb:
-                proj_surplus_comp_raw += max(
-                    _ZERO, m_raw_surplus - round_eur(virtual_battery_fee_eur_month)
-                )
+                proj_raw_surplus_vb += m_raw_surplus
             else:
                 proj_surplus_comp_raw += min(m_raw_surplus, round_eur(m_grid_energy_raw))
+
+        if is_vb:
+            annual_vb_fee = round_eur(virtual_battery_fee_eur_month * Decimal("12"))
+            proj_surplus_comp_raw = max(_ZERO, proj_raw_surplus_vb - annual_vb_fee)
 
         annual_savings = round_eur(
             round_eur(proj_direct_sav_raw * tax_mult) + round_eur(proj_surplus_comp_raw * tax_mult)

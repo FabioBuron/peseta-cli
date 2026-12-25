@@ -645,3 +645,61 @@ def test_markdown_report_uses_human_territory_labels(
     md = render_markdown_report(electricity=elec_out, gas=gas_out)
     assert f"· {expected_label})" in md
     assert "PENINSULA_BALEARES" not in md
+
+
+def test_redactor_unicode_dotless_i_long_s_regression() -> None:
+    """U+0131/U+017F/U+212A no deben romper la detección de emails/PII en el fast-path."""
+    s1 = "nifa@b.es\u017fdniES0021000000000001ABCD"
+    s2 = "a@b.es\u0131x1234567lk"
+    assert contains_pii(s1) is True
+    assert "a@b.es" not in redact_pii(s2).redacted_text
+
+
+def test_solar_projection_virtual_battery_carries_credit_across_months() -> None:
+    """La batería virtual proyectada a 12 meses acumula excedentes antes de descontar cuota."""
+    tariff = ElectricityTariff(
+        offer_id="vb-test",
+        marketer="Demo",
+        tariff_name="BV Fija",
+        mode="three_periods",
+        power_p1_eur_kw_year=Decimal("26.00"),
+        power_p2_eur_kw_year=Decimal("0.80"),
+        energy_p1_eur_kwh=Decimal("0.18"),
+        energy_p2_eur_kwh=Decimal("0.14"),
+        energy_p3_eur_kwh=Decimal("0.10"),
+        surplus_compensation_eur_kwh=Decimal("0.08"),
+    )
+
+    def _build_points(start: datetime, days: int) -> list[HourlyConsumptionPoint]:
+        out: list[HourlyConsumptionPoint] = []
+        for h in range(days * 24):
+            dt = start + timedelta(hours=h)
+            hr = dt.astimezone(MADRID_TZ).hour
+            kwh = Decimal("0.20") if 10 <= hr <= 16 else Decimal("0.50")
+            out.append(HourlyConsumptionPoint(ts_utc=dt, kwh=kwh))
+        return out
+
+    sim_year = simulate_solar_self_consumption(
+        _build_points(datetime(2025, 1, 1, 0, 0, tzinfo=UTC), 365),
+        installed_kwp=Decimal("5.0"),
+        tariff=tariff,
+        territory="PENINSULA_BALEARES",
+        solar_zone="III",
+        virtual_battery=True,
+        virtual_battery_fee_eur_month=Decimal("10.00"),
+    )
+    sim_week = simulate_solar_self_consumption(
+        _build_points(datetime(2025, 6, 9, 0, 0, tzinfo=UTC), 7),
+        installed_kwp=Decimal("5.0"),
+        tariff=tariff,
+        territory="PENINSULA_BALEARES",
+        solar_zone="III",
+        virtual_battery=True,
+        virtual_battery_fee_eur_month=Decimal("10.00"),
+    )
+    err_pct = abs(
+        (sim_week.annual_savings_eur - sim_year.annual_savings_eur) / sim_year.annual_savings_eur
+    ) * Decimal("100")
+    assert err_pct < Decimal("5.0"), (
+        f"BV err={err_pct:.2f}% ({sim_week.annual_savings_eur} vs {sim_year.annual_savings_eur})"
+    )

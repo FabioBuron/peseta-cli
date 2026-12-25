@@ -313,7 +313,12 @@ def _iter_candidate_patterns(
 ]:
     """Selecciona únicamente los regexes con posibilidad matemática de coincidir."""
     upper = cleaned.upper()
-    if len(upper) != len(cleaned):
+    if (
+        len(upper) != len(cleaned)
+        or "\u0131" in cleaned
+        or "\u017f" in cleaned
+        or "\u212a" in cleaned
+    ):
         return cleaned, list(_PATTERNS)
     active: list[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None]] = []
     if "ES" in upper and _ES_PRE_RE.search(upper) is not None:
