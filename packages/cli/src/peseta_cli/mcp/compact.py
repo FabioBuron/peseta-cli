@@ -142,6 +142,10 @@ def compact_report_markdown(markdown: str) -> str:
     current_heading: str | None = None
     current_body: list[str] = []
     in_kept_table = False
+    in_metadata = False
+    in_assumptions = False
+    section_bullets = 0
+    max_bullets_per_section = 3
 
     def _flush() -> None:
         if current_heading is None:
@@ -157,19 +161,33 @@ def compact_report_markdown(markdown: str) -> str:
             current_heading = line
             current_body = []
             in_kept_table = True
+            in_metadata = False
+            in_assumptions = False
+            section_bullets = 0
             continue
         if stripped.startswith("## "):
             _flush()
             current_heading = line
             current_body = []
-            in_kept_table = stripped.startswith("## Resumen") or stripped.startswith("## Metadatos")
+            in_metadata = stripped.startswith("## Metadatos")
+            in_kept_table = stripped.startswith("## Resumen") or in_metadata
+            in_assumptions = False
+            section_bullets = 0
+            continue
+        if in_metadata and stripped.startswith("**Supuestos aplicados"):
+            in_assumptions = True
+            continue
+        if in_assumptions:
             continue
         if in_kept_table:
             current_body.append(line)
             continue
-        if stripped.startswith(
-            ("- ", "* ", "> ", "**Ahorro", "**Total", "**Mejor", "**Recomendación")
-        ):
+        if stripped.startswith(("- ", "* ")):
+            if section_bullets < max_bullets_per_section:
+                current_body.append(line)
+                section_bullets += 1
+            continue
+        if stripped.startswith(("> ", "**Ahorro", "**Total", "**Mejor", "**Recomendación")):
             current_body.append(line)
     _flush()
 
@@ -327,26 +345,56 @@ def compact_ev_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[
     return trimmed, trimmed.assumptions, trimmed.warnings
 
 
+def _slim_telco_combo(combo: Any) -> Any:
+    """Elimina notas duplicadas entre fiber_offer y combo en modo compact."""
+    fiber_offer = getattr(combo, "fiber_offer", None)
+    if fiber_offer is None:
+        return combo
+    combo_notes = list(getattr(combo, "notes", ()))
+    fiber_notes = getattr(fiber_offer, "notes", None)
+    if isinstance(fiber_notes, str) and fiber_notes and fiber_notes in combo_notes:
+        return combo.model_copy(
+            update={"fiber_offer": fiber_offer.model_copy(update={"notes": ""})}
+        )
+    return combo
+
+
 def compact_telco(out: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
-    """Recorta combinaciones telco en compact evitando duplicar best_overall."""
+    """Recorta combinaciones telco duplicadas en compact manteniendo esquema válido."""
     assumptions = clean_mcp_texts(list(out.assumptions))
     warnings = clean_mcp_texts(list(out.warnings))
     if detail_level == "full":
         full_out = out.model_copy(update={"assumptions": assumptions, "warnings": warnings})
         return full_out, assumptions, warnings
     best_id = out.best_overall.combo_id
-    alt_combos = [c for c in out.top_combinations if c.combo_id != best_id][:2]
+    excluded_ids: set[str] = {best_id}
+    best_single = out.best_single_operator
+    if best_single is not None and best_single.combo_id == best_id:
+        best_single = None
+    elif best_single is not None:
+        excluded_ids.add(best_single.combo_id)
+    best_split = out.best_split
+    if best_split is not None and best_split.combo_id == best_id:
+        best_split = None
+    elif best_split is not None:
+        excluded_ids.add(best_split.combo_id)
+
+    alt_limit = 0 if (best_single is not None or best_split is not None) else 2
+    alt_combos = [
+        _slim_telco_combo(c) for c in out.top_combinations if c.combo_id not in excluded_ids
+    ][:alt_limit]
+    env_assumptions = dedupe_texts(assumptions, limit=4)
+    env_warnings = dedupe_texts(warnings, limit=4)
     update: dict[str, Any] = {
+        "best_overall": _slim_telco_combo(out.best_overall),
+        "best_single_operator": _slim_telco_combo(best_single) if best_single is not None else None,
+        "best_split": _slim_telco_combo(best_split) if best_split is not None else None,
         "top_combinations": alt_combos,
-        "assumptions": dedupe_texts(assumptions, limit=4),
-        "warnings": dedupe_texts(warnings, limit=4),
+        "assumptions": [],
+        "warnings": [],
     }
-    if out.best_single_operator is not None and out.best_single_operator.combo_id == best_id:
-        update["best_single_operator"] = None
-    if out.best_split is not None and out.best_split.combo_id == best_id:
-        update["best_split"] = None
     trimmed = out.model_copy(update=update)
-    return trimmed, trimmed.assumptions, trimmed.warnings
+    return trimmed, env_assumptions, env_warnings
 
 
 def compact_insurance_audit(
@@ -626,6 +674,46 @@ def compact_heating(
         clean_mcp_texts(out.assumptions, limit=4),
         clean_mcp_texts(out.warnings, limit=4),
     )
+
+
+def compact_heating_payload(out: Any) -> dict[str, Any]:
+    """Serializa la comparativa de calefacción compacta sin campos ni metadatos duplicados."""
+    systems_compact = [
+        {
+            "rank": s.rank,
+            "system_id": s.system_id,
+            "system_name": s.system_name,
+            "tariff_label": s.tariff_label,
+            "total_annual_eur": str(s.total_annual_eur),
+            "cost_per_kwh_thermal_eur": str(s.cost_per_kwh_thermal_eur),
+            **(
+                {"annual_savings_vs_current_eur": str(s.annual_savings_vs_current_eur)}
+                if s.annual_savings_vs_current_eur is not None
+                else {}
+            ),
+            **({"payback_years": str(s.payback_years)} if s.payback_years is not None else {}),
+        }
+        for s in out.systems
+    ]
+    payload: dict[str, Any] = {
+        "territory": out.territory,
+        "climate_zone": out.climate_zone,
+        "surface_m2": str(out.surface_m2) if out.surface_m2 is not None else None,
+        "thermal_demand_kwh": str(out.thermal_demand_kwh),
+        "inferred_gas_toll": out.inferred_gas_toll,
+        "cheapest_system_id": out.cheapest_system.system_id,
+        "cheapest_annual_eur": str(out.cheapest_system.total_annual_eur),
+        "systems": systems_compact,
+    }
+    if out.payback is not None:
+        pb = out.payback
+        payload["payback"] = {
+            "current_system": pb.current_system,
+            "recommended_system": pb.recommended_system,
+            "annual_savings_eur": str(pb.annual_savings_eur),
+            **({"payback_years": str(pb.payback_years)} if pb.payback_years is not None else {}),
+        }
+    return {k: v for k, v in payload.items() if v is not None}
 
 
 def summarize_heating(out: Any) -> str:

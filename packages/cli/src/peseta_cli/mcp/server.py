@@ -27,6 +27,7 @@ from peseta_cli.mcp.compact import (
     compact_fuel_route,
     compact_gas,
     compact_heating,
+    compact_heating_payload,
     compact_insurance_audit,
     compact_insurance_deductible,
     compact_insurance_renewal,
@@ -151,9 +152,10 @@ def _inspect_maps_url_for_guidance(maps_url: str) -> tuple[dict[str, Any], bool,
 
 
 def _validation_error_dict(exc: McpInputValidationError) -> dict[str, Any]:
+    code = "INVALID_DETAIL_LEVEL" if exc.field == "detail_level" else "INVALID_INPUT"
     return (
         build_error_response(
-            code="INVALID_INPUT",
+            code=code,
             message=exc.message,
             hint=exc.hint,
             source="mcp_input_validation",
@@ -348,17 +350,46 @@ def _configure_stderr_logging() -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
-def _normalize_detail_level(raw: str | None) -> DetailLevel:
-    if raw is None or raw.strip().lower() == "compact":
+def _normalize_detail_level(raw: Any) -> DetailLevel:
+    if raw is None:
         return "compact"
-    if raw.strip().lower() == "full":
-        return "full"
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned == "compact":
+            return "compact"
+        if cleaned == "full":
+            return "full"
     raise McpInputValidationError(
         field="detail_level",
         value=raw,
         message=f"detail_level inválido: {raw!r}.",
         allowed_values=["compact", "full"],
-        hint="Usa 'compact' (resumen + Top-3) o 'full' (payload íntegro).",
+        hint="Usa 'compact' o 'full'.",
+    )
+
+
+def _normalize_enum_arg(
+    raw: Any,
+    *,
+    field: str,
+    allowed: tuple[str, ...],
+    hint: str | None = None,
+) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned:
+            return None
+        if cleaned in allowed:
+            return cleaned
+    allowed_list = list(allowed)
+    raise McpInputValidationError(
+        field=field,
+        value=raw,
+        message=f"Valor inválido para '{field}': {raw!r}.",
+        allowed_values=allowed_list,
+        hint=hint or f"Valores permitidos: {', '.join(repr(v) for v in allowed_list)}.",
     )
 
 
@@ -387,7 +418,7 @@ def simulate_electricity_20td(
     ev_consumption_kwh_100km: float | str | None = None,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Compara tarifas eléctricas 2.0TD y potencia óptima P1/P2 (sin PII)."""
     try:
@@ -599,7 +630,7 @@ def analyze_electricity_csv(
     include_local_offers: bool = False,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Analiza CSV horario/cuartohorario (Datadis, i-DE, e-distribución, UFD; descarta CUPS)."""
     try:
@@ -816,7 +847,7 @@ def optimize_fuel_route(
     verify_detour: bool = False,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Optimiza paradas de repostaje en ruta (ciudad, lat,lon o enlace Google/Apple Maps)."""
     try:
@@ -1110,7 +1141,7 @@ def find_nearby_fuel(
     top_n: int = 5,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Busca gasolineras cercanas con descuentos de marca y coste neto de desvío."""
     from peseta_core.fuel import MapUrlParseError, NearbyFuelResult
@@ -1269,7 +1300,7 @@ def optimize_ev_route(
     verify_detour: bool = False,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Optimiza ruta eléctrica EV (paradas DC con curva de carga y enlaces Maps)."""
     try:
@@ -1504,7 +1535,7 @@ def audit_insurance_policies(
     line_of_business: str = "AUTO",
     provider: str | None = None,
     model: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Audita póliza PDF actual frente a 1-3 presupuestos con citas y art. 22 LCS."""
     try:
@@ -1588,7 +1619,7 @@ def simulate_gas_tur(
     include_local_offers: bool = False,
     offline: bool = False,
     profile_mode: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Simula tarifas de Gas Natural (QR CNMC, RL.1/RL.2/RL.3, TUR BOE e IEH)."""
     from peseta_core.gas import GasError, GasSimulationOutput
@@ -1724,7 +1755,7 @@ def compare_heating_systems(
     postal_code: str | None = None,
     territory: str | None = None,
     offline: bool = False,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Compara coste anual y payback de calefacción (gas, aerotermia, eléctrico, gasóleo C)."""
     from peseta_core.gas import HeatingComparisonOutput
@@ -1817,6 +1848,19 @@ def compare_heating_systems(
     )
     data_out, assumptions, warnings = compact_heating(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    if dl == "compact":
+        return McpToolResponse[dict[str, Any]](
+            data=compact_heating_payload(data_out),
+            data_freshness=out.data_freshness,
+            source=out.source,
+            degraded_mode=out.degraded_mode,
+            taxes_included=True,
+            assumptions=assumptions,
+            warnings=warnings,
+            status=status,
+            agent_summary=summarize_heating(out),
+            detail_level=dl,
+        ).to_safe_dict(exclude_none=True)
     return McpToolResponse[HeatingComparisonOutput](
         data=data_out,
         data_freshness=out.data_freshness,
@@ -1850,7 +1894,7 @@ def optimize_telco_bundle(
     fixed_penalty: bool = False,
     top_n: int = 5,
     offline: bool = False,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Optimiza fibra, fijo, móvil, streaming y cálculo de permanencia en España."""
     try:
@@ -2046,7 +2090,7 @@ def analyze_insurance_deductible(
     deductible_amount_eur: float | str | None = None,
     third_party_premium_eur: float | str | None = None,
     vehicle_market_value_eur: float | str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Compara todo riesgo, franquicia y terceros (equilibrio y escenarios 1/3/5 años)."""
     from peseta_core.insurance import InsuranceDeductibleAnalysisResult
@@ -2166,7 +2210,7 @@ def compare_insurance_renewals(
     line_of_business: str = "auto",
     reference_date: str | None = None,
     notice_date: str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Compara renovación (.pdf/.json) frente a la póliza anterior (art. 22 LCS)."""
     try:
@@ -2515,7 +2559,7 @@ def reset_user_profile() -> dict[str, Any]:
 
 def generate_executive_report(
     demo: bool = False,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Consolida informe ejecutivo anual desde SQLite (o demo=True) sin PII."""
     try:
@@ -2560,12 +2604,17 @@ def analyze_mortgage_bonuses(
     plazo_meses: int | str | None = None,
     tin_sin_bonificar_pct: float | str | None = None,
     productos: list[str] | None = None,
-    estado_actual: Literal["bonificada", "sin_bonificar"] | None = None,
-    detail_level: DetailLevel = "compact",
+    estado_actual: str | None = None,
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Evalúa bonificaciones (productos: ['nombre:coste_banco:coste_libre:dto_tin'])."""
     try:
         dl = _normalize_detail_level(detail_level)
+        norm_estado = _normalize_enum_arg(
+            estado_actual,
+            field="estado_actual",
+            allowed=("bonificada", "sin_bonificar"),
+        )
         dec_cap = normalize_decimal(
             capital_eur,
             field="capital_eur",
@@ -2586,7 +2635,7 @@ def analyze_mortgage_bonuses(
                     "capital_eur": float(dec_cap) if dec_cap is not None else None,
                     "plazo_meses": int_plazo,
                     "tin_sin_bonificar_pct": float(dec_tin) if dec_tin is not None else None,
-                    "estado_actual": estado_actual,
+                    "estado_actual": norm_estado,
                 }.items()
                 if v is not None
             }
@@ -2654,7 +2703,7 @@ def analyze_mortgage_bonuses(
         plazo_meses=int_plazo,
         tin_sin_bonificar_pct=dec_tin,
         product_specs=productos or [],
-        current_status=estado_actual or "bonificada",
+        current_status=cast("Literal['bonificada', 'sin_bonificar']", norm_estado or "bonificada"),
     )
     data_out, assumptions, warnings = compact_mortgage_bonuses(res, detail_level=dl)
     return McpToolResponse[MortgageBonusAnalysisResult](
@@ -2677,15 +2726,20 @@ def simulate_mortgage_prepayment(
     tin_pct: float | str | None = None,
     plazo_meses: int | str | None = None,
     importe_amortizar_eur: float | str | None = None,
-    tipo_hipoteca: Literal["variable", "fija"] | None = None,
+    tipo_hipoteca: str | None = None,
     anios_transcurridos: int | str = 3,
     comision_pct: float | str | None = None,
     rendimiento_alternativo_pct: float | str | None = None,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Simula amortización parcial (cuota vs plazo, LCCI 5/2019 e IRPF)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        norm_tipo_hip = _normalize_enum_arg(
+            tipo_hipoteca,
+            field="tipo_hipoteca",
+            allowed=("variable", "fija"),
+        )
         dec_cap = normalize_decimal(
             capital_pendiente_eur,
             field="capital_pendiente_eur",
@@ -2724,7 +2778,7 @@ def simulate_mortgage_prepayment(
                     "tin_pct": float(dec_tin) if dec_tin is not None else None,
                     "plazo_meses": int_plazo,
                     "importe_amortizar_eur": float(dec_imp) if dec_imp is not None else None,
-                    "tipo_hipoteca": tipo_hipoteca,
+                    "tipo_hipoteca": norm_tipo_hip,
                 }.items()
                 if v is not None
             }
@@ -2795,7 +2849,7 @@ def simulate_mortgage_prepayment(
         tin_pct=dec_tin,
         plazo_meses=int_plazo,
         importe_amortizar_eur=dec_imp,
-        tipo_hipoteca=tipo_hipoteca or "variable",
+        tipo_hipoteca=cast("Literal['variable', 'fija']", norm_tipo_hip or "variable"),
         anios_transcurridos=int_anios if int_anios is not None else 3,
         comision_pct=dec_com,
         rendimiento_alternativo_pct=dec_rend,
@@ -2821,10 +2875,10 @@ def compare_mortgage_switch(
     demo: bool = False,
     capital_pendiente_eur: float | str | None = None,
     plazo_meses: int | str | None = None,
-    modalidad_actual: Literal["variable", "fija"] | None = None,
+    modalidad_actual: str | None = None,
     tin_actual_pct: float | str | None = None,
     diferencial_actual_pct: float | str | None = None,
-    nueva_modalidad: Literal["fija", "mixta", "variable"] | None = None,
+    nueva_modalidad: str | None = None,
     nuevo_tin_pct: float | str | None = None,
     anios_fijos: int | str = 0,
     nuevo_diferencial_pct: float | str | None = None,
@@ -2834,11 +2888,21 @@ def compare_mortgage_switch(
     comision_cambio_pct: float | str | None = None,
     otros_gastos_eur: float | str = 0.0,
     offline: bool = False,
-    detail_level: DetailLevel = "compact",
+    detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Compara subrogación o novación hipotecaria con Euríbor 12M oficial (BdE)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        norm_mod_actual = _normalize_enum_arg(
+            modalidad_actual,
+            field="modalidad_actual",
+            allowed=("variable", "fija"),
+        )
+        norm_mod_nueva = _normalize_enum_arg(
+            nueva_modalidad,
+            field="nueva_modalidad",
+            allowed=("fija", "mixta", "variable"),
+        )
         dec_cap = normalize_decimal(
             capital_pendiente_eur,
             field="capital_pendiente_eur",
@@ -2892,8 +2956,8 @@ def compare_mortgage_switch(
                 for k, v in {
                     "capital_pendiente_eur": float(dec_cap) if dec_cap is not None else None,
                     "plazo_meses": int_plazo,
-                    "modalidad_actual": modalidad_actual,
-                    "nueva_modalidad": nueva_modalidad,
+                    "modalidad_actual": norm_mod_actual,
+                    "nueva_modalidad": norm_mod_nueva,
                 }.items()
                 if v is not None
             }
@@ -2941,10 +3005,10 @@ def compare_mortgage_switch(
         demo=demo,
         capital_pendiente_eur=dec_cap,
         plazo_meses=int_plazo,
-        current_modality=modalidad_actual or "variable",
+        current_modality=cast("Literal['variable', 'fija']", norm_mod_actual or "variable"),
         current_tin_pct=dec_tin_act,
         current_spread_pct=dec_dif_act,
-        new_modality=nueva_modalidad or "fija",
+        new_modality=cast("Literal['fija', 'mixta', 'variable']", norm_mod_nueva or "fija"),
         new_tin_pct=dec_new_tin,
         new_fixed_years=int_fijos if int_fijos is not None else 0,
         new_post_fixed_spread_pct=dec_new_dif,
