@@ -154,6 +154,70 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         None,
     ),
 )
+# Equivalentes sin IGNORECASE sobre texto en mayúsculas (solo cuando len(upper) == len(text))
+_PATTERNS_UPPER: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None], ...] = (
+    (
+        "IBAN",
+        re.compile(r"(?<![A-Z0-9])ES(?:[\s.-]{0,8}\d){22}(?![A-Z0-9])"),
+        is_valid_spanish_iban,
+    ),
+    (
+        "CUPS",
+        re.compile(
+            r"(?<![A-Z0-9])ES(?:[\s.-]{0,3}\d){16}[\s.-]{0,3}"
+            r"[A-Z]{2}(?:[\s.-]{0,3}[0-9][A-Z])?(?![A-Z0-9])"
+        ),
+        is_valid_cups,
+    ),
+    (
+        "EMAIL",
+        re.compile(
+            r"(?<![A-Z0-9._%+-])[A-Z0-9_%+-]+(?:\.[A-Z0-9_%+-]+)*"
+            r"\s*@\s*[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9_-])"
+        ),
+        None,
+    ),
+    (
+        "DNI_NIE",
+        re.compile(
+            r"(?:(?<![A-Z0-9])|(?<=DNI)|(?<=NIF)|(?<=NIE))"
+            r"(?:[0-9XYZ](?:[\s-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}|[XYZ][\s.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
+            r"[\s.-]?[A-Z](?![A-Z0-9])"
+        ),
+        is_valid_dni_nie,
+    ),
+    (
+        "CIF",
+        re.compile(
+            r"(?:(?<![A-Z0-9])|(?<=CIF))"
+            r"[ABCDEFGHJNPQRSUVW](?:(?:[\s-]?\d){7}|[\s.-]?\d{2}\.\d{3}\.\d{2}[\s.-]?|\.\d{3}\.\d{4})"
+            r"[\s.-]?[0-9A-J](?![A-Z0-9])"
+        ),
+        is_valid_cif,
+    ),
+    (
+        "MATRICULA",
+        re.compile(
+            rf"(?<![A-Z0-9])(?:\d{{4}}[\s.-]?[BCDFGHJKLMNPRSTVWXYZ]{{3}}"
+            rf"|(?:{_PROVINCE_ALT})[\s.-]\d{{4}}[\s.-][A-Z]{{1,2}})(?![A-Z0-9])"
+        ),
+        is_valid_spanish_plate,
+    ),
+    (
+        "TELEFONO",
+        re.compile(
+            r"(?<![\d.,])(?:\(\s*(?:\+34|0034)\s*\)\s*|(?:\+34|0034)[\s.-]?)?"
+            r"(?:[6789]\d{2}[\s.-]?\d{3}[\s.-]?\d{3}|[6789]\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2})"
+            r"(?!\d|[.,]\d)"
+        ),
+        None,
+    ),
+)
+# Pre-filtros exactos (condiciones necesarias matemáticas, 0 pérdida de recall)
+_ES_PRE_RE = re.compile(r"ES[\s.-]{0,8}\d")
+_DIG_ALPHA_PRE_RE = re.compile(r"\d[\s.-]?[A-Z]")
+_CIF_PRE_RE = re.compile(r"[ABCDEFGHJNPQRSUVW][\s.-]?\d[\s.-]?\d")
+_TEL_PRE_RE = re.compile(r"[6789]\d{2}[\s.-]?\d{2}")
 _NON_DIGIT_RE = re.compile(r"\D")
 _INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 _INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
@@ -241,27 +305,61 @@ def _canonical_key(entity_type: PiiEntityType, raw_value: str) -> str:
     return normalize_identifier(raw_value)
 
 
+def _iter_candidate_patterns(
+    cleaned: str,
+) -> tuple[
+    str,
+    list[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None]],
+]:
+    """Selecciona únicamente los regexes con posibilidad matemática de coincidir."""
+    upper = cleaned.upper()
+    if len(upper) != len(cleaned):
+        return cleaned, list(_PATTERNS)
+    active: list[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | None]] = []
+    if "ES" in upper and _ES_PRE_RE.search(upper) is not None:
+        active.append(_PATTERNS_UPPER[0])  # IBAN
+        active.append(_PATTERNS_UPPER[1])  # CUPS
+    if "@" in upper:
+        active.append(_PATTERNS_UPPER[2])  # EMAIL
+    has_dig_alpha = _DIG_ALPHA_PRE_RE.search(upper) is not None
+    if has_dig_alpha:
+        active.append(_PATTERNS_UPPER[3])  # DNI_NIE
+    if _CIF_PRE_RE.search(upper) is not None:
+        active.append(_PATTERNS_UPPER[4])  # CIF
+    if has_dig_alpha:
+        active.append(_PATTERNS_UPPER[5])  # MATRICULA
+    if _TEL_PRE_RE.search(upper) is not None:
+        active.append(_PATTERNS_UPPER[6])  # TELEFONO
+    return upper, active
+
+
 def redact_pii(text: str) -> RedactionResult:
     """Detecta y sustituye PII española por placeholders deterministas."""
     if not text:
         return RedactionResult(redacted_text=text)
     cleaned = _strip_invisible(text)
+    scan_text, active_patterns = _iter_candidate_patterns(cleaned)
+    if not active_patterns:
+        return RedactionResult(redacted_text=cleaned)
 
     occupied: list[tuple[int, int]] = []
     raw_matches: list[tuple[int, int, PiiEntityType, str]] = []
 
-    for entity_type, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(cleaned):
+    for entity_type, pattern, validator in active_patterns:
+        for match in pattern.finditer(scan_text):
             start, end = match.span()
             if _overlaps(start, end, occupied):
                 continue
-            raw_value = match.group(0)
+            raw_value = cleaned[start:end]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
             if validator is not None and not validator(raw_value):
                 continue
             occupied.append((start, end))
             raw_matches.append((start, end, entity_type, raw_value))
+
+    if not raw_matches:
+        return RedactionResult(redacted_text=cleaned)
 
     raw_matches.sort(key=lambda item: item[0])
 
@@ -308,9 +406,10 @@ def contains_pii(text: str) -> bool:
     if not text:
         return False
     cleaned = _strip_invisible(text)
-    for entity_type, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(cleaned):
-            raw_value = match.group(0)
+    scan_text, active_patterns = _iter_candidate_patterns(cleaned)
+    for entity_type, pattern, validator in active_patterns:
+        for match in pattern.finditer(scan_text):
+            raw_value = cleaned[match.start() : match.end()]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
             if validator is None or validator(raw_value):
@@ -323,17 +422,21 @@ def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
     if not text:
         return text
     cleaned = _strip_invisible(text)
+    scan_text, active_patterns = _iter_candidate_patterns(cleaned)
+    if not active_patterns:
+        return text
 
     occupied: list[tuple[int, int]] = []
     found_types: set[PiiEntityType] = set()
-    for entity_type, pattern, validator in _PATTERNS:
-        for match in pattern.finditer(cleaned):
+    for entity_type, pattern, validator in active_patterns:
+        for match in pattern.finditer(scan_text):
             start, end = match.span()
             if occupied and _overlaps(start, end, occupied):
                 continue
-            if validator is not None and not validator(match.group(0)):
+            raw_value = cleaned[start:end]
+            if validator is not None and not validator(raw_value):
                 continue
-            if entity_type == "EMAIL" and _is_allowlisted_corporate_email(match.group(0)):
+            if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
             occupied.append((start, end))
             found_types.add(entity_type)

@@ -47,14 +47,26 @@ def _downsample_corridor_stations(
     candidates: Sequence[StationCandidate],
     *,
     max_candidates: int = _MAX_DP_CANDIDATES,
+    consumption_l_per_100km: Decimal | None = None,
+    ref_liters: Decimal = Decimal("40.0"),
+    time_value_eur_h: Decimal = Decimal("0.00"),
 ) -> list[StationCandidate]:
-    """Conserva cobertura completa del corredor priorizando baratas y mínimo desvío por tramo."""
+    """Conserva cobertura completa del corredor priorizando menor coste neto efectivo y desvío."""
     ordered = sorted(
         candidates,
         key=lambda c: (c.distance_from_origin_km, c.extra_km, c.price_eur_l, c.station_id),
     )
     if len(ordered) <= max_candidates:
         return ordered
+
+    c_per_km = float(consumption_l_per_100km) / 100.0 if consumption_l_per_100km else 0.07
+    ref_l = float(ref_liters) if ref_liters > Decimal("0") else 40.0
+    vt_per_min = float(time_value_eur_h) / 60.0
+
+    def _eff_net_cost(c: StationCandidate) -> tuple[float, float, str]:
+        p = float(c.price_eur_l)
+        cost = (ref_l + float(c.extra_km) * c_per_km) * p + float(c.extra_min) * vt_per_min
+        return (cost, float(c.extra_km), c.station_id)
 
     buckets: dict[int, list[StationCandidate]] = {}
     for cand in ordered:
@@ -63,12 +75,12 @@ def _downsample_corridor_stations(
 
     ranked_buckets: dict[int, list[StationCandidate]] = {}
     for b_idx, items in buckets.items():
-        by_price = sorted(items, key=lambda c: (c.price_eur_l, c.extra_km, c.station_id))
+        by_eff_cost = sorted(items, key=_eff_net_cost)
         by_detour = sorted(items, key=lambda c: (c.extra_km, c.price_eur_l, c.station_id))
         picked_ids: set[str] = set()
         b_order: list[StationCandidate] = []
-        # Primero las 3 más baratas + 1 de mínimo desvío, luego el resto por precio
-        for cand in (*by_price[:3], *by_detour[:1], *by_price[3:]):
+        # Primero las 3 de menor coste neto efectivo + 1 de mínimo desvío, luego el resto
+        for cand in (*by_eff_cost[:3], *by_detour[:1], *by_eff_cost[3:]):
             if cand.station_id not in picked_ids:
                 picked_ids.add(cand.station_id)
                 b_order.append(cand)
@@ -97,6 +109,29 @@ def _downsample_corridor_stations(
     return selected
 
 
+def _score_stop_decimal(
+    *,
+    cand: StationCandidate,
+    liters_for_cost: Decimal,
+    consumption_l_per_100km: Decimal,
+    time_value_eur_h: Decimal,
+    multistop_tank_mode: bool,
+    refuel_time_min: Decimal | None = None,
+) -> Decimal:
+    """Calcula exactamente `net_cost_eur` en Decimal sin construir Pydantic ni URLs."""
+    refuel_cost_eur = round_eur(liters_for_cost * cand.price_eur_l)
+    if multistop_tank_mode:
+        eff_stop_min = refuel_time_min if refuel_time_min is not None else _REFUEL_STOP_MIN
+        time_penalty_eur = round_eur(((cand.extra_min + eff_stop_min) / _SIXTY) * time_value_eur_h)
+        return refuel_cost_eur + time_penalty_eur
+    detour_fuel_l = ((cand.extra_km / _HUNDRED) * consumption_l_per_100km).quantize(
+        _LITERS_QUANT, rounding=ROUND_HALF_UP
+    )
+    detour_fuel_cost_eur = round_eur(detour_fuel_l * cand.price_eur_l)
+    time_penalty_eur = round_eur((cand.extra_min / _SIXTY) * time_value_eur_h)
+    return refuel_cost_eur + detour_fuel_cost_eur + time_penalty_eur
+
+
 def _build_ranked_stop(
     *,
     rank: int,
@@ -114,6 +149,8 @@ def _build_ranked_stop(
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
     avoid_tolls: bool = False,
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
 ) -> tuple[RankedFuelStop, str]:
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.rotulo)
     detour_fuel_l = ((cand.extra_km / _HUNDRED) * consumption_l_per_100km).quantize(
@@ -139,16 +176,49 @@ def _build_ranked_stop(
         refuel_time_field = None
 
     if round_trip and round_trip_turnaround is not None:
-        rt_wps = (
-            (stop_point, round_trip_turnaround)
-            if cand.leg_direction != "return"
-            else (round_trip_turnaround, stop_point)
-        )
+        if via_points:
+            half_progs = [p / _TWO for p in via_progresses]
+            if cand.leg_direction == "return":
+                rt_wps: list[GeoPoint] = [
+                    *via_points,
+                    round_trip_turnaround,
+                    *_interleave_via_and_stops(
+                        list(reversed(via_points)),
+                        [Decimal("1") - p for p in reversed(half_progs)],
+                        [(cand.route_progress, stop_point)],
+                    ),
+                ]
+            else:
+                rt_wps = [
+                    *_interleave_via_and_stops(
+                        via_points,
+                        half_progs,
+                        [(cand.route_progress, stop_point)],
+                    ),
+                    round_trip_turnaround,
+                    *reversed(via_points),
+                ]
+        else:
+            rt_wps = (
+                [stop_point, round_trip_turnaround]
+                if cand.leg_direction != "return"
+                else [round_trip_turnaround, stop_point]
+            )
         google_url = build_google_maps_multistop_url(
             origin, origin, rt_wps, avoid_tolls=avoid_tolls
         )
         apple_url, apple_warning = build_apple_maps_multistop_url(
             origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+    elif via_points:
+        ordered_wps = _interleave_via_and_stops(
+            via_points, via_progresses, [(cand.route_progress, stop_point)]
+        )
+        google_url = build_google_maps_multistop_url(
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_multistop_url(
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
         )
     else:
         google_url = build_google_maps_dir_url(
@@ -279,6 +349,8 @@ def _reconstruct_decimal_plan(
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
     avoid_tolls: bool = False,
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
 ) -> tuple[list[RankedFuelStop], Decimal, Decimal, Decimal, Decimal, Decimal, list[str]]:
     """Reconstruye y verifica al céntimo en Decimal la secuencia óptima de paradas."""
     stops: list[RankedFuelStop] = []
@@ -362,6 +434,8 @@ def _reconstruct_decimal_plan(
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
             avoid_tolls=avoid_tolls,
+            via_points=via_points,
+            via_progresses=via_progresses,
         )
         if apple_warn not in warnings:
             warnings.append(apple_warn)
@@ -522,12 +596,22 @@ def optimize_fuel_multistop(
             eff_opt_liters = max(Decimal("10"), min(tank_capacity_l, opt_liters)).quantize(
                 Decimal("0.1"), rounding=ROUND_HALF_UP
             )
-            evaluated_opt: list[RankedFuelStop] = []
+            scored_opt: list[tuple[Decimal, Decimal, Decimal, str, StationCandidate]] = []
             for cand in candidates:
                 if cand.distance_from_origin_km > base_distance_km:
                     continue
+                net_c = _score_stop_decimal(
+                    cand=cand,
+                    liters_for_cost=eff_opt_liters,
+                    consumption_l_per_100km=consumption_l_per_100km,
+                    time_value_eur_h=time_value_eur_h,
+                    multistop_tank_mode=False,
+                )
+                scored_opt.append((net_c, cand.extra_km, cand.extra_min, cand.station_id, cand))
+            scored_opt.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+            for idx, (_, _, _, _, cand) in enumerate(scored_opt[:max_optional_stops], start=1):
                 stop_obj, apple_warn = _build_ranked_stop(
-                    rank=0,
+                    rank=idx,
                     cand=cand,
                     origin=origin,
                     destination=destination,
@@ -539,17 +623,12 @@ def optimize_fuel_multistop(
                     round_trip=round_trip,
                     round_trip_turnaround=round_trip_turnaround,
                     avoid_tolls=avoid_tolls,
+                    via_points=via_points,
+                    via_progresses=via_progresses,
                 )
                 if apple_warn not in warnings:
                     warnings.append(apple_warn)
-                evaluated_opt.append(stop_obj)
-            evaluated_opt.sort(
-                key=lambda s: (s.net_cost_eur, s.extra_km, s.extra_min, s.station_id)
-            )
-            optional_stops = [
-                s.model_copy(update={"rank": idx})
-                for idx, s in enumerate(evaluated_opt[:max_optional_stops], start=1)
-            ]
+                optional_stops.append(stop_obj)
         if round_trip and round_trip_turnaround is not None:
             rt_wps = [*via_points, round_trip_turnaround, *reversed(via_points)]
             g_url = build_google_maps_multistop_url(origin, origin, rt_wps, avoid_tolls=avoid_tolls)
@@ -620,7 +699,12 @@ def optimize_fuel_multistop(
             f"pero no hay gasolineras válidas en el corredor{brand_note}."
         )
 
-    stations = _downsample_corridor_stations(route_cands)
+    stations = _downsample_corridor_stations(
+        route_cands,
+        consumption_l_per_100km=consumption_l_per_100km,
+        ref_liters=max(Decimal("20.0"), tank_capacity_l - reserve_l),
+        time_value_eur_h=time_value_eur_h,
+    )
     n = len(stations)
     cap_f = float(tank_capacity_l)
     init_f = float(initial_l)
@@ -639,68 +723,40 @@ def optimize_fuel_multistop(
     refuel_stop_penalty = max(float(stop_friction_eur), stop_pen_min * vt_per_min)
     fix_costs = [float(s.extra_min) * vt_per_min + refuel_stop_penalty for s in stations]
 
-    # Comprobación rápida de viabilidad de 1 parada (mantiene Top 5 si basta 1 parada)
-    single_stop_plans: list[tuple[RankedFuelStop, str]] = []
-    for i, cand in enumerate(stations):
-        leg_0_i = dists[i] * c_per_km + half_dets[i]
-        start_min = res_f if init_f >= res_f else 0.0
-        arr_i_f = init_f - leg_0_i
-        if arr_i_f < start_min - eps:
-            continue
-        leg_i_d = half_dets[i] + max(0.0, base_d_f - dists[i]) * c_per_km
-        if leg_i_d > cap_f - arr_min_f + eps:
-            continue
-        arr_i_dec = (
-            initial_l
-            - (cand.distance_from_origin_km / _HUNDRED) * consumption_l_per_100km
-            - (cand.extra_km / _TWO / _HUNDRED) * consumption_l_per_100km
-        )
-        leg_out_dec = (
-            max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) / _HUNDRED
-        ) * consumption_l_per_100km + (cand.extra_km / _TWO / _HUNDRED) * consumption_l_per_100km
-        target_dec = arrival_min_l + leg_out_dec
-        if arr_i_dec < Decimal("0") or target_dec > tank_capacity_l + Decimal("0.05"):
-            continue
-        fill_dec = max(Decimal("0.000"), min(tank_capacity_l, target_dec) - arr_i_dec).quantize(
-            _LITERS_QUANT, rounding=ROUND_HALF_UP
-        )
-        dep_dec = arr_i_dec + fill_dec
-        arr_pct = ((arr_i_dec / tank_capacity_l) * _HUNDRED).quantize(
-            _PCT_QUANT, rounding=ROUND_HALF_UP
-        )
-        dep_pct = ((dep_dec / tank_capacity_l) * _HUNDRED).quantize(
-            _PCT_QUANT, rounding=ROUND_HALF_UP
-        )
-        stop_obj, apple_warn = _build_ranked_stop(
-            rank=0,
-            cand=cand,
-            origin=origin,
-            destination=destination,
-            liters_for_cost=fill_dec,
-            consumption_l_per_100km=consumption_l_per_100km,
-            time_value_eur_h=time_value_eur_h,
-            avg_price=avg_price,
-            multistop_tank_mode=True,
-            arrival_fuel_pct=arr_pct,
-            departure_fuel_pct=dep_pct,
-            refuel_time_min=_REFUEL_STOP_MIN,
-            round_trip=round_trip,
-            round_trip_turnaround=round_trip_turnaround,
-            avoid_tolls=avoid_tolls,
-        )
-        single_stop_plans.append((stop_obj, apple_warn))
+    # Cota inferior admisible de precio mínimo restante desde cada estación j hasta destino
+    _inf = math.inf
+    min_suffix_price = [0.0] * n
+    cur_min_p = _inf
+    for i in range(n - 1, -1, -1):
+        if prices[i] < cur_min_p:
+            cur_min_p = prices[i]
+        min_suffix_price[i] = cur_min_p
+    rem_fuel_dest = [
+        (base_d_f - dists[i] if base_d_f > dists[i] else 0.0) * c_per_km + arr_min_f
+        for i in range(n)
+    ]
 
-    # Gas Station Problem exacto en DP con coste fijo por parada (Khuller et al.)
-    # Estado: (node_idx, fuel_src, stops_cnt)
-    #   fuel_src == -2: llegó directo desde el origen (arr = init_f - leg_0_i)
-    #   fuel_src == -1: llegó a nivel de reserva exacto (arr = res_f)
-    #   fuel_src >= 0 : llenó depósito completo en estación k (arr = cap_f - leg_k_i)
-    #   stops_cnt     : 0 si no hay --max-paradas, 1..max_stops si se acota el nº de paradas
-    # Valor: coste mínimo acumulado hasta llegar a node_idx (sin incluir aún el repostaje en i).
+    # Gas Station Problem exacto en DP con listas planas indexadas por nodo, poda Pareto
+    # y branch-and-bound A* (sin dicts con claves tupla ni lambdas en sort).
+    # Estado: [cost, arr_fuel, src_slot, stops_cnt, parent_node, parent_sidx]
     track_stops = max_stops is not None
-    best_state_cost: dict[tuple[int, int, int], float] = {}
-    parent: dict[tuple[int, int, int], tuple[int, int, int] | None] = {}
-    states_by_node: list[list[tuple[int, float, int]]] = [[] for _ in range(n)]
+    max_k_eff = min(max_stops, n) if max_stops is not None else 0
+    _tol = 1e-9
+
+    node_states_raw: list[list[list[float | int]]] = [[] for _ in range(n)]
+    if track_stops:
+        best_slot_cost_k: list[list[list[float]]] = [
+            [[_inf] * (j + 2) for _ in range(max_k_eff + 1)] for j in range(n)
+        ]
+        slot_state_idx_k: list[list[list[int]]] = [
+            [[-1] * (j + 2) for _ in range(max_k_eff + 1)] for j in range(n)
+        ]
+    else:
+        best_slot_cost: list[list[float]] = [[_inf] * (j + 2) for j in range(n)]
+        slot_state_idx: list[list[int]] = [[-1] * (j + 2) for j in range(n)]
+
+    # Estados finalizados (tras poda Pareto) para que parent_state_idx sea inmutable.
+    final_states: list[list[tuple[float, float, int, int, int, int]]] = [[] for _ in range(n)]
 
     start_min_arr = res_f if init_f >= res_f else 0.0
     init_stops_cnt = 1 if track_stops else 0
@@ -708,97 +764,179 @@ def optimize_fuel_multistop(
         leg_0_i = dists[i] * c_per_km + half_dets[i]
         arr_i = init_f - leg_0_i
         if arr_i >= start_min_arr - eps and arr_i <= cap_f + eps:
-            key = (i, -2, init_stops_cnt)
-            best_state_cost[key] = 0.0
-            parent[key] = None
-            states_by_node[i].append((-2, max(0.0, arr_i), init_stops_cnt))
+            arr_val = arr_i if arr_i > 0.0 else 0.0
+            st_list = node_states_raw[i]
+            idx_s = len(st_list)
+            st_list.append([0.0, arr_val, 0, init_stops_cnt, -1, -1])
+            if track_stops:
+                if init_stops_cnt <= max_k_eff:
+                    best_slot_cost_k[i][init_stops_cnt][0] = 0.0
+                    slot_state_idx_k[i][init_stops_cnt][0] = idx_s
+            else:
+                best_slot_cost[i][0] = 0.0
+                slot_state_idx[i][0] = idx_s
 
-    best_dest_cost = math.inf
-    best_dest_state: tuple[int, int, int] | None = None
-    best_dest_stops = 0
-    _best_get = best_state_cost.get
-    _tol = 1e-9
+    best_dest_cost = _inf
+    best_dest_node = -1
+    best_dest_sidx = -1
+    max_leg_fuel = cap_f - res_f + eps
+    max_dest_fuel = cap_f - arr_min_f + eps
 
     # Expandir nodos en orden creciente de km
     for i in range(n):
-        node_states = states_by_node[i]
-        if not node_states:
+        raw_i = node_states_raw[i]
+        if not raw_i:
             continue
+
+        # Poda branch-and-bound + Pareto ordenando tuplas (-arr_fuel, cost, ...) en C (sin lambda).
+        if track_stops:
+            by_k: dict[int, list[tuple[float, float, int, int, int, int]]] = {}
+            for st in raw_i:
+                c_val = st[0]
+                if c_val >= best_dest_cost - _tol:
+                    continue
+                k_val = int(st[3])
+                by_k.setdefault(k_val, []).append(
+                    (-st[1], c_val, int(st[2]), k_val, int(st[4]), int(st[5]))
+                )
+            pruned_i: list[tuple[float, float, int, int, int, int]] = []
+            for _k_val, group in by_k.items():
+                if len(group) > 1:
+                    group.sort()
+                min_c = _inf
+                for neg_a, c_val, slot_v, kv, pn, ps in group:
+                    if c_val < min_c - _tol:
+                        min_c = c_val
+                        pruned_i.append((c_val, -neg_a, slot_v, kv, pn, ps))
+        else:
+            cand_tuples = [
+                (-st[1], st[0], int(st[2]), 0, int(st[4]), int(st[5]))
+                for st in raw_i
+                if st[0] < best_dest_cost - _tol
+            ]
+            if len(cand_tuples) > 1:
+                cand_tuples.sort()
+            pruned_i = []
+            min_c = _inf
+            for neg_a, c_val, slot_v, _kv, pn, ps in cand_tuples:
+                if c_val < min_c - _tol:
+                    min_c = c_val
+                    pruned_i.append((c_val, -neg_a, slot_v, 0, pn, ps))
+
+        if not pruned_i:
+            continue
+        final_states[i] = pruned_i
+
         p_i = prices[i]
         d_i = dists[i]
         h_i = half_dets[i]
         f_i = fix_costs[i]
         rem_km = base_d_f - d_i
         leg_i_d = h_i + (rem_km * c_per_km if rem_km > 0.0 else 0.0)
-        can_reach_dest = leg_i_d <= cap_f - arr_min_f + eps
+        can_reach_dest = leg_i_d <= max_dest_fuel
+        dest_target = arr_min_f + leg_i_d
 
         # Precalcular vecinos alcanzables j > i con depósito lleno (cap_f - res_f)
-        neighbors: list[tuple[int, float, bool]] = []
-        max_leg_fuel = cap_f - res_f + eps
+        neighbors: list[tuple[int, bool, float, float, float, float]] = []
         for j in range(i + 1, n):
             base_leg = (dists[j] - d_i) * c_per_km + h_i
             if base_leg > max_leg_fuel:
                 break
             leg_i_j = base_leg + half_dets[j]
             if leg_i_j <= max_leg_fuel:
-                neighbors.append((j, leg_i_j, prices[j] < p_i))
+                if prices[j] < p_i:
+                    arr_j_val = res_f
+                    need_j = rem_fuel_dest[j] - arr_j_val
+                    lb_j = need_j * min_suffix_price[j] if need_j > 0.0 else 0.0
+                    neighbors.append((j, True, res_f + leg_i_j, arr_j_val, lb_j, 0.0))
+                else:
+                    raw_arr_j = cap_f - leg_i_j
+                    arr_j_val = raw_arr_j if raw_arr_j > res_f else res_f
+                    need_j = rem_fuel_dest[j] - arr_j_val
+                    lb_j = need_j * min_suffix_price[j] if need_j > 0.0 else 0.0
+                    neighbors.append((j, False, cap_f, arr_j_val, lb_j, 0.0))
 
-        for fuel_src, arr_i, stops_cnt in node_states:
-            cur_key = (i, fuel_src, stops_cnt)
-            cur_cost = best_state_cost[cur_key]
-
+        full_slot = i + 2
+        for s_idx, (cur_cost, arr_i, _src_slot, stops_cnt, _pn, _ps) in enumerate(pruned_i):
             # 1) Ir directo a destino D desde i
             if can_reach_dest:
-                diff_d = arr_min_f + leg_i_d - arr_i
+                diff_d = dest_target - arr_i
                 fill_d = diff_d if diff_d > 0.0 else 0.0
                 if arr_i + fill_d <= cap_f + eps:
                     total_c = cur_cost + fill_d * p_i + f_i
                     if total_c < best_dest_cost - _tol:
                         best_dest_cost = total_c
-                        best_dest_state = cur_key
+                        best_dest_node = i
+                        best_dest_sidx = s_idx
 
-            # 2) Transiciones óptimas Khuller a estación j > i
-            if max_stops is not None and stops_cnt >= max_stops:
+            # 2) Branch-and-bound: si ya no puede mejorar best_dest_cost, saltar transiciones
+            base_out_cost = cur_cost + f_i
+            dest_limit = best_dest_cost - _tol
+            if base_out_cost >= dest_limit:
                 continue
+            if track_stops and stops_cnt >= max_k_eff:
+                continue
+
             next_stops_cnt = stops_cnt + 1 if track_stops else 0
-            for j, leg_i_j, j_cheaper in neighbors:
+            cap_fill = cap_f - arr_i if cap_f > arr_i else 0.0
+            full_new_cost = base_out_cost + cap_fill * p_i
+            for j, j_cheaper, target_dep, arr_j, lb_j, _ in neighbors:
                 if j_cheaper:
-                    target_dep = res_f + leg_i_j
                     if arr_i > target_dep + eps:
                         continue
                     diff_f = target_dep - arr_i
-                    fill = diff_f if diff_f > 0.0 else 0.0
-                    n_src = -1
-                    arr_j = res_f
+                    new_cost = base_out_cost + (diff_f * p_i if diff_f > 0.0 else 0.0)
+                    slot = 1
                 else:
                     if arr_i > cap_f + eps:
                         continue
-                    diff_f = cap_f - arr_i
-                    fill = diff_f if diff_f > 0.0 else 0.0
-                    n_src = i
-                    raw_arr = cap_f - leg_i_j
-                    arr_j = raw_arr if raw_arr > res_f else res_f
-                new_cost = cur_cost + fill * p_i + f_i
+                    new_cost = full_new_cost
+                    slot = full_slot
+                if new_cost + lb_j >= dest_limit:
+                    continue
+
                 if track_stops:
+                    bsc_j = best_slot_cost_k[j]
                     dominated = False
                     for prev_k in range(1, next_stops_cnt + 1):
-                        prev_cost = _best_get((j, n_src, prev_k))
-                        if prev_cost is not None and prev_cost <= new_cost + _tol:
+                        if bsc_j[prev_k][slot] <= new_cost + _tol:
                             dominated = True
                             break
                     if dominated:
                         continue
-                n_key = (j, n_src, next_stops_cnt)
-                old = _best_get(n_key)
-                if old is None:
-                    best_state_cost[n_key] = new_cost
-                    parent[n_key] = cur_key
-                    states_by_node[j].append((n_src, arr_j, next_stops_cnt))
-                elif new_cost < old - _tol:
-                    best_state_cost[n_key] = new_cost
-                    parent[n_key] = cur_key
+                    bsc_jk = bsc_j[next_stops_cnt]
+                    idx_map_jk = slot_state_idx_k[j][next_stops_cnt]
+                    existing_idx = idx_map_jk[slot]
+                    bsc_jk[slot] = new_cost
+                    if existing_idx == -1:
+                        raw_j = node_states_raw[j]
+                        idx_map_jk[slot] = len(raw_j)
+                        raw_j.append([new_cost, arr_j, slot, next_stops_cnt, i, s_idx])
+                    else:
+                        st_j = node_states_raw[j][existing_idx]
+                        st_j[0] = new_cost
+                        st_j[1] = arr_j
+                        st_j[4] = i
+                        st_j[5] = s_idx
+                else:
+                    bsc_j_flat = best_slot_cost[j]
+                    if new_cost >= bsc_j_flat[slot] - _tol:
+                        continue
+                    bsc_j_flat[slot] = new_cost
+                    idx_map_j = slot_state_idx[j]
+                    existing_idx = idx_map_j[slot]
+                    if existing_idx == -1:
+                        raw_j = node_states_raw[j]
+                        idx_map_j[slot] = len(raw_j)
+                        raw_j.append([new_cost, arr_j, slot, 0, i, s_idx])
+                    else:
+                        st_j = node_states_raw[j][existing_idx]
+                        st_j[0] = new_cost
+                        st_j[1] = arr_j
+                        st_j[4] = i
+                        st_j[5] = s_idx
 
-    if best_dest_state is None:
+    if best_dest_node == -1:
         if max_stops is not None:
             min_needed = _min_physical_stops(
                 dists=dists,
@@ -841,31 +979,103 @@ def optimize_fuel_multistop(
 
     # Reconstruir secuencia óptima
     chosen_indices: list[int] = []
-    cursor: tuple[int, int, int] | None = best_dest_state
-    while cursor is not None:
-        chosen_indices.append(cursor[0])
-        cursor = parent[cursor]
+    cur_node = best_dest_node
+    cur_sidx = best_dest_sidx
+    while cur_node != -1:
+        chosen_indices.append(cur_node)
+        st_rec = final_states[cur_node][cur_sidx]
+        cur_node = st_rec[4]
+        cur_sidx = st_rec[5]
     chosen_indices.reverse()
     best_dest_stops = len(chosen_indices)
     selected_cands = [stations[idx] for idx in chosen_indices]
 
-    # Si 1 parada es óptima, devolver Top 5 de paradas únicas viables (compatibilidad UX)
-    if best_dest_stops == 1 and single_stop_plans:
-        single_stop_plans.sort(
-            key=lambda item: (
-                item[0].net_cost_eur,
-                item[0].extra_km,
-                item[0].extra_min,
-                item[0].station_id,
+    # Si 1 parada es óptima, puntuar en tuplas ligeras y construir Top K (compatibilidad UX)
+    scored_single: list[
+        tuple[Decimal, Decimal, Decimal, str, StationCandidate, Decimal, Decimal, Decimal]
+    ] = []
+    if best_dest_stops == 1:
+        start_min = res_f if init_f >= res_f else 0.0
+        for i, cand in enumerate(stations):
+            leg_0_i = dists[i] * c_per_km + half_dets[i]
+            arr_i_f = init_f - leg_0_i
+            if arr_i_f < start_min - eps:
+                continue
+            leg_i_d = half_dets[i] + max(0.0, base_d_f - dists[i]) * c_per_km
+            if leg_i_d > cap_f - arr_min_f + eps:
+                continue
+            arr_i_dec = (
+                initial_l
+                - (cand.distance_from_origin_km / _HUNDRED) * consumption_l_per_100km
+                - (cand.extra_km / _TWO / _HUNDRED) * consumption_l_per_100km
             )
-        )
-        ranked_single = [
-            s.model_copy(update={"rank": idx})
-            for idx, (s, _) in enumerate(single_stop_plans[:max_optional_stops], start=1)
-        ]
-        for _, aw in single_stop_plans[:max_optional_stops]:
+            leg_out_dec = (
+                max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) / _HUNDRED
+            ) * consumption_l_per_100km + (
+                cand.extra_km / _TWO / _HUNDRED
+            ) * consumption_l_per_100km
+            target_dec = arrival_min_l + leg_out_dec
+            if arr_i_dec < Decimal("0") or target_dec > tank_capacity_l + Decimal("0.05"):
+                continue
+            fill_dec = max(Decimal("0.000"), min(tank_capacity_l, target_dec) - arr_i_dec).quantize(
+                _LITERS_QUANT, rounding=ROUND_HALF_UP
+            )
+            dep_dec = arr_i_dec + fill_dec
+            arr_pct = ((arr_i_dec / tank_capacity_l) * _HUNDRED).quantize(
+                _PCT_QUANT, rounding=ROUND_HALF_UP
+            )
+            dep_pct = ((dep_dec / tank_capacity_l) * _HUNDRED).quantize(
+                _PCT_QUANT, rounding=ROUND_HALF_UP
+            )
+            net_c = _score_stop_decimal(
+                cand=cand,
+                liters_for_cost=fill_dec,
+                consumption_l_per_100km=consumption_l_per_100km,
+                time_value_eur_h=time_value_eur_h,
+                multistop_tank_mode=True,
+                refuel_time_min=_REFUEL_STOP_MIN,
+            )
+            scored_single.append(
+                (
+                    net_c,
+                    cand.extra_km,
+                    cand.extra_min,
+                    cand.station_id,
+                    cand,
+                    fill_dec,
+                    arr_pct,
+                    dep_pct,
+                )
+            )
+
+    if best_dest_stops == 1 and scored_single:
+        scored_single.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        ranked_single: list[RankedFuelStop] = []
+        for idx, (_, _, _, _, cand, fill_dec, arr_pct, dep_pct) in enumerate(
+            scored_single[:max_optional_stops], start=1
+        ):
+            stop_obj, aw = _build_ranked_stop(
+                rank=idx,
+                cand=cand,
+                origin=origin,
+                destination=destination,
+                liters_for_cost=fill_dec,
+                consumption_l_per_100km=consumption_l_per_100km,
+                time_value_eur_h=time_value_eur_h,
+                avg_price=avg_price,
+                multistop_tank_mode=True,
+                arrival_fuel_pct=arr_pct,
+                departure_fuel_pct=dep_pct,
+                refuel_time_min=_REFUEL_STOP_MIN,
+                round_trip=round_trip,
+                round_trip_turnaround=round_trip_turnaround,
+                avoid_tolls=avoid_tolls,
+                via_points=via_points,
+                via_progresses=via_progresses,
+            )
             if aw not in warnings:
                 warnings.append(aw)
+            ranked_single.append(stop_obj)
         best = ranked_single[0]
         leg_final_l = (
             (base_distance_km - best.distance_from_origin_km) / _HUNDRED
@@ -992,6 +1202,8 @@ def optimize_fuel_multistop(
         round_trip=round_trip,
         round_trip_turnaround=round_trip_turnaround,
         avoid_tolls=avoid_tolls,
+        via_points=via_points,
+        via_progresses=via_progresses,
     )
     warnings.extend(plan_warnings)
     if APPLE_MAPS_MULTISTOP_WARNING not in warnings:
@@ -1259,10 +1471,22 @@ def optimize_fuel_stops(
             warnings=list(dict.fromkeys(warnings)),
         )
 
-    evaluated: list[RankedFuelStop] = []
+    scored: list[tuple[Decimal, Decimal, Decimal, str, StationCandidate]] = []
     for cand in reachable:
+        net_c = _score_stop_decimal(
+            cand=cand,
+            liters_for_cost=liters_to_refuel,
+            consumption_l_per_100km=consumption_l_per_100km,
+            time_value_eur_h=time_value_eur_h,
+            multistop_tank_mode=False,
+        )
+        scored.append((net_c, cand.extra_km, cand.extra_min, cand.station_id, cand))
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+
+    ranked: list[RankedFuelStop] = []
+    for idx, (_, _, _, _, cand) in enumerate(scored[:max_stops], start=1):
         stop_obj, apple_warning = _build_ranked_stop(
-            rank=0,
+            rank=idx,
             cand=cand,
             origin=origin,
             destination=destination,
@@ -1274,24 +1498,12 @@ def optimize_fuel_stops(
             round_trip=round_trip,
             round_trip_turnaround=round_trip_turnaround,
             avoid_tolls=avoid_tolls,
+            via_points=via_points,
+            via_progresses=via_progresses,
         )
         if apple_warning not in warnings:
             warnings.append(apple_warning)
-        evaluated.append(stop_obj)
-
-    evaluated.sort(
-        key=lambda stop: (
-            stop.net_cost_eur,
-            stop.extra_km,
-            stop.extra_min,
-            stop.station_id,
-        )
-    )
-
-    ranked = [
-        stop.model_copy(update={"rank": idx})
-        for idx, stop in enumerate(evaluated[:max_stops], start=1)
-    ]
+        ranked.append(stop_obj)
 
     if time_value_eur_h == Decimal("0") and len(ranked) >= 2:
         extra_time_diff = ranked[0].extra_min - ranked[1].extra_min

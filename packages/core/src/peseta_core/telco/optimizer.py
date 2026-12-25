@@ -58,6 +58,7 @@ def _best_standalone_for_line(
     global_needs_5g: bool,
     include_promos: bool,
     restrict_operator: str | None = None,
+    rank_cost_by_id: dict[int, Decimal] | None = None,
 ) -> TelcoTariffOffer | None:
     best: TelcoTariffOffer | None = None
     best_key: tuple[Decimal, int, str, str] | None = None
@@ -72,7 +73,11 @@ def _best_standalone_for_line(
             global_needs_5g=global_needs_5g,
         ):
             continue
-        rank_cost = _offer_rank_annual(offer, include_promos=include_promos)
+        rank_cost = (
+            rank_cost_by_id[id(offer)]
+            if rank_cost_by_id is not None
+            else _offer_rank_annual(offer, include_promos=include_promos)
+        )
         key = (rank_cost, offer.permanence_months, offer.operator.lower(), offer.offer_id)
         if best_key is None or key < best_key:
             best_key = key
@@ -243,6 +248,265 @@ def _finalize_combination(
         savings_vs_current_annual_eur=savings_vs_current,
         notes=notes or [],
     )
+
+
+def _to_cents(val: Decimal) -> int:
+    return int((val * 100).to_integral_exact())
+
+
+def _solve_lines_lightweight(
+    *,
+    base_offer: TelcoTariffOffer,
+    lines: Sequence[MobileLineRequirement],
+    mobile_offers: Sequence[TelcoTariffOffer],
+    restrict_operator: str | None,
+    global_needs_5g: bool,
+    include_promos: bool,
+    standalone_cache: dict[
+        str | None,
+        tuple[list[TelcoTariffOffer | None], list[int | None], list[int]],
+    ],
+    rank_cost_by_id: dict[int, Decimal],
+    year1_by_id: dict[int, Decimal],
+    def_by_id: dict[int, Decimal],
+    ext_by_id: dict[int, tuple[Decimal, int]],
+    dp_plan_cache: dict[tuple[str | None, int, int, int, int, int], tuple[int, list[int]] | None],
+) -> tuple[Decimal, Decimal, int, list[int], list[TelcoTariffOffer | None]] | None:
+    """Asigna líneas en DP ligero con enteros/céntimos y caché de máscaras sin Pydantic."""
+    n = len(lines)
+    if n == 0:
+        return _ZERO, _ZERO, base_offer.permanence_months, [], []
+
+    cached_st = standalone_cache.get(restrict_operator)
+    if cached_st is not None:
+        standalone_best, standalone_cents, order = cached_st
+    else:
+        standalone_best = [
+            _best_standalone_for_line(
+                req,
+                mobile_offers,
+                global_needs_5g=global_needs_5g,
+                include_promos=include_promos,
+                restrict_operator=restrict_operator,
+                rank_cost_by_id=rank_cost_by_id,
+            )
+            for req in lines
+        ]
+        standalone_cents = [
+            _to_cents(rank_cost_by_id[id(o)]) if o is not None else None for o in standalone_best
+        ]
+
+        def _order_key(i: int) -> tuple[int, int, int]:
+            val = standalone_cents[i]
+            if val is None:
+                return (0, -9_999_900, i)
+            return (1, -val, i)
+
+        order = sorted(range(n), key=_order_key)
+        standalone_cache[restrict_operator] = (standalone_best, standalone_cents, order)
+
+    inc_mask = 0
+    if base_offer.included_mobile_lines > 0:
+        base_gb = base_offer.mobile_gb
+        base_unl = base_offer.is_unlimited_gb
+        base_5g = base_offer.has_5g
+        for i, req in enumerate(lines):
+            if _line_covers(
+                req=req,
+                offered_gb=base_gb,
+                is_unlimited=base_unl,
+                has_5g=base_5g,
+                global_needs_5g=global_needs_5g,
+            ):
+                inc_mask |= 1 << i
+
+    ext_pair = ext_by_id.get(id(base_offer))
+    if ext_pair is not None:
+        ext_annual: Decimal | None = ext_pair[0]
+        ext_cents = ext_pair[1]
+    else:
+        ext_annual = None
+        ext_cents = -1
+    ext_mask = 0
+    if ext_annual is not None and base_offer.max_extra_lines > 0:
+        ext_gb = (
+            base_offer.extra_mobile_line_gb
+            if base_offer.extra_mobile_line_gb is not None
+            else base_offer.mobile_gb
+        )
+        ext_unl = (
+            base_offer.extra_mobile_line_unlimited
+            if base_offer.extra_mobile_line_gb is not None or base_offer.extra_mobile_line_unlimited
+            else base_offer.is_unlimited_gb
+        )
+        base_5g = base_offer.has_5g
+        for i, req in enumerate(lines):
+            if _line_covers(
+                req=req,
+                offered_gb=ext_gb,
+                is_unlimited=ext_unl,
+                has_5g=base_5g,
+                global_needs_5g=global_needs_5g,
+            ):
+                ext_mask |= 1 << i
+
+    inc_cap = min(n, base_offer.included_mobile_lines)
+    ext_cap = min(n, base_offer.max_extra_lines)
+    cache_key = (restrict_operator, inc_cap, ext_cap, inc_mask, ext_mask, ext_cents)
+    if cache_key in dp_plan_cache:
+        cached_plan = dp_plan_cache[cache_key]
+        if cached_plan is None:
+            return None
+        _, choices = cached_plan
+    else:
+        # DP exacta O(N * inc * ext) en enteros (céntimos) empaquetando 2 bits/línea:
+        # 0=inc, 1=ext, 2=std
+        memo: dict[int, tuple[int, int] | None] = {}
+
+        def _dp(pos: int, inc_left: int, ext_left: int) -> tuple[int, int] | None:
+            if pos == n:
+                return (0, 0)
+            state = (pos << 16) | (inc_left << 8) | ext_left
+            if state in memo:
+                return memo[state]
+
+            idx = order[pos]
+            bit = 1 << idx
+            shift = pos * 2
+            best: tuple[int, int] | None = None
+
+            if inc_left > 0 and (inc_mask & bit):
+                sub = _dp(pos + 1, inc_left - 1, ext_left)
+                if sub is not None:
+                    best = sub
+
+            if ext_left > 0 and (ext_mask & bit) and ext_cents >= 0:
+                sub = _dp(pos + 1, inc_left, ext_left - 1)
+                if sub is not None:
+                    cand_cost = ext_cents + sub[0]
+                    if best is None or cand_cost < best[0]:
+                        best = (cand_cost, sub[1] | (1 << shift))
+
+            st_c = standalone_cents[idx]
+            if st_c is not None:
+                sub = _dp(pos + 1, inc_left, ext_left)
+                if sub is not None:
+                    cand_cost = st_c + sub[0]
+                    if best is None or cand_cost < best[0]:
+                        best = (cand_cost, sub[1] | (2 << shift))
+
+            memo[state] = best
+            return best
+
+        solved = _dp(0, inc_cap, ext_cap)
+        if solved is None:
+            dp_plan_cache[cache_key] = None
+            return None
+        packed = solved[1]
+        choices = [0] * n
+        for pos in range(n):
+            choices[order[pos]] = (packed >> (pos * 2)) & 3
+        dp_plan_cache[cache_key] = (solved[0], choices)
+
+    lines_year1 = _ZERO
+    lines_def = _ZERO
+    max_perm = base_offer.permanence_months
+    for idx, tag in enumerate(choices):
+        if tag == 1 and ext_annual is not None:
+            lines_year1 += ext_annual
+            lines_def += ext_annual
+        elif tag == 2:
+            st_offer = standalone_best[idx]
+            assert st_offer is not None
+            if st_offer.permanence_months > max_perm:
+                max_perm = st_offer.permanence_months
+            st_id = id(st_offer)
+            lines_year1 += year1_by_id[st_id]
+            lines_def += def_by_id[st_id]
+    return lines_year1, lines_def, max_perm, choices, standalone_best
+
+
+def _materialize_assignments(
+    *,
+    base_offer: TelcoTariffOffer | None,
+    lines: Sequence[MobileLineRequirement],
+    choices: Sequence[int],
+    standalone_best: Sequence[TelcoTariffOffer | None],
+    year1_by_id: dict[int, Decimal],
+    def_by_id: dict[int, Decimal],
+) -> list[TelcoLineAssignment]:
+    """Construye modelos Pydantic TelcoLineAssignment solo para combinaciones ganadoras."""
+    assignments: list[TelcoLineAssignment] = []
+    for i, req in enumerate(lines):
+        tag = choices[i]
+        if tag == 0 and base_offer is not None:
+            assignments.append(
+                TelcoLineAssignment(
+                    line_index=i,
+                    required_gb=req.min_gb,
+                    offer_id=base_offer.offer_id,
+                    operator=base_offer.operator,
+                    tariff_name=f"{base_offer.tariff_name} (línea incluida)",
+                    allocation_kind="included_in_bundle",
+                    monthly_eur=_ZERO,
+                    first_year_total_eur=_ZERO,
+                    definitive_annual_eur=_ZERO,
+                    offered_gb=base_offer.mobile_gb,
+                    is_unlimited_gb=base_offer.is_unlimited_gb,
+                )
+            )
+        elif (
+            tag == 1
+            and base_offer is not None
+            and base_offer.extra_mobile_line_eur_month is not None
+        ):
+            ext_m = round_telco_eur(base_offer.extra_mobile_line_eur_month)
+            ext_y = round_telco_eur(ext_m * _TWELVE)
+            assignments.append(
+                TelcoLineAssignment(
+                    line_index=i,
+                    required_gb=req.min_gb,
+                    offer_id=base_offer.offer_id,
+                    operator=base_offer.operator,
+                    tariff_name=f"{base_offer.tariff_name} (línea adicional)",
+                    allocation_kind="convergent_extra_line",
+                    monthly_eur=ext_m,
+                    first_year_total_eur=ext_y,
+                    definitive_annual_eur=ext_y,
+                    offered_gb=(
+                        base_offer.extra_mobile_line_gb
+                        if base_offer.extra_mobile_line_gb is not None
+                        else base_offer.mobile_gb
+                    ),
+                    is_unlimited_gb=(
+                        base_offer.extra_mobile_line_unlimited
+                        if base_offer.extra_mobile_line_gb is not None
+                        or base_offer.extra_mobile_line_unlimited
+                        else base_offer.is_unlimited_gb
+                    ),
+                )
+            )
+        else:
+            st_offer = standalone_best[i]
+            if st_offer is None:
+                raise TelcoError(f"Sin oferta móvil independiente válida para la línea {i + 1}.")
+            st_id = id(st_offer)
+            assignments.append(
+                TelcoLineAssignment(
+                    line_index=i,
+                    required_gb=req.min_gb,
+                    offer_id=st_offer.offer_id,
+                    operator=st_offer.operator,
+                    tariff_name=st_offer.tariff_name,
+                    allocation_kind="standalone_mobile",
+                    monthly_eur=round_telco_eur(st_offer.monthly_eur),
+                    first_year_total_eur=year1_by_id[st_id],
+                    definitive_annual_eur=def_by_id[st_id],
+                    offered_gb=st_offer.mobile_gb,
+                    is_unlimited_gb=st_offer.is_unlimited_gb,
+                )
+            )
+    return assignments
 
 
 def _solve_lines_for_base(
@@ -616,118 +880,271 @@ def optimize_telco_bundle(
         for o in eligible
         if o.kind in {"fiber_only", "convergent"} and o.fiber_mbps >= request.min_fiber_mbps
     ]
-    standalone_cache: dict[str | None, list[TelcoTariffOffer | None]] = {}
 
-    candidates_by_id: dict[str, TelcoCombination] = {}
+    # Precalcular costes anuales 1er año y definitivo una sola vez por oferta.
+    year1_by_id: dict[int, Decimal] = {}
+    def_by_id: dict[int, Decimal] = {}
+    rank_cost_by_id: dict[int, Decimal] = {}
+    include_promos = request.include_promos
+    for offer in (*mobile_offers, *base_offers):
+        oid = id(offer)
+        y1 = offer.year1_base_eur()
+        df = offer.definitive_annual_base_eur()
+        year1_by_id[oid] = y1
+        def_by_id[oid] = df
+        rank_cost_by_id[oid] = y1 if include_promos else df
+
+    ext_by_id: dict[int, tuple[Decimal, int]] = {}
+    for offer in base_offers:
+        if offer.extra_mobile_line_eur_month is not None:
+            ext_y = round_telco_eur(offer.extra_mobile_line_eur_month * _TWELVE)
+            ext_by_id[id(offer)] = (ext_y, _to_cents(ext_y))
+    standalone_cache: dict[
+        str | None,
+        tuple[list[TelcoTariffOffer | None], list[int | None], list[int]],
+    ] = {}
+    dp_plan_cache: dict[
+        tuple[str | None, int, int, int, int, int], tuple[int, list[int]] | None
+    ] = {}
+    landline_annual_cache: dict[Decimal, Decimal] = {_ZERO: _ZERO}
+
+    # Guardar tuplas ligeras deduplicadas por firma canónica (sin SHA1 ni Pydantic hasta el final).
+    # Entrada: (sort_prefix, raw_combo_key, base_offer, landline_addon, choices, standalone_best,
+    #           max_perm, forced_strategy, notes)
+    _CandidateEntry = tuple[
+        tuple[Decimal, int, int, str],
+        tuple[object, ...],
+        TelcoTariffOffer | None,
+        Decimal,
+        list[int],
+        list[TelcoTariffOffer | None],
+        int,
+        TelcoStrategyKind | None,
+        list[str],
+    ]
+    light_by_key: dict[tuple[object, ...], _CandidateEntry] = {}
+    streaming_cache: dict[
+        tuple[frozenset[str], Decimal], tuple[list[str], list[str], Decimal, Decimal]
+    ] = {}
     evaluated = 0
+    _req_streaming = request.streaming_services
 
-    def _register(
+    def _register_light(
         *,
         base_offer: TelcoTariffOffer | None,
         landline_addon: Decimal,
-        assignments: list[TelcoLineAssignment],
+        lines_year1: Decimal,
+        lines_def: Decimal,
+        choices: list[int],
+        standalone_best: list[TelcoTariffOffer | None],
         max_perm: int,
         forced_strategy: TelcoStrategyKind | None,
         notes: list[str] | None = None,
     ) -> None:
         nonlocal evaluated
         evaluated += 1
-        combo = _finalize_combination(
+
+        if base_offer is not None:
+            base_op = base_offer.operator
+            multi_op = False
+            for i, tag in enumerate(choices):
+                if tag == 2:
+                    st_o = standalone_best[i]
+                    assert st_o is not None
+                    if st_o.operator != base_op:
+                        multi_op = True
+                        break
+            op_count = 2 if multi_op else 1
+            primary_op_lower = base_op.lower()
+        else:
+            ops_seen: str | None = None
+            multi_op = False
+            for i, tag in enumerate(choices):
+                if tag == 2:
+                    st_o = standalone_best[i]
+                    assert st_o is not None
+                    if ops_seen is None:
+                        ops_seen = st_o.operator
+                    elif st_o.operator != ops_seen:
+                        multi_op = True
+                        break
+            op_count = 2 if multi_op else (1 if ops_seen is not None else 0)
+            primary_op_lower = ops_seen.lower() if ops_seen is not None else "desconocido"
+        # Si hay > 2 operadores en split, solo necesitamos el conteo exacto al comparar empates
+        if multi_op:
+            ops_set: set[str] = {base_offer.operator} if base_offer is not None else set()
+            for i, tag in enumerate(choices):
+                if tag == 2:
+                    st_o = standalone_best[i]
+                    assert st_o is not None
+                    ops_set.add(st_o.operator)
+            op_count = len(ops_set)
+
+        if op_count > 1:
+            strategy: TelcoStrategyKind = "multi_operator_split"
+        elif forced_strategy is not None:
+            strategy = forced_strategy
+        elif base_offer is not None and base_offer.kind == "convergent":
+            strategy = "convergent_single"
+        else:
+            strategy = "unbundled_single"
+
+        if base_offer is not None:
+            b_oid = id(base_offer)
+            base_year1 = year1_by_id[b_oid]
+            base_def_annual = def_by_id[b_oid]
+            base_id_str = base_offer.offer_id
+        else:
+            base_year1 = _ZERO
+            base_def_annual = _ZERO
+            base_id_str = "nofiber"
+
+        landline_annual = landline_annual_cache.get(landline_addon)
+        if landline_annual is None:
+            landline_annual = round_telco_eur(landline_addon * _TWELVE)
+            landline_annual_cache[landline_addon] = landline_annual
+        if _req_streaming:
+            inc_st_key = (
+                (
+                    frozenset(s.strip().lower() for s in base_offer.included_streaming),
+                    base_offer.streaming_discount_eur_month,
+                )
+                if base_offer is not None
+                else (frozenset(), _ZERO)
+            )
+            st_info = streaming_cache.get(inc_st_key)
+            if st_info is None:
+                st_info = _compute_streaming_cost(
+                    requested_services=_req_streaming,
+                    base_offer=base_offer,
+                    streaming_prices=streaming_prices,
+                )
+                streaming_cache[inc_st_key] = st_info
+            inc_st, std_st, std_st_m, st_disc_m = st_info
+            streaming_annual = round_telco_eur(std_st_m * _TWELVE)
+            st_key: tuple[object, ...] = (tuple(inc_st), tuple(std_st), st_disc_m)
+        else:
+            streaming_annual = _ZERO
+            st_key = ()
+
+        first_year_total = base_year1 + landline_annual + lines_year1 + streaming_annual
+        definitive_annual = base_def_annual + landline_annual + lines_def + streaming_annual
+        effective_rank = first_year_total if include_promos else definitive_annual
+
+        std_ids = tuple(
+            o.offer_id for i, o in enumerate(standalone_best) if choices[i] == 2 and o is not None
+        )
+        raw_key = (strategy, base_id_str, landline_addon, tuple(choices), std_ids, st_key)
+        sort_prefix = (effective_rank, max_perm, op_count, primary_op_lower)
+        prev = light_by_key.get(raw_key)
+        if prev is None or sort_prefix < prev[0]:
+            light_by_key[raw_key] = (
+                sort_prefix,
+                raw_key,
+                base_offer,
+                landline_addon,
+                choices,
+                standalone_best,
+                max_perm,
+                forced_strategy,
+                notes or [],
+            )
+
+    def _materialize_entry(entry: _CandidateEntry) -> TelcoCombination:
+        _, _, base_offer, landline_addon, choices, standalone_best, max_perm, forced, notes = entry
+        assignments = _materialize_assignments(
+            base_offer=base_offer,
+            lines=request.mobile_lines,
+            choices=choices,
+            standalone_best=standalone_best,
+            year1_by_id=year1_by_id,
+            def_by_id=def_by_id,
+        )
+        return _finalize_combination(
             base_offer=base_offer,
             landline_addon=landline_addon,
             assignments=assignments,
-            forced_strategy=forced_strategy,
-            include_promos=request.include_promos,
+            forced_strategy=forced,
+            include_promos=include_promos,
             current_monthly_eur=request.current_monthly_eur,
             max_permanence_months=max_perm,
-            requested_streaming=request.streaming_services,
+            requested_streaming=_req_streaming,
             streaming_prices=streaming_prices,
             notes=notes,
         )
-        prev = candidates_by_id.get(combo.combo_id)
-        if prev is None or _combo_sort_key(combo) < _combo_sort_key(prev):
-            candidates_by_id[combo.combo_id] = combo
 
     if request.min_fiber_mbps == 0:
         # Modo solo móvil: evaluar cada operador individual y mezcla libre.
         operators = sorted({o.operator for o in mobile_offers})
         for op in operators:
-            picked: list[TelcoLineAssignment] = []
+            picked_offers: list[TelcoTariffOffer | None] = []
             max_perm = 0
+            lines_y1 = _ZERO
+            lines_df = _ZERO
             feasible = True
-            for idx, req in enumerate(request.mobile_lines):
+            for req in request.mobile_lines:
                 st = _best_standalone_for_line(
                     req,
                     mobile_offers,
                     global_needs_5g=request.requires_5g,
-                    include_promos=request.include_promos,
+                    include_promos=include_promos,
                     restrict_operator=op,
+                    rank_cost_by_id=rank_cost_by_id,
                 )
                 if st is None:
                     feasible = False
                     break
-                max_perm = max(max_perm, st.permanence_months)
-                picked.append(
-                    TelcoLineAssignment(
-                        line_index=idx,
-                        required_gb=req.min_gb,
-                        offer_id=st.offer_id,
-                        operator=st.operator,
-                        tariff_name=st.tariff_name,
-                        allocation_kind="standalone_mobile",
-                        monthly_eur=round_telco_eur(st.monthly_eur),
-                        first_year_total_eur=st.year1_base_eur(),
-                        definitive_annual_eur=st.definitive_annual_base_eur(),
-                        offered_gb=st.mobile_gb,
-                        is_unlimited_gb=st.is_unlimited_gb,
-                    )
-                )
+                if st.permanence_months > max_perm:
+                    max_perm = st.permanence_months
+                st_id = id(st)
+                lines_y1 += year1_by_id[st_id]
+                lines_df += def_by_id[st_id]
+                picked_offers.append(st)
             if feasible:
-                _register(
+                _register_light(
                     base_offer=None,
                     landline_addon=_ZERO,
-                    assignments=picked,
+                    lines_year1=lines_y1,
+                    lines_def=lines_df,
+                    choices=[2] * len(picked_offers),
+                    standalone_best=picked_offers,
                     max_perm=max_perm,
                     forced_strategy="unbundled_single",
                     notes=["Modo solo líneas móviles (sin fibra)."],
                 )
 
         if not request.single_operator_only:
-            mixed_picked: list[TelcoLineAssignment] = []
+            mixed_offers: list[TelcoTariffOffer | None] = []
             mixed_perm = 0
+            mixed_y1 = _ZERO
+            mixed_df = _ZERO
             mixed_ok = True
-            for idx, req in enumerate(request.mobile_lines):
+            for req in request.mobile_lines:
                 st = _best_standalone_for_line(
                     req,
                     mobile_offers,
                     global_needs_5g=request.requires_5g,
-                    include_promos=request.include_promos,
+                    include_promos=include_promos,
                     restrict_operator=None,
+                    rank_cost_by_id=rank_cost_by_id,
                 )
                 if st is None:
                     mixed_ok = False
                     break
-                mixed_perm = max(mixed_perm, st.permanence_months)
-                mixed_picked.append(
-                    TelcoLineAssignment(
-                        line_index=idx,
-                        required_gb=req.min_gb,
-                        offer_id=st.offer_id,
-                        operator=st.operator,
-                        tariff_name=st.tariff_name,
-                        allocation_kind="standalone_mobile",
-                        monthly_eur=round_telco_eur(st.monthly_eur),
-                        first_year_total_eur=st.year1_base_eur(),
-                        definitive_annual_eur=st.definitive_annual_base_eur(),
-                        offered_gb=st.mobile_gb,
-                        is_unlimited_gb=st.is_unlimited_gb,
-                    )
-                )
+                if st.permanence_months > mixed_perm:
+                    mixed_perm = st.permanence_months
+                st_id = id(st)
+                mixed_y1 += year1_by_id[st_id]
+                mixed_df += def_by_id[st_id]
+                mixed_offers.append(st)
             if mixed_ok:
-                _register(
+                _register_light(
                     base_offer=None,
                     landline_addon=_ZERO,
-                    assignments=mixed_picked,
+                    lines_year1=mixed_y1,
+                    lines_def=mixed_df,
+                    choices=[2] * len(mixed_offers),
+                    standalone_best=mixed_offers,
                     max_perm=mixed_perm,
                     forced_strategy=None,
                     notes=["Modo solo líneas móviles combinando operadores."],
@@ -739,25 +1156,33 @@ def optimize_telco_bundle(
                 continue
 
             # Estrategias A y B: operador único (convergente o suelto en el mismo operador).
-            same_op_solution = _solve_lines_for_base(
+            same_op_solution = _solve_lines_lightweight(
                 base_offer=base,
                 lines=request.mobile_lines,
                 mobile_offers=mobile_offers,
                 restrict_operator=base.operator,
                 global_needs_5g=request.requires_5g,
-                include_promos=request.include_promos,
+                include_promos=include_promos,
                 standalone_cache=standalone_cache,
+                rank_cost_by_id=rank_cost_by_id,
+                year1_by_id=year1_by_id,
+                def_by_id=def_by_id,
+                ext_by_id=ext_by_id,
+                dp_plan_cache=dp_plan_cache,
             )
             if same_op_solution is not None:
-                assignments, max_perm = same_op_solution
+                l_y1, l_df, max_perm, choices, st_best = same_op_solution
                 forced: TelcoStrategyKind = (
                     "convergent_single" if base.kind == "convergent" else "unbundled_single"
                 )
                 extra_notes = [base.notes] if base.notes else []
-                _register(
+                _register_light(
                     base_offer=base,
                     landline_addon=landline_addon,
-                    assignments=assignments,
+                    lines_year1=l_y1,
+                    lines_def=l_df,
+                    choices=choices,
+                    standalone_best=st_best,
                     max_perm=max_perm,
                     forced_strategy=forced,
                     notes=extra_notes,
@@ -766,34 +1191,78 @@ def optimize_telco_bundle(
             # Estrategia C: fibra o convergente base + líneas móviles independientes de cualquier
             # operador (omitida si --solo-un-operador está activo).
             if not request.single_operator_only:
-                split_solution = _solve_lines_for_base(
+                split_solution = _solve_lines_lightweight(
                     base_offer=base,
                     lines=request.mobile_lines,
                     mobile_offers=mobile_offers,
                     restrict_operator=None,
                     global_needs_5g=request.requires_5g,
-                    include_promos=request.include_promos,
+                    include_promos=include_promos,
                     standalone_cache=standalone_cache,
+                    rank_cost_by_id=rank_cost_by_id,
+                    year1_by_id=year1_by_id,
+                    def_by_id=def_by_id,
+                    ext_by_id=ext_by_id,
+                    dp_plan_cache=dp_plan_cache,
                 )
                 if split_solution is not None:
-                    assignments, max_perm = split_solution
+                    l_y1, l_df, max_perm, choices, st_best = split_solution
                     extra_notes = [base.notes] if base.notes else []
-                    _register(
+                    _register_light(
                         base_offer=base,
                         landline_addon=landline_addon,
-                        assignments=assignments,
+                        lines_year1=l_y1,
+                        lines_def=l_df,
+                        choices=choices,
+                        standalone_best=st_best,
                         max_perm=max_perm,
                         forced_strategy=None,
                         notes=extra_notes,
                     )
 
-    if not candidates_by_id:
+    if not light_by_key:
         raise TelcoError(
             "Ninguna combinación de fibra/móvil cumple los requisitos indicados "
             "(velocidad, GB, fijo, 5G, red física o sin permanencia)."
         )
 
-    ranked = sorted(candidates_by_id.values(), key=_combo_sort_key)
+    # Ordenar primero por tupla ligera; resolver empates exactos con combo_id SHA1 solo si existen.
+    light_entries = sorted(light_by_key.values(), key=lambda e: e[0])
+    # Identificar índices necesarios: top K (con margen de empate) + best_single + best_split
+    k_limit = request.max_combinations
+    needed_indices: set[int] = set(range(min(k_limit, len(light_entries))))
+    if k_limit < len(light_entries):
+        cut_prefix = light_entries[k_limit - 1][0]
+        idx_tie = k_limit
+        while idx_tie < len(light_entries) and light_entries[idx_tie][0] == cut_prefix:
+            needed_indices.add(idx_tie)
+            idx_tie += 1
+    # Incluir empates de best_single (operator_count == 1) y best_split (operator_count > 1)
+    best_single_prefix: tuple[Decimal, int, int, str] | None = None
+    best_split_prefix: tuple[Decimal, int, int, str] | None = None
+    for idx_e, ent in enumerate(light_entries):
+        op_cnt = ent[0][2]
+        if op_cnt == 1:
+            if best_single_prefix is None:
+                best_single_prefix = ent[0]
+                needed_indices.add(idx_e)
+            elif ent[0] == best_single_prefix:
+                needed_indices.add(idx_e)
+        else:
+            if best_split_prefix is None:
+                best_split_prefix = ent[0]
+                needed_indices.add(idx_e)
+            elif ent[0] == best_split_prefix:
+                needed_indices.add(idx_e)
+
+    materialized_by_id: dict[str, TelcoCombination] = {}
+    for idx_e in sorted(needed_indices):
+        combo = _materialize_entry(light_entries[idx_e])
+        prev = materialized_by_id.get(combo.combo_id)
+        if prev is None or _combo_sort_key(combo) < _combo_sort_key(prev):
+            materialized_by_id[combo.combo_id] = combo
+
+    ranked = sorted(materialized_by_id.values(), key=_combo_sort_key)
     best_overall = ranked[0]
     best_single = next((c for c in ranked if c.operator_count == 1), None)
     best_split = next((c for c in ranked if c.operator_count > 1), None)
