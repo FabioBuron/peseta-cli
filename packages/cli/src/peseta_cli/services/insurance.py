@@ -21,12 +21,14 @@ from peseta_core.insurance import (
     ExclusionClause,
     GroundedField,
     InsuranceAuditResult,
+    InsuranceDeductibleAnalysisResult,
     InsuranceError,
     InsurancePolicyExtracted,
     InsuranceRenewalComparisonResult,
     PolicyGeneralConditions,
     PolicyLineOfBusiness,
     PolicyParticularConditions,
+    analyze_insurance_deductible,
     compare_insurance_policies,
     compare_insurance_renewals,
     generate_cancellation_letter,
@@ -666,3 +668,45 @@ def run_insurance_cancellation_letter(
         safe_target.parent.mkdir(parents=True, exist_ok=True)
         safe_target.write_text(result.letter_markdown, encoding="utf-8")
     return result, safe_target
+
+
+def run_insurance_deductible_analysis(
+    *,
+    demo: bool = False,
+    comprehensive_premium_eur: Decimal | None = None,
+    deductible_premium_eur: Decimal | None = None,
+    deductible_amount_eur: Decimal | None = None,
+    third_party_premium_eur: Decimal | None = None,
+    vehicle_market_value_eur: Decimal | None = None,
+) -> InsuranceDeductibleAnalysisResult:
+    """Ejecuta el análisis local de franquicia y terceros con verificación cero PII."""
+
+    if demo:
+        result = analyze_insurance_deductible(
+            comprehensive_premium_eur=comprehensive_premium_eur or Decimal("820.00"),
+            deductible_premium_eur=deductible_premium_eur or Decimal("490.00"),
+            deductible_amount_eur=deductible_amount_eur or Decimal("300.00"),
+            third_party_premium_eur=third_party_premium_eur or Decimal("260.00"),
+            vehicle_market_value_eur=vehicle_market_value_eur or Decimal("5500.00"),
+            input_mode="demo",
+        )
+    else:
+        if (
+            comprehensive_premium_eur is None
+            or deductible_premium_eur is None
+            or deductible_amount_eur is None
+        ):
+            raise InsuranceError(
+                "Debes indicar prima sin franquicia, prima con franquicia y "
+                "el importe de la franquicia (o usa --demo)."
+            )
+        result = analyze_insurance_deductible(
+            comprehensive_premium_eur=comprehensive_premium_eur,
+            deductible_premium_eur=deductible_premium_eur,
+            deductible_amount_eur=deductible_amount_eur,
+            third_party_premium_eur=third_party_premium_eur,
+            vehicle_market_value_eur=vehicle_market_value_eur,
+            input_mode="manual",
+        )
+    assert_no_pii(result.model_dump_json(), context="insurance deductible analysis")
+    return result

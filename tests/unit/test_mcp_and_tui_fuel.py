@@ -197,7 +197,7 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.7.0"},
+                    "clientInfo": {"name": "pytest-stdio-smoke", "version": "0.7.1"},
                 },
             }
         )
@@ -224,8 +224,10 @@ def test_mcp_stdio_subprocess_jsonrpc_smoke_no_stdout_leak() -> None:
             "optimize_ev_route",
             "audit_insurance_policies",
             "simulate_gas_tur",
+            "compare_heating_systems",
             "optimize_telco_bundle",
             "compare_insurance_renewals",
+            "analyze_insurance_deductible",
             "generate_cancellation_letter",
             "analyze_mortgage_bonuses",
             "simulate_mortgage_prepayment",

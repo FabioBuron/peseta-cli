@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from peseta_cli.mcp.compact import rewrite_cli_flags_for_mcp
 from peseta_core.models.mcp import McpResponseStatus, McpToolResponse
 from peseta_core.privacy import assert_no_pii
 
@@ -86,9 +87,9 @@ def build_guidance_response(
         degraded_mode=False,
         taxes_included=True,
         status=status,
-        agent_summary=agent_summary,
-        assumptions=assumptions or [],
-        warnings=warnings or [],
+        agent_summary=rewrite_cli_flags_for_mcp(agent_summary),
+        assumptions=[rewrite_cli_flags_for_mcp(a) for a in (assumptions or [])],
+        warnings=[rewrite_cli_flags_for_mcp(w) for w in (warnings or [])],
         error=error,
     )
     out = env.to_safe_dict(exclude_none=True)
@@ -107,7 +108,9 @@ def build_error_response(
     agent_summary: str | None = None,
 ) -> dict[str, Any]:
     """Construye un envelope estructurado status='error' sin tracebacks ni PII."""
-    err_obj: dict[str, Any] = {"code": code, "message": message, "hint": hint}
+    clean_msg = rewrite_cli_flags_for_mcp(message)
+    clean_hint = rewrite_cli_flags_for_mcp(hint)
+    err_obj: dict[str, Any] = {"code": code, "message": clean_msg, "hint": clean_hint}
     if details is not None:
         err_obj["details"] = details
     if allowed_values is not None:
@@ -119,7 +122,11 @@ def build_error_response(
         degraded_mode=False,
         taxes_included=True,
         status="error",
-        agent_summary=agent_summary or f"{message} {hint}".strip(),
+        agent_summary=(
+            rewrite_cli_flags_for_mcp(agent_summary)
+            if agent_summary
+            else f"{clean_msg} {clean_hint}".strip()
+        ),
         error=err_obj,
     )
     out = env.to_safe_dict(exclude_none=True)

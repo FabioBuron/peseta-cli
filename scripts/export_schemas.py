@@ -12,10 +12,12 @@ from peseta_core.describe import DescribeDocument
 from peseta_core.electricity.simulator import ElectricitySimulationOutput
 from peseta_core.ev.models import EvRouteOptimizationResult
 from peseta_core.fuel.models import FuelRouteOptimizationResult, NearbyFuelResult
+from peseta_core.gas.heating import HeatingComparisonOutput
 from peseta_core.gas.models import GasSimulationOutput
 from peseta_core.insurance import (
     CancellationLetterResult,
     InsuranceAuditResult,
+    InsuranceDeductibleAnalysisResult,
     InsuranceRenewalComparisonResult,
 )
 from peseta_core.models.mcp import McpToolResponse
@@ -30,12 +32,14 @@ SCHEMAS_DIR = ROOT_DIR / "docs" / "schemas"
 SCHEMA_SPECS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("electricity.schema.json", ElectricitySimulationOutput),
     ("gas.schema.json", GasSimulationOutput),
+    ("heating.schema.json", HeatingComparisonOutput),
     ("fuel.schema.json", FuelRouteOptimizationResult),
     ("nearby_fuel.schema.json", NearbyFuelResult),
     ("ev_route.schema.json", EvRouteOptimizationResult),
     ("telco.schema.json", TelcoOptimizationOutput),
     ("insurance.schema.json", InsuranceAuditResult),
     ("insurance_renewal.schema.json", InsuranceRenewalComparisonResult),
+    ("insurance_deductible.schema.json", InsuranceDeductibleAnalysisResult),
     ("cancellation.schema.json", CancellationLetterResult),
     ("mortgage.schema.json", MortgageOutputDocument),
     ("report.schema.json", ReportJsonOutput),
