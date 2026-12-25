@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -35,6 +35,7 @@ from peseta_core.fuel import (
     apply_brand_filter,
     apply_discounts_to_candidates,
     build_degraded_fuel_route_result,
+    compute_station_price_trend,
     extract_city_or_postal_from_address,
     is_street_address_like,
     normalize_fuel_type,
@@ -1143,10 +1144,28 @@ def _resolve_maps_route_inputs(
     warnings: list[str] = []
     assumptions: list[str] = []
     url_avoid_tolls: bool | None = None
-    extra_wp_eps = [
-        _sanitize_plain_location_endpoint(w, fallback_label=f"Parada {i + 1}")
-        for i, w in enumerate(waypoints)
-    ]
+    extra_wp_eps: list[_ResolvedEndpoint] = []
+    if len(waypoints) > 3:
+        raise FuelError("Máximo 3 paradas intermedias (--pasando-por).")
+    for i, w in enumerate(waypoints):
+        if looks_like_maps_url(w):
+            parsed_wp = _expand_and_parse_maps_input(w, expand_http_client=expand_http_client)
+            warnings.extend(parsed_wp.warnings)
+            if parsed_wp.kind != "place":
+                raise MapUrlParseError(
+                    f"La parada intermedia #{i + 1} contiene una ruta completa, no un lugar/pin."
+                )
+            extra_wp_eps.append(
+                _endpoint_from_maps_place(
+                    parsed_wp.place,
+                    parsed_wp.place_coords,
+                    fallback=f"Parada {i + 1}",
+                )
+            )
+        else:
+            extra_wp_eps.append(
+                _sanitize_plain_location_endpoint(w, fallback_label=f"Parada {i + 1}")
+            )
 
     if maps_url is not None and not (origin and destination):
         parsed = _expand_and_parse_maps_input(maps_url, expand_http_client=expand_http_client)
@@ -1376,6 +1395,47 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * _EARTH_RADIUS_M * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+def _compute_via_progresses(
+    wp_pts: Sequence[GeoPoint],
+    polyline: list[tuple[float, float]],
+) -> list[Decimal]:
+    """Proyecta cada punto intermedio sobre la polilínea devolviendo progreso [0, 1]."""
+    if not wp_pts:
+        return []
+    if len(polyline) < 2:
+        return [
+            (Decimal(i + 1) / Decimal(len(wp_pts) + 1)).quantize(Decimal("0.0001"))
+            for i in range(len(wp_pts))
+        ]
+    out: list[Decimal] = []
+    for pt in wp_pts:
+        _, prog = _project_onto_polyline(pt.lat, pt.lon, polyline)
+        clamped = max(0.0, min(1.0, prog))
+        out.append(Decimal(f"{clamped:.4f}"))
+    return out
+
+
+def _record_station_history_safe(
+    database: LocalDatabase,
+    fuel_type: str,
+    stops: Sequence[Any],
+    *,
+    day: date | None = None,
+) -> None:
+    """Persiste precios en el histórico local 30d tolerando bases de solo lectura."""
+    obs = [
+        (s.station_id, fuel_type, s.pump_price_eur_l or s.price_eur_l)
+        for s in stops
+        if getattr(s, "station_id", None)
+    ]
+    if not obs:
+        return
+    try:
+        database.record_fuel_price_history(obs, day=day)
+    except PermissionError:
+        return
+
+
 def _project_onto_polyline(
     lat: float,
     lon: float,
@@ -1484,10 +1544,11 @@ def _run_ors_miteco_fallback(
     resolved_dest_ep: _ResolvedEndpoint | None = None,
     resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
     initial_assumptions: Sequence[str] = (),
+    disable_mirror: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
 
     if resolved_origin_ep is not None and resolved_dest_ep is not None:
         origin_ep = resolved_origin_ep
@@ -1526,7 +1587,10 @@ def _run_ors_miteco_fallback(
         if owns_ors:
             client.close()
 
-    m_client = miteco_client or MitecoClient(db=db)
+    m_client = miteco_client or MitecoClient(
+        db=db,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
             polyline, request.fuel_type, offline=False
@@ -1606,6 +1670,7 @@ def _run_ors_miteco_fallback(
         "Fallback sin VPS (ORS + MITECO directo): no se aplicó doble pasada Valhalla en autovía; "
         "verifica el sentido de la calzada antes de desviarte.",
     ]
+    wp_progs = _compute_via_progresses(wp_pts, polyline)
     result = optimize_fuel_stops(
         origin=origin_pt,
         destination=dest_pt,
@@ -1632,6 +1697,8 @@ def _run_ors_miteco_fallback(
         round_trip=request.round_trip,
         round_trip_turnaround=dest_pt if request.round_trip else None,
         avoid_tolls=request.avoid_tolls,
+        via_points=wp_pts,
+        via_progresses=wp_progs,
         extra_assumptions=[
             *initial_assumptions,
             "Desvío estimado linealmente (2x distancia al corredor ORS) sin grafo Valhalla.",
@@ -1671,10 +1738,11 @@ def _run_valhalla_direct_fallback(
     resolved_dest_ep: _ResolvedEndpoint | None = None,
     resolved_wp_eps: Sequence[_ResolvedEndpoint] | None = None,
     initial_assumptions: Sequence[str] = (),
+    disable_mirror: bool = False,
 ) -> tuple[FuelRouteOptimizationResult, list[StationCandidate]]:
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
 
     safe_valhalla_url = _validate_http_base_url(valhalla_base_url, "PESETA_VALHALLA_URL")
     safe_geocoder_url = _validate_http_base_url(geocoder_base_url, "PESETA_GEOCODER_URL")
@@ -1811,7 +1879,10 @@ def _run_valhalla_direct_fallback(
             if owns_val:
                 val_client.close()
 
-    m_client = miteco_client or MitecoClient(db=db)
+    m_client = miteco_client or MitecoClient(
+        db=db,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
             polyline, request.fuel_type, offline=False
@@ -2023,6 +2094,7 @@ def _run_valhalla_direct_fallback(
         if (request.round_trip and toll_km is not None)
         else toll_km
     )
+    wp_progs = _compute_via_progresses(wp_pts, polyline)
     result = optimize_fuel_stops(
         origin=origin_pt,
         destination=dest_pt,
@@ -2053,6 +2125,8 @@ def _run_valhalla_direct_fallback(
         has_toll=has_toll,
         toll_km=eff_toll_km,
         toll_roads=toll_roads,
+        via_points=wp_pts,
+        via_progresses=wp_progs,
         extra_assumptions=[
             *initial_assumptions,
             osm_attribution,
@@ -2104,6 +2178,7 @@ def run_fuel_optimization(
     stop_penalty_eur: Decimal = Decimal("2.00"),
     include_qr: bool = True,
     offline: bool = False,
+    disable_mirror: bool = False,
     use_profile: bool = True,
     verify_detour: bool = False,
     db: LocalDatabase | None = None,
@@ -2263,9 +2338,12 @@ def run_fuel_optimization(
         if brand_discounts:
             resolved_discounts.update(parse_brand_discounts(brand_discounts))
 
+    if waypoints and len(waypoints) > 3:
+        raise FuelError("Máximo 3 paradas intermedias (--pasando-por).")
+
     if offline:
         # Validar seguridad anti-SSRF antes de rechazar modo offline
-        for maybe_url in (maps_url, origin, destination):
+        for maybe_url in (maps_url, origin, destination, *(waypoints or ())):
             if maybe_url and looks_like_maps_url(maybe_url):
                 validate_maps_url_security(maybe_url, allow_shorteners=True, allow_consent=True)
         raise FuelError(
@@ -2375,6 +2453,7 @@ def run_fuel_optimization(
             resolved_dest_ep=dest_ep,
             resolved_wp_eps=wp_eps,
             initial_assumptions=maps_assumptions,
+            disable_mirror=disable_mirror,
         )
     else:
         raw_valhalla = (
@@ -2403,6 +2482,7 @@ def run_fuel_optimization(
             valhalla_http_client=valhalla_http_client,
             geocoder_http_client=geocoder_http_client,
             expand_http_client=expand_http_client,
+            disable_mirror=disable_mirror,
             initial_warnings=warnings,
             brand_filter=brand_filter,
             vps_fallback=vps_failed,
@@ -2414,6 +2494,8 @@ def run_fuel_optimization(
         )
 
     assert_no_pii(fb_result.model_dump_json(), context="fuel fallback output")
+    if not fb_result.degraded_mode and fb_result.stops:
+        _record_station_history_safe(database, fb_result.fuel_type, fb_result.stops[:5])
     _save_recent_fuel_analysis(database, fb_result)
     qr_target = (
         fb_result.google_maps_itinerary_url
@@ -2578,6 +2660,7 @@ def run_nearby_fuel(
     top_n: int = 5,
     include_qr: bool = True,
     offline: bool = False,
+    disable_mirror: bool = False,
     use_profile: bool = True,
     db: LocalDatabase | None = None,
     miteco_client: MitecoClient | None = None,
@@ -2590,7 +2673,7 @@ def run_nearby_fuel(
     """Busca y ordena gasolineras cercanas (`peseta ruta cerca`) con descuentos y desvío."""
     import httpx
 
-    from peseta_cli.clients.miteco import MitecoClient
+    from peseta_cli.clients.miteco import MitecoClient, is_mirror_disabled
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.profile import factory_profile_snapshot
@@ -2757,7 +2840,10 @@ def run_nearby_fuel(
                 if owns_geo:
                     geo_client.close()
 
-    m_client = miteco_client or MitecoClient(db=database)
+    m_client = miteco_client or MitecoClient(
+        db=database,
+        allow_mirror=not is_mirror_disabled(disable_mirror=disable_mirror),
+    )
     pad_deg = max(0.08, float(radius_km) / 111.0 + 0.03)
     if hasattr(m_client, "fetch_stations_for_corridor"):
         miteco_res = m_client.fetch_stations_for_corridor(
@@ -2885,6 +2971,32 @@ def run_nearby_fuel(
         extra_warnings=warnings,
     )
     assert_no_pii(res.model_dump_json(), context="nearby fuel output")
+    if res.stops:
+        today_utc = datetime.now(UTC).date()
+        _record_station_history_safe(database, resolved_fuel, res.stops, day=today_utc)
+        history_map = database.get_fuel_price_history(
+            [s.station_id for s in res.stops],
+            resolved_fuel,
+            today=today_utc,
+        )
+        enriched_stops = [
+            s.model_copy(
+                update={
+                    "price_trend": compute_station_price_trend(
+                        s.pump_price_eur_l or s.price_eur_l,
+                        history_map.get(s.station_id, []),
+                        today=today_utc,
+                    )
+                }
+            )
+            for s in res.stops
+        ]
+        res = res.model_copy(
+            update={
+                "stops": enriched_stops,
+                "best_stop": enriched_stops[0] if enriched_stops else None,
+            }
+        )
     qr_txt = (
         render_qr_unicode(res.best_stop.google_maps_url)
         if (include_qr and res.best_stop is not None)

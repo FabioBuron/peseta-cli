@@ -392,6 +392,28 @@ def _reconstruct_decimal_plan(
     )
 
 
+def _interleave_via_and_stops(
+    via_points: Sequence[GeoPoint],
+    via_progresses: Sequence[Decimal],
+    stop_items: Sequence[tuple[Decimal, GeoPoint]],
+) -> list[GeoPoint]:
+    """Mezcla paradas obligatorias y repostajes respetando orden de progreso en ruta."""
+    if not via_points:
+        return [pt for _, pt in stop_items]
+    tagged: list[tuple[Decimal, int, int, GeoPoint]] = []
+    for idx, pt in enumerate(via_points):
+        prog = (
+            via_progresses[idx]
+            if idx < len(via_progresses)
+            else Decimal(idx + 1) / Decimal(len(via_points) + 1)
+        )
+        tagged.append((prog, 0, idx, pt))
+    for idx, (prog, pt) in enumerate(stop_items):
+        tagged.append((prog, 1, idx, pt))
+    tagged.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in tagged]
+
+
 def optimize_fuel_multistop(
     *,
     origin: GeoPoint,
@@ -422,6 +444,8 @@ def optimize_fuel_multistop(
     has_toll: bool | None = None,
     toll_km: Decimal | None = None,
     toll_roads: Sequence[str] = (),
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -527,22 +551,22 @@ def optimize_fuel_multistop(
                 for idx, s in enumerate(evaluated_opt[:max_optional_stops], start=1)
             ]
         if round_trip and round_trip_turnaround is not None:
-            g_url = build_google_maps_multistop_url(
-                origin, origin, (round_trip_turnaround,), avoid_tolls=avoid_tolls
-            )
+            rt_wps = [*via_points, round_trip_turnaround, *reversed(via_points)]
+            g_url = build_google_maps_multistop_url(origin, origin, rt_wps, avoid_tolls=avoid_tolls)
             a_url, _ = build_apple_maps_multistop_url(
-                origin, origin, (round_trip_turnaround,), avoid_tolls=avoid_tolls
+                origin, origin, rt_wps, avoid_tolls=avoid_tolls
             )
         else:
             g_url = build_google_maps_multistop_url(
-                origin, destination, (), avoid_tolls=avoid_tolls
+                origin, destination, via_points, avoid_tolls=avoid_tolls
             )
             a_url, _ = build_apple_maps_multistop_url(
-                origin, destination, (), avoid_tolls=avoid_tolls
+                origin, destination, via_points, avoid_tolls=avoid_tolls
             )
         return FuelRouteOptimizationResult(
             origin=origin,
             destination=destination,
+            via_points=list(via_points),
             fuel_type=fuel_type,
             base_distance_km=base_distance_km,
             base_duration_min=base_duration_min,
@@ -860,9 +884,53 @@ def optimize_fuel_multistop(
             "Con 1 parada basta para completar la ruta; el combustible del desvío ya está "
             "incluido en los litros repostados."
         )
+        best_pt = GeoPoint(lat=best.lat, lon=best.lon, label=best.rotulo)
+        if via_points:
+            if round_trip and round_trip_turnaround is not None:
+                half_progs = [p / Decimal("2") for p in via_progresses]
+                if best.leg_direction == "return":
+                    mid_wps = [
+                        *via_points,
+                        round_trip_turnaround,
+                        *_interleave_via_and_stops(
+                            list(reversed(via_points)),
+                            [Decimal("1") - p for p in reversed(half_progs)],
+                            [(best.route_progress, best_pt)],
+                        ),
+                    ]
+                else:
+                    mid_wps = [
+                        *_interleave_via_and_stops(
+                            via_points,
+                            half_progs,
+                            [(best.route_progress, best_pt)],
+                        ),
+                        round_trip_turnaround,
+                        *reversed(via_points),
+                    ]
+                single_g_url = build_google_maps_multistop_url(
+                    origin, origin, mid_wps, avoid_tolls=avoid_tolls
+                )
+                single_a_url, _ = build_apple_maps_multistop_url(
+                    origin, origin, mid_wps, avoid_tolls=avoid_tolls
+                )
+            else:
+                ordered_mid = _interleave_via_and_stops(
+                    via_points, via_progresses, [(best.route_progress, best_pt)]
+                )
+                single_g_url = build_google_maps_multistop_url(
+                    origin, destination, ordered_mid, avoid_tolls=avoid_tolls
+                )
+                single_a_url, _ = build_apple_maps_multistop_url(
+                    origin, destination, ordered_mid, avoid_tolls=avoid_tolls
+                )
+        else:
+            single_g_url = best.google_maps_url
+            single_a_url = best.apple_maps_url
         return FuelRouteOptimizationResult(
             origin=origin,
             destination=destination,
+            via_points=list(via_points),
             fuel_type=fuel_type,
             base_distance_km=base_distance_km,
             base_duration_min=base_duration_min,
@@ -879,8 +947,8 @@ def optimize_fuel_multistop(
             total_trip_fuel_cost_eur=best.refuel_cost_eur,
             total_trip_net_cost_eur=best.net_cost_eur,
             total_estimated_savings_eur=best.estimated_savings_eur,
-            google_maps_itinerary_url=best.google_maps_url,
-            apple_maps_itinerary_url=best.apple_maps_url,
+            google_maps_itinerary_url=single_g_url,
+            apple_maps_itinerary_url=single_a_url,
             brand_filter_applied=brand_filter_applied,
             stations_excluded_by_brand=stations_excluded_by_brand,
             brand_discounts_applied=dict(brand_discounts_applied or {}),
@@ -934,17 +1002,24 @@ def optimize_fuel_multistop(
         "El combustible de los desvíos ya está incluido en 'liters_filled'."
     )
     if round_trip and round_trip_turnaround is not None:
-        out_pts = [
-            GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo)
+        out_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo))
             for s in plan_stops
             if s.leg_direction != "return"
         ]
-        ret_pts = [
-            GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo)
+        ret_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo))
             for s in plan_stops
             if s.leg_direction == "return"
         ]
-        rt_waypoints = [*out_pts, round_trip_turnaround, *ret_pts]
+        half_progs = [p / Decimal("2") for p in via_progresses]
+        out_wps = _interleave_via_and_stops(via_points, half_progs, out_items)
+        ret_wps = _interleave_via_and_stops(
+            list(reversed(via_points)),
+            [Decimal("1") - p for p in reversed(half_progs)],
+            ret_items,
+        )
+        rt_waypoints = [*out_wps, round_trip_turnaround, *ret_wps]
         g_itin_url = build_google_maps_multistop_url(
             origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
         )
@@ -952,17 +1027,21 @@ def optimize_fuel_multistop(
             origin, origin, rt_waypoints, avoid_tolls=avoid_tolls
         )
     else:
-        stop_points = [GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo) for s in plan_stops]
+        stop_items = [
+            (s.route_progress, GeoPoint(lat=s.lat, lon=s.lon, label=s.rotulo)) for s in plan_stops
+        ]
+        ordered_wps = _interleave_via_and_stops(via_points, via_progresses, stop_items)
         g_itin_url = build_google_maps_multistop_url(
-            origin, destination, stop_points, avoid_tolls=avoid_tolls
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
         )
         a_itin_url, _ = build_apple_maps_multistop_url(
-            origin, destination, stop_points, avoid_tolls=avoid_tolls
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
         )
 
     return FuelRouteOptimizationResult(
         origin=origin,
         destination=destination,
+        via_points=list(via_points),
         fuel_type=fuel_type,
         base_distance_km=base_distance_km,
         base_duration_min=base_duration_min,
@@ -1034,6 +1113,8 @@ def optimize_fuel_stops(
     has_toll: bool | None = None,
     toll_km: Decimal | None = None,
     toll_roads: Sequence[str] = (),
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> FuelRouteOptimizationResult:
@@ -1076,6 +1157,8 @@ def optimize_fuel_stops(
             has_toll=has_toll,
             toll_km=toll_km,
             toll_roads=toll_roads,
+            via_points=via_points,
+            via_progresses=via_progresses,
             extra_assumptions=extra_assumptions,
             extra_warnings=extra_warnings,
         )
@@ -1224,9 +1307,52 @@ def optimize_fuel_stops(
         warnings.append(APPLE_MAPS_MULTISTOP_WARNING)
 
     best = ranked[0] if ranked else None
+    g_it_url: str | None = best.google_maps_url if best is not None else None
+    a_it_url: str | None = best.apple_maps_url if best is not None else None
+    if best is not None and via_points:
+        best_pt = GeoPoint(lat=best.lat, lon=best.lon, label=best.rotulo)
+        if round_trip and round_trip_turnaround is not None:
+            half_progs = [p / Decimal("2") for p in via_progresses]
+            if best.leg_direction == "return":
+                mid_wps = [
+                    *via_points,
+                    round_trip_turnaround,
+                    *_interleave_via_and_stops(
+                        list(reversed(via_points)),
+                        [Decimal("1") - p for p in reversed(half_progs)],
+                        [(best.route_progress, best_pt)],
+                    ),
+                ]
+            else:
+                mid_wps = [
+                    *_interleave_via_and_stops(
+                        via_points,
+                        half_progs,
+                        [(best.route_progress, best_pt)],
+                    ),
+                    round_trip_turnaround,
+                    *reversed(via_points),
+                ]
+            g_it_url = build_google_maps_multistop_url(
+                origin, origin, mid_wps, avoid_tolls=avoid_tolls
+            )
+            a_it_url, _ = build_apple_maps_multistop_url(
+                origin, origin, mid_wps, avoid_tolls=avoid_tolls
+            )
+        else:
+            ordered_mid = _interleave_via_and_stops(
+                via_points, via_progresses, [(best.route_progress, best_pt)]
+            )
+            g_it_url = build_google_maps_multistop_url(
+                origin, destination, ordered_mid, avoid_tolls=avoid_tolls
+            )
+            a_it_url, _ = build_apple_maps_multistop_url(
+                origin, destination, ordered_mid, avoid_tolls=avoid_tolls
+            )
     return FuelRouteOptimizationResult(
         origin=origin,
         destination=destination,
+        via_points=list(via_points),
         fuel_type=fuel_type,
         base_distance_km=base_distance_km,
         base_duration_min=base_duration_min,
@@ -1241,8 +1367,8 @@ def optimize_fuel_stops(
         total_estimated_savings_eur=(
             best.estimated_savings_eur if best is not None else Decimal("0.00")
         ),
-        google_maps_itinerary_url=best.google_maps_url if best is not None else None,
-        apple_maps_itinerary_url=best.apple_maps_url if best is not None else None,
+        google_maps_itinerary_url=g_it_url,
+        apple_maps_itinerary_url=a_it_url,
         brand_filter_applied=brand_filter_applied,
         stations_excluded_by_brand=stations_excluded_by_brand,
         brand_discounts_applied=dict(brand_discounts_applied or {}),
@@ -1499,6 +1625,7 @@ def build_degraded_fuel_route_result(
     return FuelRouteOptimizationResult(
         origin=origin,
         destination=destination,
+        via_points=list(waypoints),
         fuel_type=fuel_type,
         base_distance_km=base_distance_km,
         base_duration_min=base_duration_min,

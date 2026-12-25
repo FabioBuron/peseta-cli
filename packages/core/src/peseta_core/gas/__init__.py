@@ -1,6 +1,27 @@
 """Motor determinista de Gas Natural (peajes RL.1/RL.2/RL.3, TUR BOE e IEH)."""
 
 from peseta_core.fiscal.gas_rules import GasToll
+from peseta_core.gas.heating import (
+    CTE_HEATING_INTENSITY_KWH_M2_YEAR,
+    DEFAULT_GAS_EFFICIENCY,
+    DEFAULT_HEATING_OIL_EUR_LITER,
+    DEFAULT_OIL_EFFICIENCY,
+    DEFAULT_SCOP_BY_ZONE,
+    HEATING_OIL_PCI_KWH_PER_LITER,
+    ClimateZone,
+    HeatingComparisonOutput,
+    HeatingDemandSource,
+    HeatingError,
+    HeatingPaybackSummary,
+    HeatingSystemCostBreakdown,
+    HeatingSystemId,
+    InsulationLevel,
+    compare_heating_systems,
+    estimate_cte_thermal_demand_kwh,
+    normalize_climate_zone,
+    normalize_heating_system,
+    normalize_insulation_level,
+)
 from peseta_core.gas.models import (
     DEFAULT_PCS_KWH_PER_M3,
     DemoGasScenario,
@@ -21,7 +42,14 @@ from peseta_core.gas.qr import CnmcGasQrInvoice, GasQrParseError, parse_cnmc_gas
 from peseta_core.gas.simulator import compare_gas_tariffs, simulate_gas_bill
 
 __all__ = [
+    "CTE_HEATING_INTENSITY_KWH_M2_YEAR",
+    "DEFAULT_GAS_EFFICIENCY",
+    "DEFAULT_HEATING_OIL_EUR_LITER",
+    "DEFAULT_OIL_EFFICIENCY",
     "DEFAULT_PCS_KWH_PER_M3",
+    "DEFAULT_SCOP_BY_ZONE",
+    "HEATING_OIL_PCI_KWH_PER_LITER",
+    "ClimateZone",
     "CnmcGasQrInvoice",
     "DemoGasScenario",
     "GasBillSimulationResult",
@@ -36,9 +64,21 @@ __all__ = [
     "GasTariffComparisonItem",
     "GasTariffType",
     "GasToll",
+    "HeatingComparisonOutput",
+    "HeatingDemandSource",
+    "HeatingError",
+    "HeatingPaybackSummary",
+    "HeatingSystemCostBreakdown",
+    "HeatingSystemId",
+    "InsulationLevel",
     "compare_gas_tariffs",
+    "compare_heating_systems",
+    "estimate_cte_thermal_demand_kwh",
     "infer_gas_toll",
+    "normalize_climate_zone",
     "normalize_gas_toll",
+    "normalize_heating_system",
+    "normalize_insulation_level",
     "parse_cnmc_gas_qr",
     "simulate_gas_bill",
 ]

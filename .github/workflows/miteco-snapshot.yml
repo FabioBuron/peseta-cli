@@ -1,0 +1,65 @@
+name: MITECO Daily Snapshot
+
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: miteco-snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    name: Build & Publish Daily MITECO Snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace (peseta CLI only)
+        run: uv sync --package peseta --locked
+
+      - name: Build compact MITECO snapshot (< 1 MB, zero PII)
+        run: |
+          uv run --package peseta python scripts/build_miteco_snapshot.py --output-dir snapshot_out
+          ls -lh snapshot_out/
+          size=$(stat -c%s snapshot_out/miteco_snapshot.json.gz)
+          echo "Snapshot gzip size: ${size} bytes"
+          test "$size" -lt 1048576
+
+      - name: Publish snapshot to fixed pre-release (data-miteco-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="data-miteco-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              snapshot_out/miteco_snapshot.json.gz \
+              snapshot_out/miteco_snapshot_meta.json \
+              --clobber
+            gh release edit "$TAG" \
+              --prerelease \
+              --latest=false \
+              --title "Daily MITECO Fuel Snapshot (auto)" \
+              --notes-file snapshot_out/miteco_snapshot_meta.json
+          else
+            gh release create "$TAG" \
+              snapshot_out/miteco_snapshot.json.gz \
+              snapshot_out/miteco_snapshot_meta.json \
+              --prerelease \
+              --latest=false \
+              --title "Daily MITECO Fuel Snapshot (auto)" \
+              --notes-file snapshot_out/miteco_snapshot_meta.json
+          fi

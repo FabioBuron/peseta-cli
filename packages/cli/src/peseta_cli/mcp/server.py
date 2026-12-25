@@ -21,11 +21,14 @@ from mcp.types import TextContent, ToolAnnotations
 
 from peseta_cli.mcp.compact import (
     DetailLevel,
+    clean_mcp_texts,
     compact_electricity,
     compact_ev_route,
     compact_fuel_route,
     compact_gas,
+    compact_heating,
     compact_insurance_audit,
+    compact_insurance_deductible,
     compact_insurance_renewal,
     compact_json_schema,
     compact_mortgage_bonuses,
@@ -33,12 +36,14 @@ from peseta_cli.mcp.compact import (
     compact_nearby_fuel,
     compact_report,
     compact_telco,
-    dedupe_texts,
+    rewrite_cli_flags_for_mcp,
     summarize_electricity,
     summarize_ev_route,
     summarize_fuel_route,
     summarize_gas,
+    summarize_heating,
     summarize_insurance_audit,
+    summarize_insurance_deductible,
     summarize_insurance_renewal,
     summarize_mortgage_bonuses,
     summarize_mortgage_prepayment,
@@ -133,7 +138,9 @@ def _inspect_maps_url_for_guidance(maps_url: str) -> tuple[dict[str, Any], bool,
     )
     info: dict[str, Any] = {}
     if not missing_origin and (parsed.origin is not None or parsed.origin_coords is not None):
-        info["origin"] = _sanitize_maps_place_label(parsed.origin, fallback="Origen (Maps)")
+        orig_label = _sanitize_maps_place_label(parsed.origin, fallback="")
+        if orig_label:
+            info["origin"] = orig_label
     if parsed.destination is not None or parsed.destination_coords is not None:
         info["destination"] = _sanitize_maps_place_label(
             parsed.destination, fallback="Destino (Maps)"
@@ -157,30 +164,34 @@ def _validation_error_dict(exc: McpInputValidationError) -> dict[str, Any]:
     )
 
 
-_CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
-    ("usa --demo", "usa demo=True"),
-    ("o '--demo'", "o demo=True"),
-    ("o --demo", "o demo=True"),
-    ("en modo --offline", "con offline=True"),
-    ("(--producto)", "(productos)"),
-    (
-        "--producto 'hogar:350:220:0.20'",
-        "productos=['hogar:350:220:0.20']",
+_PROFILE_KEYS_BY_TOOL: dict[str, tuple[str, ...]] = {
+    "simulate_electricity_20td": (
+        "territorio",
+        "bono_social",
+        "potencia_p1_kw",
+        "potencia_p2_kw",
     ),
-    (
-        "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
-        "productos=['vida:420:180:0.40', 'hogar:350:220:0.20']",
+    "analyze_electricity_csv": (
+        "territorio",
+        "bono_social",
+        "potencia_p1_kw",
+        "potencia_p2_kw",
     ),
-    ("--producto ", "productos "),
-)
+    "simulate_gas_tur": ("territorio",),
+    "optimize_fuel_route": (
+        "carburante",
+        "consumo_l_100km",
+        "litros_repostaje",
+        "evitar_peajes",
+    ),
+    "find_nearby_fuel": ("carburante", "consumo_l_100km", "litros_repostaje"),
+    "optimize_ev_route": ("evitar_peajes",),
+}
 
 
 def _rewrite_cli_flags_for_mcp(text: str) -> str:
     """Adapta referencias residuales a flags CLI en mensajes de error para consumidores MCP."""
-    out = text
-    for old, new in _CLI_FLAG_REPLACEMENTS:
-        out = out.replace(old, new)
-    return out
+    return rewrite_cli_flags_for_mcp(text)
 
 
 def _profile_confirmation_question(tool_name: str) -> str:
@@ -241,7 +252,7 @@ def _resolve_mcp_profile_decision(
         # Sin bucles molestos: si ya llegaron todos los overrides de perfil, ejecuta directo.
         if explicit_profile_complete:
             return False, None
-        saved_summary = {
+        all_saved = {
             "territorio": snap.profile.territorio,
             "bono_social": snap.profile.bono_social,
             "carburante": snap.profile.carburante,
@@ -251,6 +262,12 @@ def _resolve_mcp_profile_decision(
             "potencia_p2_kw": str(snap.profile.potencia_p2_kw),
             "evitar_peajes": snap.profile.evitar_peajes,
         }
+        relevant_keys = _PROFILE_KEYS_BY_TOOL.get(tool_name)
+        saved_summary = (
+            {k: all_saved[k] for k in relevant_keys if k in all_saved}
+            if relevant_keys is not None
+            else all_saved
+        )
         already: dict[str, Any] = {}
         if known_args:
             already.update({k: v for k, v in known_args.items() if v is not None})
@@ -263,7 +280,7 @@ def _resolve_mcp_profile_decision(
             data_freshness=snap.updated_at or datetime.now(UTC),
             agent_summary=(
                 "Hay un perfil local guardado (política 'ask'). Pregunta si desea usarlo "
-                "('use_saved'), fijarlo ('always') o ignorarlo ('new'/'ignore_saved')."
+                "('use_saved'), fijarlo ('always') o ignorarlo ('new')."
             ),
             already_known=already,
             missing_fields=[
@@ -272,7 +289,7 @@ def _resolve_mcp_profile_decision(
                     label="Preferencia de uso del perfil guardado",
                     required=True,
                     suggested_default="use_saved",
-                    choices=["use_saved", "always", "ignore_saved"],
+                    choices=["use_saved", "always", "new"],
                 )
             ],
             questions_for_user=[_profile_confirmation_question(tool_name)],
@@ -571,6 +588,13 @@ def analyze_electricity_csv(
     virtual_battery_fee_eur_month: float | str = 0.0,
     ev_monthly_km: float | str = 0.0,
     ev_consumption_kwh_100km: float | str | None = None,
+    ev_monthly_kwh: float | str = 0.0,
+    ev_charger_kw: float | str = 3.7,
+    solar_kwp: float | str = 0.0,
+    solar_zone: str | None = None,
+    surplus_price_eur_kwh: float | str | None = None,
+    solar_install_cost_eur: float | str | None = None,
+    solar_battery_kwh: float | str = 0.0,
     no_permanence_only: bool = False,
     include_local_offers: bool = False,
     offline: bool = False,
@@ -614,6 +638,41 @@ def analyze_electricity_csv(
             ev_consumption_kwh_100km,
             field="ev_consumption_kwh_100km",
             min_value=Decimal("0.1"),
+        )
+        dec_ev_kwh = normalize_decimal(
+            ev_monthly_kwh,
+            field="ev_monthly_kwh",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_charger = normalize_decimal(
+            ev_charger_kw,
+            field="ev_charger_kw",
+            min_value=Decimal("0.5"),
+            max_value=Decimal("22"),
+        )
+        dec_solar_kwp = normalize_decimal(
+            solar_kwp,
+            field="solar_kwp",
+            min_value=Decimal("0"),
+            max_value=Decimal("100"),
+        )
+        dec_surplus_px = normalize_decimal(
+            surplus_price_eur_kwh,
+            field="surplus_price_eur_kwh",
+            min_value=Decimal("0"),
+        )
+        dec_solar_cost = normalize_decimal(
+            solar_install_cost_eur,
+            field="solar_install_cost_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_bat_kwh = normalize_decimal(
+            solar_battery_kwh,
+            field="solar_battery_kwh",
+            min_value=Decimal("0"),
+            max_value=Decimal("200"),
         )
         if not csv_path or not csv_path.strip():
             return build_guidance_response(
@@ -680,6 +739,13 @@ def analyze_electricity_csv(
         cuota_bateria_virtual_eur_mes=dec_vb_fee or Decimal("0"),
         km_mensuales_ev=dec_ev_km or Decimal("0"),
         consumo_ev_kwh_100km=dec_ev_cons,
+        kwh_ev_mes=dec_ev_kwh or Decimal("0"),
+        potencia_cargador_kw=dec_charger or Decimal("3.7"),
+        placas_kwp=dec_solar_kwp or Decimal("0"),
+        zona_solar=solar_zone,
+        precio_excedente=dec_surplus_px,
+        coste_instalacion_solar_eur=dec_solar_cost,
+        bateria_solar_kwh=dec_bat_kwh or Decimal("0"),
         offline=offline,
         use_profile=use_profile,
     )
@@ -700,11 +766,33 @@ def analyze_electricity_csv(
     ).to_safe_dict(exclude_none=True)
 
 
+def _merge_via_points(
+    waypoints: list[str] | None,
+    via_points: list[str] | str | None,
+) -> list[str] | None:
+    """Combina waypoints y via_points tolerando string separado por coma/pipe (máx. 3)."""
+    merged: list[str] = [str(w).strip() for w in (waypoints or ()) if str(w).strip()]
+    if isinstance(via_points, str):
+        parts = [p.strip() for p in re.split(r"[|;,\n]+", via_points) if p.strip()]
+        merged.extend(parts)
+    elif isinstance(via_points, list):
+        merged.extend(str(p).strip() for p in via_points if str(p).strip())
+    if len(merged) > 3:
+        raise McpInputValidationError(
+            field="via_points",
+            value=merged,
+            message="Máximo 3 paradas intermedias permitidas.",
+            hint="Reduce 'via_points' a 3 puntos como máximo.",
+        )
+    return merged or None
+
+
 def optimize_fuel_route(
     demo: bool = False,
     origin: str | None = None,
     destination: str | None = None,
     waypoints: list[str] | None = None,
+    via_points: list[str] | str | None = None,
     maps_url: str | None = None,
     fuel_type: str | None = None,
     liters: float | str | None = None,
@@ -733,6 +821,7 @@ def optimize_fuel_route(
     """Optimiza paradas de repostaje en ruta (ciudad, lat,lon o enlace Google/Apple Maps)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        eff_waypoints = _merge_via_points(waypoints, via_points)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
         normalized_fuel = normalize_fuel_type(fuel_type)
         dec_liters = normalize_decimal(
@@ -818,7 +907,11 @@ def optimize_fuel_route(
                     source="maps_url_parser",
                 )
         if eff_origin:
-            known_route["origin"] = _sanitize_maps_place_label(eff_origin, fallback="Origen (Maps)")
+            orig_label = _sanitize_maps_place_label(
+                eff_origin, fallback="" if eff_url is not None else "Origen (Maps)"
+            )
+            if orig_label:
+                known_route["origin"] = orig_label
         if eff_dest:
             known_route["destination"] = _sanitize_maps_place_label(
                 eff_dest, fallback="Destino (Maps)"
@@ -945,7 +1038,7 @@ def optimize_fuel_route(
             demo=demo,
             origin=eff_origin,
             destination=eff_dest,
-            waypoints=waypoints,
+            waypoints=eff_waypoints,
             maps_url=eff_url,
             fuel_type=normalized_fuel,
             liters_to_refuel=dec_liters,
@@ -1163,6 +1256,7 @@ def optimize_ev_route(
     origin: str | None = None,
     destination: str | None = None,
     waypoints: list[str] | None = None,
+    via_points: list[str] | str | None = None,
     maps_url: str | None = None,
     bateria_kwh: float | str | None = None,
     consumo_ev_kwh_100km: float | str | None = None,
@@ -1180,6 +1274,7 @@ def optimize_ev_route(
     """Optimiza ruta eléctrica EV (paradas DC con curva de carga y enlaces Maps)."""
     try:
         dl = _normalize_detail_level(detail_level)
+        eff_waypoints = _merge_via_points(waypoints, via_points)
         eff_origin, eff_dest, eff_url = route_embedded_maps_url(origin, destination, maps_url)
         dec_bat = normalize_decimal(
             bateria_kwh, field="bateria_kwh", min_value=Decimal("5"), allow_thousands_dot=True
@@ -1221,7 +1316,7 @@ def optimize_ev_route(
         return _validation_error_dict(exc)
 
     from peseta_cli.services.ev_route import run_ev_route_optimization
-    from peseta_core.ev import EvRouteOptimizationResult
+    from peseta_core.ev import EvRouteError, EvRouteOptimizationResult
     from peseta_core.fuel_errors import FuelError, MapUrlParseError
 
     if not demo:
@@ -1239,7 +1334,11 @@ def optimize_ev_route(
                     source="maps_url_parser",
                 )
         if eff_origin:
-            known_ev["origin"] = _sanitize_maps_place_label(eff_origin, fallback="Origen (Maps)")
+            orig_label = _sanitize_maps_place_label(
+                eff_origin, fallback="" if eff_url is not None else "Origen (Maps)"
+            )
+            if orig_label:
+                known_ev["origin"] = orig_label
         if eff_dest:
             known_ev["destination"] = _sanitize_maps_place_label(
                 eff_dest, fallback="Destino (Maps)"
@@ -1350,7 +1449,7 @@ def optimize_ev_route(
             demo=demo,
             origin=eff_origin,
             destination=eff_dest,
-            waypoints=waypoints,
+            waypoints=eff_waypoints,
             maps_url=eff_url,
             bateria_kwh=dec_bat,
             consumo_ev_kwh_100km=dec_cons,
@@ -1365,13 +1464,21 @@ def optimize_ev_route(
             verify_detour=verify_detour,
             use_profile=use_profile,
         )
-    except (MapUrlParseError, FuelError) as exc:
+    except (MapUrlParseError, FuelError, EvRouteError) as exc:
+        err_code = (
+            "INVALID_MAPS_URL"
+            if isinstance(exc, MapUrlParseError)
+            else (getattr(exc, "code", None) or "EV_ROUTE_ERROR")
+        )
         return build_error_response(
-            code="INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "EV_ROUTE_ERROR",
+            code=err_code,
             message=_rewrite_cli_flags_for_mcp(str(exc)),
-            hint="Revisa origen/destino, batería útil (kWh) y enlace de Maps.",
+            hint=_rewrite_cli_flags_for_mcp(
+                getattr(exc, "hint", None)
+                or "Revisa origen/destino, batería útil (kWh) y enlace de Maps."
+            ),
             source="ev_route",
-            details=exc.details,
+            details=getattr(exc, "details", None),
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_ev_route(res, detail_level=dl)
@@ -1534,7 +1641,11 @@ def simulate_gas_tur(
                 never_ask_for=["CUPS", "DNI/NIF", "IBAN", "dirección exacta"],
                 next_call_hint=NextCallHint(
                     tool="simulate_gas_tur",
-                    arguments={"kwh": "<kWh>", "days": int_days or 60, "toll": toll or "<RL1|RL2>"},
+                    arguments={
+                        "kwh": "<kWh>",
+                        "days": int_days if int_days is not None else "<dias_factura>",
+                        "toll": toll or "<RL1|RL2>",
+                    },
                 ),
             )
         use_profile, prompt_dict = _resolve_mcp_profile_decision(
@@ -1599,10 +1710,131 @@ def simulate_gas_tur(
     ).to_safe_dict(exclude_none=True)
 
 
+def compare_heating_systems(
+    demo: bool = False,
+    thermal_demand_kwh: float | str | None = None,
+    surface_m2: float | str | None = None,
+    climate_zone: str = "D",
+    insulation: str = "medio",
+    current_system: str | None = None,
+    switch_cost_eur: float | str | None = None,
+    scop: float | str | None = None,
+    heating_oil_price_eur_l: float | str | None = None,
+    electric_offpeak_storage: bool = False,
+    postal_code: str | None = None,
+    territory: str | None = None,
+    offline: bool = False,
+    detail_level: DetailLevel = "compact",
+) -> dict[str, Any]:
+    """Compara coste anual y payback de calefacción (gas, aerotermia, eléctrico, gasóleo C)."""
+    from peseta_core.gas import HeatingComparisonOutput
+
+    try:
+        dl = _normalize_detail_level(detail_level)
+        eff_territory = normalize_territory(territory)
+        dec_demand = normalize_decimal(
+            thermal_demand_kwh,
+            field="thermal_demand_kwh",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_m2 = normalize_decimal(
+            surface_m2,
+            field="surface_m2",
+            min_value=Decimal("1"),
+            allow_thousands_dot=True,
+        )
+        dec_switch = normalize_decimal(
+            switch_cost_eur,
+            field="switch_cost_eur",
+            min_value=Decimal("0"),
+            allow_thousands_dot=True,
+        )
+        dec_scop = normalize_decimal(scop, field="scop", min_value=Decimal("0.5"))
+        dec_oil = normalize_decimal(
+            heating_oil_price_eur_l,
+            field="heating_oil_price_eur_l",
+            min_value=Decimal("0.01"),
+        )
+        if not demo and dec_demand is None and dec_m2 is None:
+            known: dict[str, Any] = {"climate_zone": climate_zone, "insulation": insulation}
+            if current_system:
+                known["current_system"] = current_system
+            if eff_territory:
+                known["territory"] = eff_territory
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Falta la demanda térmica anual (kWh) o la superficie (m²) para comparar "
+                    "sistemas de calefacción."
+                ),
+                already_known=known,
+                missing_fields=[
+                    MissingFieldSpec(
+                        field="surface_m2",
+                        label="Superficie calefactada (m²)",
+                        required=True,
+                        suggested_default=90,
+                    ),
+                    MissingFieldSpec(
+                        field="thermal_demand_kwh",
+                        label="Demanda térmica anual útil (kWh/año, opcional si indicas m²)",
+                        required=False,
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Cuántos m² calefactas (o qué demanda térmica anual en kWh conoces) y "
+                    "cuál es tu zona climática CTE (A-E)?"
+                ],
+                never_ask_for=["CUPS", "DNI/NIF", "IBAN", "dirección exacta"],
+                next_call_hint=NextCallHint(
+                    tool="compare_heating_systems",
+                    arguments={
+                        **known,
+                        "surface_m2": "<m2>",
+                    },
+                ),
+            )
+    except McpInputValidationError as exc:
+        return _validation_error_dict(exc)
+
+    from peseta_cli.services.gas import run_heating_comparison
+
+    out = run_heating_comparison(
+        demo=demo,
+        thermal_demand_kwh=dec_demand,
+        surface_m2=dec_m2,
+        climate_zone=climate_zone,
+        insulation=insulation,
+        current_system=current_system,
+        switch_cost_eur=dec_switch,
+        scop=dec_scop,
+        heating_oil_price_eur_l=dec_oil,
+        electric_offpeak_storage=electric_offpeak_storage,
+        postal_code=postal_code,
+        territorio=eff_territory,
+        offline=offline,
+    )
+    data_out, assumptions, warnings = compact_heating(out, detail_level=dl)
+    status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    return McpToolResponse[HeatingComparisonOutput](
+        data=data_out,
+        data_freshness=out.data_freshness,
+        source=out.source,
+        degraded_mode=out.degraded_mode,
+        taxes_included=True,
+        assumptions=assumptions,
+        warnings=warnings,
+        status=status,
+        agent_summary=summarize_heating(out),
+        detail_level=dl,
+    ).to_safe_dict(exclude_none=True)
+
+
 def optimize_telco_bundle(
     demo: bool = False,
     min_fiber_mbps: int | str | None = None,
-    mobile_lines: str | None = None,
+    mobile_lines: str | list[int | str] | None = None,
     needs_landline: bool = False,
     requires_5g: bool = False,
     no_permanence_only: bool = False,
@@ -1646,12 +1878,88 @@ def optimize_telco_bundle(
             max_value=60,
         )
         int_top = normalize_int(top_n, field="top_n", min_value=1, max_value=20)
+        norm_mobile_lines: str | None = None
+        if isinstance(mobile_lines, list):
+            if not mobile_lines:
+                raise McpInputValidationError(
+                    field="mobile_lines",
+                    value=mobile_lines,
+                    message="'mobile_lines' no puede ser una lista vacía.",
+                    hint="Ejemplo: '50,25' o [50, 25].",
+                )
+            parts: list[str] = []
+            for item in mobile_lines:
+                if isinstance(item, bool):
+                    raise McpInputValidationError(
+                        field="mobile_lines",
+                        value=mobile_lines,
+                        message="Valor booleano no válido en 'mobile_lines'.",
+                        hint="Ejemplo: '50,25' o [50, 25].",
+                    )
+                token = str(item).strip()
+                if not token:
+                    raise McpInputValidationError(
+                        field="mobile_lines",
+                        value=mobile_lines,
+                        message="Elemento vacío en 'mobile_lines'.",
+                        hint="Ejemplo: '50,25' o [50, 25].",
+                    )
+                parts.append(token)
+            norm_mobile_lines = ",".join(parts)
+        elif isinstance(mobile_lines, str):
+            norm_mobile_lines = mobile_lines.strip() or None
+        elif mobile_lines is not None:
+            raise McpInputValidationError(
+                field="mobile_lines",
+                value=mobile_lines,
+                message="'mobile_lines' debe ser texto o lista de GB.",
+                hint="Ejemplo: '50,25' o [50, 25].",
+            )
+        if (
+            not demo
+            and int_fiber is None
+            and norm_mobile_lines is None
+            and not needs_landline
+            and not norm_stream
+            and dec_cur is None
+            and dec_pen is None
+            and int_rem is None
+        ):
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Faltan datos mínimos de fibra, líneas móviles o cuota actual para "
+                    "optimizar tu tarifa telco."
+                ),
+                already_known={},
+                missing_fields=[
+                    MissingFieldSpec(field="min_fiber_mbps", label="Fibra mínima (Mbps)"),
+                    MissingFieldSpec(
+                        field="mobile_lines", label="GB por línea móvil (ej. '50,25')"
+                    ),
+                    MissingFieldSpec(
+                        field="current_monthly_eur",
+                        label="Cuota mensual actual (EUR/mes)",
+                        required=False,
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Qué velocidad de fibra necesitas (o solo móvil)?",
+                    "¿Cuántas líneas móviles y cuántos GB por línea (ej. 50,25)?",
+                    "¿Cuánto pagas al mes ahora (opcional, para calcular ahorro)?",
+                ],
+                never_ask_for=["DNI/NIF", "IBAN", "número de teléfono", "dirección exacta"],
+                next_call_hint=NextCallHint(
+                    tool="optimize_telco_bundle",
+                    arguments={"min_fiber_mbps": 600, "mobile_lines": "50,25"},
+                ),
+            )
         if not demo and (dec_pen is not None or int_rem is not None) and dec_cur is None:
             known_telco: dict[str, Any] = {}
             if int_fiber is not None:
                 known_telco["min_fiber_mbps"] = int_fiber
-            if mobile_lines is not None and mobile_lines.strip():
-                known_telco["mobile_lines"] = mobile_lines.strip()
+            if norm_mobile_lines is not None:
+                known_telco["mobile_lines"] = norm_mobile_lines
             if needs_landline:
                 known_telco["needs_landline"] = needs_landline
             if norm_stream:
@@ -1695,9 +2003,7 @@ def optimize_telco_bundle(
         demo=demo,
         min_fiber_mbps=int_fiber if int_fiber is not None else 600,
         mobile_lines=(
-            parse_mobile_lines_spec(
-                mobile_lines if mobile_lines and mobile_lines.strip() else "50,100"
-            )
+            parse_mobile_lines_spec(norm_mobile_lines if norm_mobile_lines else "50,100")
             if not demo
             else None
         ),
@@ -1729,6 +2035,126 @@ def optimize_telco_bundle(
         warnings=warnings,
         status=status,
         agent_summary=summarize_telco(out),
+        detail_level=dl,
+    ).to_safe_dict(exclude_none=True)
+
+
+def analyze_insurance_deductible(
+    demo: bool = False,
+    comprehensive_premium_eur: float | str | None = None,
+    deductible_premium_eur: float | str | None = None,
+    deductible_amount_eur: float | str | None = None,
+    third_party_premium_eur: float | str | None = None,
+    vehicle_market_value_eur: float | str | None = None,
+    detail_level: DetailLevel = "compact",
+) -> dict[str, Any]:
+    """Compara todo riesgo, franquicia y terceros (equilibrio y escenarios 1/3/5 años)."""
+    from peseta_core.insurance import InsuranceDeductibleAnalysisResult
+
+    try:
+        dl = _normalize_detail_level(detail_level)
+        dec_comp = normalize_decimal(
+            comprehensive_premium_eur,
+            field="comprehensive_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_ded_p = normalize_decimal(
+            deductible_premium_eur,
+            field="deductible_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_ded_a = normalize_decimal(
+            deductible_amount_eur,
+            field="deductible_amount_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_tp = normalize_decimal(
+            third_party_premium_eur,
+            field="third_party_premium_eur",
+            min_value=Decimal("0.01"),
+            allow_thousands_dot=True,
+        )
+        dec_val = normalize_decimal(
+            vehicle_market_value_eur,
+            field="vehicle_market_value_eur",
+            min_value=Decimal("1"),
+            allow_thousands_dot=True,
+        )
+        if not demo and (dec_comp is None or dec_ded_p is None or dec_ded_a is None):
+            known = {
+                k: v
+                for k, v in {
+                    "comprehensive_premium_eur": float(dec_comp) if dec_comp else None,
+                    "deductible_premium_eur": float(dec_ded_p) if dec_ded_p else None,
+                    "deductible_amount_eur": float(dec_ded_a) if dec_ded_a else None,
+                    "third_party_premium_eur": float(dec_tp) if dec_tp else None,
+                    "vehicle_market_value_eur": float(dec_val) if dec_val else None,
+                }.items()
+                if v is not None
+            }
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=(
+                    "Faltan primas de todo riesgo (sin/con franquicia) o importe de franquicia."
+                ),
+                already_known=known,
+                missing_fields=[
+                    MissingFieldSpec(
+                        field="comprehensive_premium_eur",
+                        label="Prima anual todo riesgo sin franquicia (EUR)",
+                    ),
+                    MissingFieldSpec(
+                        field="deductible_premium_eur",
+                        label="Prima anual todo riesgo con franquicia (EUR)",
+                    ),
+                    MissingFieldSpec(
+                        field="deductible_amount_eur",
+                        label="Franquicia por parte culpable (EUR)",
+                    ),
+                ],
+                questions_for_user=[
+                    "¿Qué primas anuales te han presupuestado para todo riesgo sin franquicia, "
+                    "con franquicia y qué importe de franquicia tiene (opcional: terceros y valor "
+                    "venal)?"
+                ],
+                never_ask_for=["matrícula", "DNI/NIF", "IBAN", "número de póliza"],
+                next_call_hint=NextCallHint(
+                    tool="analyze_insurance_deductible",
+                    arguments={
+                        **known,
+                        "comprehensive_premium_eur": "<eur>",
+                        "deductible_premium_eur": "<eur>",
+                        "deductible_amount_eur": "<eur>",
+                    },
+                ),
+            )
+    except McpInputValidationError as exc:
+        return _validation_error_dict(exc)
+
+    from peseta_cli.services.insurance import run_insurance_deductible_analysis
+
+    res = run_insurance_deductible_analysis(
+        demo=demo,
+        comprehensive_premium_eur=dec_comp,
+        deductible_premium_eur=dec_ded_p,
+        deductible_amount_eur=dec_ded_a,
+        third_party_premium_eur=dec_tp,
+        vehicle_market_value_eur=dec_val,
+    )
+    data_out, assumptions, warnings = compact_insurance_deductible(res, detail_level=dl)
+    return McpToolResponse[InsuranceDeductibleAnalysisResult](
+        data=data_out,
+        data_freshness=datetime.now(UTC),
+        source=res.source,
+        degraded_mode=False,
+        taxes_included=True,
+        assumptions=assumptions,
+        warnings=warnings,
+        status="ok",
+        agent_summary=summarize_insurance_deductible(res),
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -1899,7 +2325,16 @@ def generate_cancellation_letter(
         delivery_channel=cast("DeliveryChannel", delivery_channel),
         save_to=None,
     )
-    warnings = dedupe_texts([*result.warnings, *extra_warnings])
+    if (
+        not demo
+        and not result.insurer_directory_matched
+        and eff_insurer.strip() != "[NOMBRE_ASEGURADORA]"
+    ):
+        extra_warnings.append(
+            f"La aseguradora '{eff_insurer.strip()}' no coincide con el directorio SAC verificado; "
+            "verifica manualmente el canal oficial de notificaciones antes de enviar el escrito."
+        )
+    warnings = clean_mcp_texts([*result.warnings, *extra_warnings])
     return McpToolResponse[CancellationLetterResult](
         data=result,
         data_freshness=datetime.now(UTC),
@@ -2365,10 +2800,11 @@ def simulate_mortgage_prepayment(
         comision_pct=dec_com,
         rendimiento_alternativo_pct=dec_rend,
     )
-    assumptions = dedupe_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
-    warnings = dedupe_texts(list(res.warnings), limit=4 if dl == "compact" else None)
+    assumptions = clean_mcp_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
+    warnings = clean_mcp_texts(list(res.warnings), limit=4 if dl == "compact" else None)
+    data_out = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
     return McpToolResponse[MortgagePrepaymentResult](
-        data=res,
+        data=data_out,
         data_freshness=res.data_freshness,
         source=res.source,
         degraded_mode=res.degraded_mode,
@@ -2579,6 +3015,7 @@ def _register_compact_tool(
                     "INVALID_MAPS_URL" if isinstance(exc, MapUrlParseError) else "DOMAIN_ERROR"
                 )
                 msg = _rewrite_cli_flags_for_mcp(str(exc))
+                hint = "Corrige los parámetros y vuelve a invocar la tool."
                 allowed: list[str] | None = None
                 if fn.__name__ == "generate_cancellation_letter":
                     if "Tipo de escrito no válido" in msg:
@@ -2587,10 +3024,19 @@ def _register_compact_tool(
                     elif "Canal no válido" in msg:
                         err_code = "INVALID_INPUT"
                         allowed = ["burofax", "correo_electronico_certificado", "ambos"]
+                elif fn.__name__ == "analyze_mortgage_bonuses" and (
+                    "productos" in msg.lower()
+                    or "formato inválido" in msg.lower()
+                    or "valores numéricos inválidos" in msg.lower()
+                ):
+                    hint = (
+                        "Usa formato 'nombre:coste_banco:coste_libre:dto_tin', p. ej. "
+                        "productos=['hogar:350:220:0.20', 'vida:420:180:0.40']."
+                    )
                 res = build_error_response(
                     code=err_code,
                     message=msg,
-                    hint="Corrige los parámetros y vuelve a invocar la tool.",
+                    hint=hint,
                     source=fn.__name__,
                     allowed_values=allowed,
                     details=getattr(exc, "details", None),
@@ -2622,7 +3068,18 @@ def _register_prompts(server: FastMCP) -> None:
         t_low = tipo.strip().lower()
         if t_low == "ev":
             tool_hint = "`optimize_ev_route`"
-        elif t_low in {"combustion", "combustión", "fuel", "gasolina", "diesel", "diésel", "glp"}:
+        elif t_low in {
+            "combustion",
+            "combustión",
+            "combustible",
+            "carburante",
+            "coche",
+            "fuel",
+            "gasolina",
+            "diesel",
+            "diésel",
+            "glp",
+        }:
             tool_hint = "`optimize_fuel_route`"
         else:
             tool_hint = "`optimize_fuel_route` (combustión) o `optimize_ev_route` (eléctrico)"
@@ -2712,7 +3169,7 @@ def _register_prompts(server: FastMCP) -> None:
 
 
 def create_mcp_server() -> FastMCP:
-    """Construye la instancia de FastMCP con las 17 tools anotadas y 5 prompts."""
+    """Construye la instancia de FastMCP con las 19 tools anotadas y 5 prompts."""
     from peseta_cli import __version__
 
     server = FastMCP("peseta", version=__version__, instructions=_MCP_INSTRUCTIONS)
@@ -2723,8 +3180,10 @@ def create_mcp_server() -> FastMCP:
     _register_compact_tool(server, optimize_ev_route, annotations=_ANN_NET_RO)
     _register_compact_tool(server, audit_insurance_policies, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, simulate_gas_tur, annotations=_ANN_NET_RO)
+    _register_compact_tool(server, compare_heating_systems, annotations=_ANN_NET_RO)
     _register_compact_tool(server, optimize_telco_bundle, annotations=_ANN_NET_RO)
     _register_compact_tool(server, compare_insurance_renewals, annotations=_ANN_LOCAL_RO)
+    _register_compact_tool(server, analyze_insurance_deductible, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, generate_cancellation_letter, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, analyze_mortgage_bonuses, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_LOCAL_RO)

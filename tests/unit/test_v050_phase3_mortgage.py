@@ -452,7 +452,7 @@ def test_cli_mcp_describe_and_tui_hipoteca_end_to_end(
     # MCP tools (total 15) + llamadas demo cero-PII
     server = create_mcp_server()
     tools = asyncio.run(server.list_tools())
-    assert len(tools) == 17
+    assert len(tools) == 19
     for resp in (
         mcp_bonuses(demo=True),
         mcp_prepay(demo=True),

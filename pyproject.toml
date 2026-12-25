@@ -1,6 +1,6 @@
 [project]
 name = "peseta-workspace"
-version = "0.7.0"
+version = "0.7.1"
 description = "Monorepo de peseta (core, cli, server)"
 requires-python = ">=3.11"
 

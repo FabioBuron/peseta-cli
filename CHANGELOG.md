@@ -2,6 +2,23 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.7.1] — 2026-12-25
+
+### Añadido
+- **Comparador de calefacción (`peseta gas calefaccion` / `compare_heating_systems`):** motor determinista `Decimal` que compara gas natural (TUR BOE / libre), aerotermia (SCOP por zona CTE A-E o `--scop`), radiadores/acumuladores valle P3 y gasóleo C con cálculo de ahorro anual, *payback* y aviso explícito para Canarias/Ceuta/Melilla.
+- **Simulador EV valle P3 y solar CTE en `peseta luz --csv` (`analyze_electricity_csv`):** distribuye carga EV nocturna (`00:00-08:00`) incorporando el pico P2 resultante en la recomendación de potencia sin tocar P1, y cruza una curva solar determinista CTE DB-HE4 (zonas I-V, batería física opcional, batería virtual comercial y *payback*) sobre el CSV horario real.
+- **Histórico local 30d de gasolineras y `--pasando-por` en `peseta ruta`:** migración atómica SQLite `v11 -> v12` (`fuel_price_history`, poda automática a 30 días, tope duro de 8.000 filas, tendencia `"barata hoy"`/`"en media"`/`"cara hoy"` con >=3 días) y paradas intermedias repetibles `--pasando-por` / `via_points` (máx. 3, anti-SSRF, caché aislada, compatibles con `--sin-peajes`, `--ev` y DP multi-parada).
+- **Calculadora de franquicia y todo riesgo vs terceros (`peseta seguros franquicia` / `analyze_insurance_deductible`):** análisis determinista 100% offline con punto de equilibrio, alerta de valor venal (`>= 12%`) y matriz `1/3/5` años x `0/1/2` partes culpables sin inventar probabilidades.
+- **Espejo diario MITECO en GitHub (`data-miteco-latest`):** workflow `miteco-snapshot.yml` y fallback automático sin VPS (`miteco_snapshot.json.gz`, `< 1 MB`, cero PII) para entornos cloud restringidos.
+
+### Cambiado
+- **Rendimiento y hardening:** cold-start de `--help` reducido a `~22 ms` (`-76%`), recuperación automática de SQLite corrupto/solo-lectura + `busy_timeout`, cierre de los 12 hallazgos P2 MCP de `v0.6.1`, normalización tolerante (`mobile_lines` como lista o texto, `needs_input` en `optimize_telco_bundle {}`), cota finita contra `InvalidOperation` en decimales extremos y `exit 2` (`MISSING_CSV_FOR_SOLAR`) para `--placas-kwp` sin `--csv`.
+- **Contratos y calidad:** `19/19` tools MCP anotadas (`tools/list` `19.182 B`, `0` `structuredContent`), `16` JSON Schemas (`heating.schema.json`, `insurance_deductible.schema.json`), `653` tests unitarios (`94%` cobertura), `0` ANSI con `NO_COLOR=1` y `0` PII.
+- **Bump de versión a `0.7.1`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.7.1,<0.8.0`, `__version__`, `uv.lock`, `packages/core/README.md` y `docs/RELEASE_NOTES_v0.7.1.md`.
+
+### Corregido
+- **QA Ciego Ronda 1 -> Ronda 2 (`0 P0 / 0 P1`):** coherencia de recomendación de potencia P2 con carga EV (`F2`), protección contra decimales extremos (`F1`), validación de `--pasando-por "A,B,C,D"` (`F6`), esquema compacto de `payback` (`F8`) y etiquetas legibles de territorio (`F9`).
+
 ## [0.7.0] — 2026-12-24
 
 ### Añadido

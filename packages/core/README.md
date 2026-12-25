@@ -6,7 +6,7 @@ Sin dependencias de servidor, CLI, TUI, ML ni red: diseñado para embeberse dire
 
 - **Repositorio:** https://github.com/FabioBuron/peseta-cli
 - **CLI / TUI / MCP (`peseta`):** https://pypi.org/project/peseta/
-- **Contratos JSON Schema (13 esquemas):** https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas
+- **Contratos JSON Schema (16 esquemas):** https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas
 - **Benchmark EV España (30 rutas):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md
 - **Arquitectura:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/ARCHITECTURE_DEEP_DIVE.md
 - **Seguridad y privacidad:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/SECURITY_AUDIT.md
@@ -53,7 +53,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 ## Contratos clave
 
 1. **Aritmética `Decimal` al céntimo:** todos los importes, potencias, consumos, impuestos, cuotas hipotecarias, franquicias y ahorros evitan coma flotante binaria (`float`) en los cálculos financieros.
-2. **Contratos Pydantic v2 sin *drift*:** los modelos alimentan directamente los **14 JSON Schemas** exportados en https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas.
+2. **Contratos Pydantic v2 sin *drift*:** los modelos alimentan directamente los **16 JSON Schemas** exportados en https://github.com/FabioBuron/peseta-cli/tree/main/docs/schemas.
 3. **Privacidad *fail-closed* (`peseta_core.privacy`):** `redact_pii` y `assert_no_pii` bloquean DNI/NIE, CIF, IBAN, CUPS completos en claro, matrículas, teléfonos y correos personales antes de persistir o emitir salidas para agentes y LLMs.
 
 ---
@@ -62,7 +62,7 @@ Requiere **Python >= 3.11** y distribuye marcador `py.typed` (compatible con `my
 
 - **Benchmarks deterministas:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/BENCHMARKS.md
 - **Benchmark EV 30 rutas España:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/EV_BENCHMARK_30_ROUTES.md
-- **Notas de lanzamiento (`v0.7.0`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.7.0.md
+- **Notas de lanzamiento (`v0.7.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/RELEASE_NOTES_v0.7.1.md
 - **Informe Hard Eval (`v0.3.1`):** https://github.com/FabioBuron/peseta-cli/blob/main/docs/HARD_EVAL_REPORT_v0.3.1.md
 - **Changelog:** https://github.com/FabioBuron/peseta-cli/blob/main/CHANGELOG.md
 - **Publicación PyPI OIDC:** https://github.com/FabioBuron/peseta-cli/blob/main/docs/PYPI_TRUSTED_PUBLISHING.md

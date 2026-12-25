@@ -153,6 +153,134 @@
       "title": "BillSimulationResult",
       "type": "object"
     },
+    "EvHourlyChargingSimulation": {
+      "description": "Impacto real en valle P3 y pico de potencia P2 al cargar un EV sobre el CSV.",
+      "properties": {
+        "annual_home_charging_eur": {
+          "title": "Annual Home Charging Eur",
+          "type": "string"
+        },
+        "annual_savings_vs_gasoline_eur": {
+          "title": "Annual Savings Vs Gasoline Eur",
+          "type": "string"
+        },
+        "annual_savings_vs_public_eur": {
+          "title": "Annual Savings Vs Public Eur",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "baseline_max_p2_kw": {
+          "title": "Baseline Max P2 Kw",
+          "type": "string"
+        },
+        "charger_power_kw": {
+          "title": "Charger Power Kw",
+          "type": "string"
+        },
+        "consumption_kwh_per_100km": {
+          "title": "Consumption Kwh Per 100Km",
+          "type": "string"
+        },
+        "contracted_p1_kw": {
+          "title": "Contracted P1 Kw",
+          "type": "string"
+        },
+        "contracted_p2_kw": {
+          "title": "Contracted P2 Kw",
+          "type": "string"
+        },
+        "fits_current_p2": {
+          "title": "Fits Current P2",
+          "type": "boolean"
+        },
+        "gasoline_eur_per_100km": {
+          "title": "Gasoline Eur Per 100Km",
+          "type": "string"
+        },
+        "home_p3_eur_per_100km": {
+          "title": "Home P3 Eur Per 100Km",
+          "type": "string"
+        },
+        "monthly_ev_km": {
+          "title": "Monthly Ev Km",
+          "type": "string"
+        },
+        "monthly_ev_kwh": {
+          "title": "Monthly Ev Kwh",
+          "type": "string"
+        },
+        "p1_impact_kw": {
+          "default": "0.00",
+          "title": "P1 Impact Kw",
+          "type": "string"
+        },
+        "p2_advice": {
+          "title": "P2 Advice",
+          "type": "string"
+        },
+        "p2_increase_kw": {
+          "title": "P2 Increase Kw",
+          "type": "string"
+        },
+        "p2_upgrade_annual_cost_eur": {
+          "title": "P2 Upgrade Annual Cost Eur",
+          "type": "string"
+        },
+        "period_ev_kwh": {
+          "title": "Period Ev Kwh",
+          "type": "string"
+        },
+        "projected_max_p2_kw": {
+          "title": "Projected Max P2 Kw",
+          "type": "string"
+        },
+        "public_fast_eur_per_100km": {
+          "title": "Public Fast Eur Per 100Km",
+          "type": "string"
+        },
+        "recommended_p2_kw": {
+          "title": "Recommended P2 Kw",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "monthly_ev_kwh",
+        "period_ev_kwh",
+        "monthly_ev_km",
+        "consumption_kwh_per_100km",
+        "charger_power_kw",
+        "contracted_p1_kw",
+        "contracted_p2_kw",
+        "baseline_max_p2_kw",
+        "projected_max_p2_kw",
+        "fits_current_p2",
+        "recommended_p2_kw",
+        "p2_increase_kw",
+        "p2_upgrade_annual_cost_eur",
+        "p2_advice",
+        "home_p3_eur_per_100km",
+        "public_fast_eur_per_100km",
+        "gasoline_eur_per_100km",
+        "annual_home_charging_eur",
+        "annual_savings_vs_public_eur",
+        "annual_savings_vs_gasoline_eur"
+      ],
+      "title": "EvHourlyChargingSimulation",
+      "type": "object"
+    },
     "PowerOptimizationResult": {
       "description": "Recomendación independiente de potencia P1/P2 con costes RD 1955/2000 y payback.",
       "properties": {
@@ -458,6 +586,154 @@
       "title": "SimulationReport",
       "type": "object"
     },
+    "SolarSelfConsumptionSimulation": {
+      "description": "Estimación horaria local de autoconsumo solar CTE sobre curva real CSV.",
+      "properties": {
+        "annual_savings_eur": {
+          "title": "Annual Savings Eur",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "battery_kwh": {
+          "default": "0.00",
+          "title": "Battery Kwh",
+          "type": "string"
+        },
+        "billing_days": {
+          "title": "Billing Days",
+          "type": "integer"
+        },
+        "direct_savings_period_eur": {
+          "title": "Direct Savings Period Eur",
+          "type": "string"
+        },
+        "install_cost_eur": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Install Cost Eur"
+        },
+        "installed_kwp": {
+          "title": "Installed Kwp",
+          "type": "string"
+        },
+        "kwh_battery_discharged": {
+          "default": "0.00",
+          "title": "Kwh Battery Discharged",
+          "type": "string"
+        },
+        "kwh_direct_self_consumption": {
+          "title": "Kwh Direct Self Consumption",
+          "type": "string"
+        },
+        "kwh_generated_period": {
+          "title": "Kwh Generated Period",
+          "type": "string"
+        },
+        "kwh_grid_import_after": {
+          "title": "Kwh Grid Import After",
+          "type": "string"
+        },
+        "kwh_surplus_exported": {
+          "title": "Kwh Surplus Exported",
+          "type": "string"
+        },
+        "payback_years": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payback Years"
+        },
+        "self_consumption_pct": {
+          "title": "Self Consumption Pct",
+          "type": "string"
+        },
+        "solar_coverage_pct": {
+          "title": "Solar Coverage Pct",
+          "type": "string"
+        },
+        "solar_zone": {
+          "enum": [
+            "I",
+            "II",
+            "III",
+            "IV",
+            "V"
+          ],
+          "title": "Solar Zone",
+          "type": "string"
+        },
+        "solar_zone_source": {
+          "enum": [
+            "explicit",
+            "postal_code"
+          ],
+          "title": "Solar Zone Source",
+          "type": "string"
+        },
+        "surplus_compensation_period_eur": {
+          "title": "Surplus Compensation Period Eur",
+          "type": "string"
+        },
+        "surplus_price_eur_kwh": {
+          "title": "Surplus Price Eur Kwh",
+          "type": "string"
+        },
+        "total_savings_period_eur": {
+          "title": "Total Savings Period Eur",
+          "type": "string"
+        },
+        "virtual_battery_enabled": {
+          "default": false,
+          "title": "Virtual Battery Enabled",
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "installed_kwp",
+        "solar_zone",
+        "solar_zone_source",
+        "surplus_price_eur_kwh",
+        "billing_days",
+        "kwh_generated_period",
+        "kwh_direct_self_consumption",
+        "kwh_surplus_exported",
+        "kwh_grid_import_after",
+        "self_consumption_pct",
+        "solar_coverage_pct",
+        "direct_savings_period_eur",
+        "surplus_compensation_period_eur",
+        "total_savings_period_eur",
+        "annual_savings_eur"
+      ],
+      "title": "SolarSelfConsumptionSimulation",
+      "type": "object"
+    },
     "SubperiodBreakdown": {
       "description": "Desglose fiscal exacto de un subperiodo continuo de facturación.",
       "properties": {
@@ -730,6 +1006,17 @@
       "title": "End Date",
       "type": "string"
     },
+    "ev_charging_simulation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EvHourlyChargingSimulation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "ev_home_charging_kwh": {
       "default": "0.00",
       "title": "Ev Home Charging Kwh",
@@ -794,6 +1081,17 @@
       "default": "1.0",
       "title": "Schema Version",
       "type": "string"
+    },
+    "solar_simulation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SolarSelfConsumptionSimulation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "source": {
       "title": "Source",

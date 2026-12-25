@@ -4,20 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-ROOT_HELP_EPILOG = (
-    "\b\n"
-    "Contrato --json y modo agente:\n"
-    "  • --json      JSON estricto en stdout; diagnósticos y errores en stderr.\n"
-    "  • --no-input  Automático fuera de TTY; jamás monta la TUI ni bloquea.\n"
-    "\n"
-    "Códigos de salida:\n"
-    "  • 0           Operación completada correctamente.\n"
-    "  • 1           Error operativo, de red/APIs públicas o fuga de PII.\n"
-    "  • 2           Error de validación, uso incorrecto o modo no-TTY.\n"
-    "\n"
-    "Para detalle completo de un comando usa 'peseta COMANDO --help', "
-    "'peseta ayuda COMANDO' o 'peseta describe COMANDO --json'."
-)
+from peseta_cli._root_help import ROOT_HELP_EPILOG as ROOT_HELP_EPILOG
 
 GLOBAL_EXIT_CODES: tuple[tuple[int, str], ...] = (
     (0, "Éxito: resultado válido emitido en stdout."),
@@ -419,6 +406,83 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default="17.0",
                 profile_field="consumo_ev_kwh_100km",
                 description="Consumo EV (kWh/100km) para recarga doméstica nocturna.",
+            ),
+            ParamHelpSpec(
+                name="kwh_ev_mes",
+                kind="option",
+                flags=("--kwh-ev-mes",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Energía EV mensual en valle P3 (kWh/mes, alt. a --km-mensuales-ev).",
+            ),
+            ParamHelpSpec(
+                name="potencia_cargador_kw",
+                kind="option",
+                flags=("--potencia-cargador-kw",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="3.7",
+                profile_field=None,
+                description="Potencia del cargador doméstico EV en kW.",
+            ),
+            ParamHelpSpec(
+                name="placas_kwp",
+                kind="option",
+                flags=("--placas-kwp",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Potencia solar instalada en kWp para simular sobre el CSV horario.",
+            ),
+            ParamHelpSpec(
+                name="zona_solar",
+                kind="option",
+                flags=("--zona-solar",),
+                type="string | null",
+                required=False,
+                allowed_values=("I", "II", "III", "IV", "V"),
+                factory_default=None,
+                profile_field=None,
+                description="Zona solar CTE España (I, II, III, IV o V); defecto según CP.",
+            ),
+            ParamHelpSpec(
+                name="precio_excedente",
+                kind="option",
+                flags=("--precio-excedente",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Precio de compensación de excedentes solares en EUR/kWh.",
+            ),
+            ParamHelpSpec(
+                name="coste_instalacion_eur",
+                kind="option",
+                flags=("--coste-instalacion-eur",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Coste total de la instalación solar en EUR para calcular payback.",
+            ),
+            ParamHelpSpec(
+                name="bateria_kwh",
+                kind="option",
+                flags=("--bateria-kwh",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0",
+                profile_field=None,
+                description="Capacidad opcional de batería física solar en kWh.",
             ),
             ParamHelpSpec(
                 name="json",
@@ -1145,13 +1209,16 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ParamHelpSpec(
                 name="parada",
                 kind="option",
-                flags=("--parada", "--via"),
+                flags=("--pasando-por", "--parada", "--via"),
                 type="list[string] | null",
                 required=False,
                 allowed_values=None,
                 factory_default=None,
                 profile_field=None,
-                description="Parada intermedia opcional en la ruta (repetible).",
+                description=(
+                    "Parada intermedia obligatoria (máx. 3, repetible; ciudad o URL Maps; "
+                    "combustión y --ev)."
+                ),
             ),
             ParamHelpSpec(
                 name="url",
@@ -2217,9 +2284,11 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         description=(
             "Ordena gasolineras en un radio (--radio-km) por coste neto real (precio efectivo "
-            "tras descuentos + combustible del desvío ida/vuelta 2x o solo ida 1x). Acepta "
-            "ciudad, 'lat,lon' o enlaces cortos/largos de pin de Google Maps "
-            "(maps.app.goo.gl, google.com/maps/...) sanitizando direcciones privadas en local."
+            "tras descuentos + combustible del desvío ida/vuelta 2x o solo ida 1x). Registra "
+            "histórico local acotado a 30 días en SQLite y muestra tendencia (barata hoy / "
+            "en media / cara hoy) con >=3 días. Acepta ciudad, 'lat,lon' o enlaces cortos/largos "
+            "de pin de Google Maps (maps.app.goo.gl, google.com/maps/...) sanitizando "
+            "direcciones privadas en local."
         ),
         legacy_aliases=(),
         autodetected_formats=(
@@ -2389,6 +2458,332 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ),
         ),
     ),
+    "gas calefaccion": CommandHelpSpec(
+        name="gas calefaccion",
+        panel="Comandos principales",
+        summary=(
+            "Compara coste anual y amortización entre gas natural (TUR/libre), "
+            "aerotermia, radiadores eléctricos (o acumuladores valle P3) y gasóleo C."
+        ),
+        description=(
+            "Estima el coste anual total (energía, término fijo e impuestos/IVA/IGIC) "
+            "para cubrir la demanda térmica anual explícita o calculada según zona "
+            "climática CTE (A-E) y aislamiento. Calcula ahorro anual y payback cuando "
+            "se indica sistema actual e inversión."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Demanda térmica explícita (--demanda-kwh-termicos).",
+            "Estimación orientativa CTE España por superficie (--m2), zona (A-E) y aislamiento.",
+        ),
+        profile_integration="Hereda 'territorio' desde 'peseta perfil' si no pasas --cp.",
+        privacy_and_fallback=(
+            "100% local sin PII; reutiliza catálogos CNMC/VPS/SQLite o curado sin APIs nuevas.",
+        ),
+        examples=(
+            ("Escenario demo 90 m² zona D", "peseta gas calefaccion --demo"),
+            (
+                "Vivienda real con payback",
+                "peseta gas calefaccion --m2 90 --zona-climatica D "
+                "--sistema-actual gasoleo --coste-cambio-eur 8500 --json",
+            ),
+        ),
+        exit_codes=GLOBAL_EXIT_CODES,
+        params=(
+            ParamHelpSpec(
+                name="demanda_kwh_termicos",
+                kind="option",
+                flags=("--demanda-kwh-termicos", "--demanda-kwh"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Demanda térmica útil anual en kWh/año.",
+            ),
+            ParamHelpSpec(
+                name="m2",
+                kind="option",
+                flags=("--m2",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Superficie calefactada en m² para estimar demanda CTE.",
+            ),
+            ParamHelpSpec(
+                name="zona_climatica",
+                kind="option",
+                flags=("--zona-climatica",),
+                type="string",
+                required=False,
+                allowed_values=("A", "B", "C", "D", "E"),
+                factory_default="D",
+                profile_field=None,
+                description="Zona climática invernal CTE: A, B, C, D o E.",
+            ),
+            ParamHelpSpec(
+                name="aislamiento",
+                kind="option",
+                flags=("--aislamiento",),
+                type="string",
+                required=False,
+                allowed_values=("malo", "medio", "bueno"),
+                factory_default="medio",
+                profile_field=None,
+                description="Nivel de aislamiento: malo, medio o bueno.",
+            ),
+            ParamHelpSpec(
+                name="sistema_actual",
+                kind="option",
+                flags=("--sistema-actual",),
+                type="string | null",
+                required=False,
+                allowed_values=("gas", "gasoleo", "electrico", "aerotermia"),
+                factory_default=None,
+                profile_field=None,
+                description="Sistema actual para calcular ahorro anual y payback.",
+            ),
+            ParamHelpSpec(
+                name="coste_cambio_eur",
+                kind="option",
+                flags=("--coste-cambio-eur", "--coste-cambio"),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Inversión estimada para cambiar de sistema (EUR).",
+            ),
+            ParamHelpSpec(
+                name="rendimiento_gas",
+                kind="option",
+                flags=("--rendimiento-gas",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0.92",
+                profile_field=None,
+                description="Rendimiento caldera de gas natural.",
+            ),
+            ParamHelpSpec(
+                name="scop",
+                kind="option",
+                flags=("--scop",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="SCOP estacional de aerotermia (override por zona).",
+            ),
+            ParamHelpSpec(
+                name="rendimiento_gasoleo",
+                kind="option",
+                flags=("--rendimiento-gasoleo",),
+                type="decimal",
+                required=False,
+                allowed_values=None,
+                factory_default="0.85",
+                profile_field=None,
+                description="Rendimiento caldera de gasóleo C.",
+            ),
+            ParamHelpSpec(
+                name="precio_gasoleo_c",
+                kind="option",
+                flags=("--precio-gasoleo-c",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Precio gasóleo C en EUR/L (impuestos incluidos).",
+            ),
+            ParamHelpSpec(
+                name="acumuladores_valle",
+                kind="option",
+                flags=("--acumuladores-valle",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Modela calefacción eléctrica como acumuladores en valle P3.",
+            ),
+            ParamHelpSpec(
+                name="cp",
+                kind="option",
+                flags=("--cp", "--postal-code"),
+                type="string | null",
+                required=False,
+                allowed_values=None,
+                factory_default="28013",
+                profile_field=None,
+                description="Código postal para determinar territorio fiscal.",
+            ),
+            ParamHelpSpec(
+                name="territorio",
+                kind="option",
+                flags=("--territorio",),
+                type="string | null",
+                required=False,
+                allowed_values=("peninsula", "baleares", "canarias", "ceuta", "melilla"),
+                factory_default="peninsula",
+                profile_field="territorio",
+                description="Territorio fiscal aplicado si no se indica --cp.",
+            ),
+            ParamHelpSpec(
+                name="incluir_locales",
+                kind="option",
+                flags=("--incluir-locales",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Incluye tarifas CNMC locales o restringidas por provincia.",
+            ),
+            ParamHelpSpec(
+                name="offline",
+                kind="option",
+                flags=("--offline",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="No usa red; lee caché SQLite o catálogo curado.",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Compara vivienda tipo 90 m² zona D 100% offline.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Devuelve JSON estricto validado en stdout.",
+            ),
+        ),
+    ),
+    "seguros franquicia": CommandHelpSpec(
+        name="seguros franquicia",
+        panel="Comandos principales",
+        summary=(
+            "Calcula punto de equilibrio y escenarios 1/3/5 años entre todo riesgo "
+            "sin franquicia, con franquicia y terceros ampliado."
+        ),
+        description=(
+            "Compara de forma determinista (Decimal, 100% offline) tus presupuestos reales "
+            "de seguro de coche sin inventar probabilidades de siniestro ni recargos "
+            "bonus-malus. Avisa si la prima todo riesgo supera el 12% del valor venal."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=("Primas anuales en EUR e importe de franquicia por parte culpable.",),
+        profile_integration="Independiente del perfil local; no requiere configuración previa.",
+        privacy_and_fallback=("100% offline, cero red y cero datos personales.",),
+        examples=(
+            ("Escenario demo offline", "peseta seguros franquicia --demo"),
+            (
+                "Presupuestos reales con valor venal",
+                "peseta seguros franquicia --prima-todo-riesgo 820 --prima-franquicia 490 "
+                "--franquicia 300 --prima-terceros 260 --valor-venal 5500 --json",
+            ),
+        ),
+        exit_codes=GLOBAL_EXIT_CODES,
+        params=(
+            ParamHelpSpec(
+                name="prima_todo_riesgo",
+                kind="option",
+                flags=("--prima-todo-riesgo",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Prima anual todo riesgo sin franquicia (EUR).",
+            ),
+            ParamHelpSpec(
+                name="prima_franquicia",
+                kind="option",
+                flags=("--prima-franquicia",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Prima anual todo riesgo con franquicia (EUR).",
+            ),
+            ParamHelpSpec(
+                name="franquicia",
+                kind="option",
+                flags=("--franquicia",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Importe de la franquicia por parte culpable (EUR).",
+            ),
+            ParamHelpSpec(
+                name="prima_terceros",
+                kind="option",
+                flags=("--prima-terceros",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Prima anual terceros ampliado opcional (EUR).",
+            ),
+            ParamHelpSpec(
+                name="valor_venal",
+                kind="option",
+                flags=("--valor-venal",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Valor venal estimado del vehículo opcional (EUR).",
+            ),
+            ParamHelpSpec(
+                name="demo",
+                kind="option",
+                flags=("--demo",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Ejecuta el ejemplo demo offline (820 vs 490+300 vs 260 EUR).",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto validado en stdout.",
+            ),
+        ),
+    ),
 }
 
 
@@ -2402,7 +2797,12 @@ def resolve_canonical_command(raw: str) -> str | None:
 
 def format_command_epilog(command_name: str) -> str | None:
     """Construye el bloque extendido `--help` de un comando para divulgación progresiva."""
-    spec = COMMAND_SPECS.get("ruta cerca" if command_name == "cerca" else command_name)
+    mapped = {
+        "cerca": "ruta cerca",
+        "calefaccion": "gas calefaccion",
+        "franquicia": "seguros franquicia",
+    }.get(command_name, command_name)
+    spec = COMMAND_SPECS.get(mapped)
     if spec is None:
         return None
 

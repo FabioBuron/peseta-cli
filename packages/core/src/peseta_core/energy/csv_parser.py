@@ -189,6 +189,8 @@ def _parse_decimal_flexible(raw_val: str, field_name: str) -> Decimal:
         value = Decimal(cleaned)
     except InvalidOperation as exc:
         raise ElectricityError(f"Valor numérico inválido en '{field_name}': {raw_val!r}.") from exc
+    if not value.is_finite():
+        raise ElectricityError(f"Valor numérico no finito en '{field_name}': {raw_val!r}.")
     if value < Decimal("0"):
         raise ElectricityError(f"Valor negativo no esperado en '{field_name}': {raw_val!r}.")
     return value

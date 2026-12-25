@@ -5,12 +5,13 @@ import json
 import logging
 import os
 import sqlite3
+import time
 import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -164,14 +165,63 @@ class CachedRouteEntry:
     toll_roads: tuple[str, ...] = ()
 
 
+def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "not a database",
+            "database disk image is malformed",
+            "malformed",
+            "file is encrypted",
+            "corrupt",
+        )
+    )
+
+
+def _is_readonly_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "readonly" in msg or "read-only" in msg
+
+
+def _is_locked_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
 class LocalDatabase:
     """Almacenamiento SQLite local para suministros privados y cachés públicas."""
 
-    SCHEMA_VERSION = 11
+    SCHEMA_VERSION = 12
+    FUEL_PRICE_HISTORY_RETENTION_DAYS = 30
+    FUEL_PRICE_HISTORY_MAX_ROWS = 8000
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = resolve_db_path(db_path)
+        self.recovery_warnings: list[str] = []
+        self.read_only: bool = False
         self._init_schema()
+
+    def _quarantine_corrupt_db(self, exc: sqlite3.DatabaseError) -> None:
+        """Aparta un archivo SQLite dañado a `.corrupt.<timestamp>` y limpia sidecars WAL/SHM."""
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.db_path.with_name(f"{self.db_path.name}.corrupt.{ts}")
+        counter = 1
+        while backup.exists():
+            backup = self.db_path.with_name(f"{self.db_path.name}.corrupt.{ts}.{counter}")
+            counter += 1
+        if self.db_path.exists():
+            self.db_path.replace(backup)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
+        warn = (
+            f"Base SQLite corrupta detectada ({exc}); apartada a '{backup.name}' "
+            "y reconstruida limpiamente."
+        )
+        logger.warning(warn)
+        self.recovery_warnings.append(warn)
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -179,17 +229,75 @@ class LocalDatabase:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA synchronous = NORMAL")
+        if not self.read_only:
+            try:
+                conn.execute("PRAGMA synchronous = NORMAL")
+            except sqlite3.OperationalError as exc:
+                if _is_readonly_error(exc):
+                    self.read_only = True
+                else:
+                    conn.close()
+                    raise
         try:
             with conn:
                 yield conn
+        except sqlite3.OperationalError as exc:
+            if _is_readonly_error(exc):
+                self.read_only = True
+                raise PermissionError(
+                    f"La base SQLite local '{self.db_path.name}' es de solo lectura."
+                ) from exc
+            raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
-        """Aplica migraciones idempotentes hasta SCHEMA_VERSION usando PRAGMA user_version."""
+        """Aplica migraciones idempotentes hasta SCHEMA_VERSION con recuperación de corrupción."""
+        for attempt in range(3):
+            try:
+                self._init_schema_once()
+                return
+            except PermissionError:
+                self.read_only = True
+                warn = (
+                    f"Base SQLite '{self.db_path.name}' abierta en modo solo lectura; "
+                    "no se persistirán nuevas cachés ni análisis."
+                )
+                logger.warning(warn)
+                if warn not in self.recovery_warnings:
+                    self.recovery_warnings.append(warn)
+                return
+            except sqlite3.OperationalError as exc:
+                if _is_readonly_error(exc):
+                    self.read_only = True
+                    warn = (
+                        f"Base SQLite '{self.db_path.name}' abierta en modo solo lectura; "
+                        "no se persistirán nuevas cachés ni análisis."
+                    )
+                    logger.warning(warn)
+                    if warn not in self.recovery_warnings:
+                        self.recovery_warnings.append(warn)
+                    return
+                if _is_locked_error(exc) and attempt < 2:
+                    time.sleep(0.15 * (attempt + 1))
+                    continue
+                if _is_corruption_error(exc) and attempt == 0:
+                    self._quarantine_corrupt_db(exc)
+                    continue
+                raise
+            except sqlite3.DatabaseError as exc:
+                if _is_corruption_error(exc) and attempt == 0:
+                    self._quarantine_corrupt_db(exc)
+                    continue
+                raise
+
+    def _init_schema_once(self) -> None:
+        """Ejecuta comprobación rápida y migraciones idempotentes sobre SQLite."""
         needs_compact = False
         with self._connection() as conn:
+            check_row = conn.execute("PRAGMA quick_check(1)").fetchone()
+            if check_row is not None and str(check_row[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(f"quick_check falló: {check_row[0]}")
             row = conn.execute("PRAGMA user_version").fetchone()
             current_version = int(row[0]) if row is not None else 0
             if current_version == 0:
@@ -199,7 +307,8 @@ class LocalDatabase:
                 ).fetchone()
                 if table_row is not None and int(table_row[0]) == 0:
                     conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-            conn.execute("PRAGMA journal_mode = WAL")
+            if not self.read_only:
+                conn.execute("PRAGMA journal_mode = WAL")
             if current_version >= self.SCHEMA_VERSION:
                 return
 
@@ -541,6 +650,25 @@ class LocalDatabase:
                                 f"ALTER TABLE cache_routes ADD COLUMN {col_name} {col_def}"
                             )
 
+            if current_version < 12:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS fuel_price_history (
+                        station_id TEXT NOT NULL,
+                        fuel_type TEXT NOT NULL,
+                        day TEXT NOT NULL,
+                        price_eur_l TEXT NOT NULL,
+                        PRIMARY KEY (station_id, fuel_type, day)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_fuel_price_history_day
+                    ON fuel_price_history(day)
+                    """
+                )
+
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
         if needs_compact:
@@ -551,6 +679,93 @@ class LocalDatabase:
         with self._connection() as conn:
             row = conn.execute("PRAGMA user_version").fetchone()
         return int(row[0]) if row is not None else 0
+
+    def record_fuel_price_history(
+        self,
+        observations: Sequence[tuple[str, str, Decimal]],
+        *,
+        day: date | None = None,
+    ) -> int:
+        """Guarda observaciones diarias de gasolineras con poda a 30 días y tope de 8.000 filas."""
+        if self.read_only or not observations:
+            return 0
+        obs_day = day or datetime.now(UTC).date()
+        day_iso = obs_day.isoformat()
+        cutoff_iso = (
+            obs_day - timedelta(days=self.FUEL_PRICE_HISTORY_RETENTION_DAYS - 1)
+        ).isoformat()
+        rows = [
+            (str(st_id).strip(), str(fuel).strip().upper(), day_iso, f"{price:.3f}")
+            for st_id, fuel, price in observations
+            if str(st_id).strip() and str(fuel).strip() and price > Decimal("0")
+        ]
+        if not rows:
+            return 0
+        with self._connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO fuel_price_history (station_id, fuel_type, day, price_eur_l)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(station_id, fuel_type, day)
+                DO UPDATE SET price_eur_l = excluded.price_eur_l
+                """,
+                rows,
+            )
+            conn.execute("DELETE FROM fuel_price_history WHERE day < ?", (cutoff_iso,))
+            cnt_row = conn.execute("SELECT COUNT(*) FROM fuel_price_history").fetchone()
+            total = int(cnt_row[0]) if cnt_row is not None else 0
+            overflow = total - self.FUEL_PRICE_HISTORY_MAX_ROWS
+            if overflow > 0:
+                conn.execute(
+                    """
+                    DELETE FROM fuel_price_history
+                    WHERE (station_id, fuel_type, day) IN (
+                        SELECT station_id, fuel_type, day
+                        FROM fuel_price_history
+                        ORDER BY day ASC, station_id ASC, fuel_type ASC
+                        LIMIT ?
+                    )
+                    """,
+                    (overflow,),
+                )
+        return len(rows)
+
+    def get_fuel_price_history(
+        self,
+        station_ids: Sequence[str],
+        fuel_type: str,
+        *,
+        today: date | None = None,
+    ) -> dict[str, list[tuple[date, Decimal]]]:
+        """Lee observaciones locales de los últimos 30 días para las estaciones indicadas."""
+        cleaned = [str(s).strip() for s in station_ids if str(s).strip()]
+        if not cleaned:
+            return {}
+        ref_day = today or datetime.now(UTC).date()
+        cutoff_iso = (
+            ref_day - timedelta(days=self.FUEL_PRICE_HISTORY_RETENTION_DAYS - 1)
+        ).isoformat()
+        placeholders = ",".join("?" for _ in cleaned)
+        params: list[Any] = [str(fuel_type).strip().upper(), cutoff_iso, *cleaned]
+        out: dict[str, list[tuple[date, Decimal]]] = {}
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT station_id, day, price_eur_l
+                FROM fuel_price_history
+                WHERE fuel_type = ? AND day >= ? AND station_id IN ({placeholders})
+                ORDER BY day ASC
+                """,  # nosec B608 - placeholders son solo '?'
+                params,
+            ).fetchall()
+        for r in rows:
+            try:
+                obs_dt = date.fromisoformat(str(r["day"]))
+                obs_px = Decimal(str(r["price_eur_l"]))
+            except (ValueError, InvalidOperation):
+                continue
+            out.setdefault(str(r["station_id"]), []).append((obs_dt, obs_px))
+        return out
 
     def list_tables(self) -> set[str]:
         """Devuelve los nombres de tablas presentes en la base SQLite."""

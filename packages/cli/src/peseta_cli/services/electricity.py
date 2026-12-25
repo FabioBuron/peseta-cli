@@ -32,11 +32,18 @@ from peseta_core.electricity import (
     simulate_bill,
 )
 from peseta_core.energy import (
+    DEFAULT_CHARGER_POWER_KW,
+    DEFAULT_EV_CONSUMPTION_KWH_100KM,
     CsvGranularity,
     DistributorCsvDataset,
     DistributorFormat,
+    EvHourlyChargingSimulation,
+    SolarSelfConsumptionSimulation,
+    build_ev_hourly_charging_simulation,
+    inject_ev_valley_charging_hourly,
     optimize_contracted_power,
     read_distributor_csv,
+    simulate_solar_self_consumption,
 )
 from peseta_core.fiscal import round_eur, territory_from_postal_code
 from peseta_core.privacy import assert_no_pii
@@ -273,6 +280,13 @@ def run_electricity_simulation(
     cuota_bateria_virtual_eur_mes: Decimal = Decimal("0.00"),
     km_mensuales_ev: Decimal = Decimal("0"),
     consumo_ev_kwh_100km: Decimal | None = None,
+    kwh_ev_mes: Decimal = Decimal("0"),
+    potencia_cargador_kw: Decimal = DEFAULT_CHARGER_POWER_KW,
+    placas_kwp: Decimal = Decimal("0"),
+    zona_solar: str | None = None,
+    precio_excedente: Decimal | None = None,
+    coste_instalacion_solar_eur: Decimal | None = None,
+    bateria_solar_kwh: Decimal = Decimal("0"),
     ai_provider: str | None = None,
     ai_model: str | None = None,
     db: LocalDatabase | None = None,
@@ -320,6 +334,7 @@ def run_electricity_simulation(
         or kwh_p2 is not None
         or kwh_p3 is not None
         or km_mensuales_ev > Decimal("0")
+        or kwh_ev_mes > Decimal("0")
     )
     if (
         qr_input is None
@@ -346,6 +361,26 @@ def run_electricity_simulation(
         )
     if km_mensuales_ev < Decimal("0"):
         raise ElectricityError("Los km mensuales EV (--km-mensuales-ev) no pueden ser negativos.")
+    if kwh_ev_mes < Decimal("0"):
+        raise ElectricityError("Los kWh mensuales EV (--kwh-ev-mes) no pueden ser negativos.")
+    if potencia_cargador_kw < Decimal("0.5") or potencia_cargador_kw > Decimal("22"):
+        raise ElectricityError(
+            "La potencia del cargador EV (--potencia-cargador-kw) debe estar entre 0,5 y 22 kW."
+        )
+    if placas_kwp < Decimal("0") or placas_kwp > Decimal("100"):
+        raise ElectricityError("La potencia solar (--placas-kwp) debe estar entre 0 y 100 kWp.")
+    if bateria_solar_kwh < Decimal("0") or bateria_solar_kwh > Decimal("200"):
+        raise ElectricityError("La batería solar (--bateria-kwh) debe estar entre 0 y 200 kWh.")
+    if precio_excedente is not None and precio_excedente < Decimal("0"):
+        raise ElectricityError("El precio de excedente (--precio-excedente) no puede ser negativo.")
+    if coste_instalacion_solar_eur is not None and coste_instalacion_solar_eur < Decimal("0"):
+        raise ElectricityError(
+            "El coste de instalación (--coste-instalacion-eur) no puede ser negativo."
+        )
+    if placas_kwp > Decimal("0") and datadis_hourly_path is None:
+        raise ElectricityError(
+            "La simulación solar horaria (--placas-kwp) requiere una curva horaria (--csv)."
+        )
     if consumo_ev_kwh_100km is not None and consumo_ev_kwh_100km <= Decimal("0"):
         raise ElectricityError("El consumo EV (--consumo-ev) debe ser mayor que 0 kWh/100km.")
     if power_margin_pct is not None and (
@@ -617,7 +652,12 @@ def run_electricity_simulation(
 
     ev_home_charging_kwh = Decimal("0.00")
     effective_hourly_points = list(hourly_ds.points) if hourly_ds is not None else None
-    if km_mensuales_ev > Decimal("0"):
+    ev_projected_p2_kw: Decimal | None = None
+    ev_inject_warnings: list[str] = []
+    ev_monthly_kwh_eff = Decimal("0.00")
+    ev_monthly_km_eff = Decimal("0.00")
+    resolved_ev_cons = DEFAULT_EV_CONSUMPTION_KWH_100KM
+    if km_mensuales_ev > Decimal("0") or kwh_ev_mes > Decimal("0"):
         if consumo_ev_kwh_100km is not None:
             resolved_ev_cons = consumo_ev_kwh_100km
             ev_cons_src = "CLI"
@@ -625,36 +665,40 @@ def run_electricity_simulation(
             resolved_ev_cons = profile_snap.profile.consumo_ev_kwh_100km
             ev_cons_src = "perfil"
         else:
-            resolved_ev_cons = Decimal("17.0")
+            resolved_ev_cons = DEFAULT_EV_CONSUMPTION_KWH_100KM
             ev_cons_src = "fábrica"
-        ev_home_charging_kwh = round_eur(
-            (km_mensuales_ev * (Decimal(billing_days) / Decimal("30")))
-            * (resolved_ev_cons / Decimal("100"))
-        )
-        if effective_hourly_points is not None:
-            night_indices = [
-                i
-                for i, pt in enumerate(effective_hourly_points)
-                if 1 <= pt.ts_utc.astimezone(MADRID_TZ).hour <= 6
-            ]
-            if night_indices:
-                per_hour_kwh = ev_home_charging_kwh / Decimal(len(night_indices))
-                for idx in night_indices:
-                    pt = effective_hourly_points[idx]
-                    effective_hourly_points[idx] = pt.model_copy(
-                        update={"kwh": pt.kwh + per_hour_kwh}
-                    )
-            else:
-                per_hour_kwh = ev_home_charging_kwh / Decimal(max(1, len(effective_hourly_points)))
-                effective_hourly_points = [
-                    pt.model_copy(update={"kwh": pt.kwh + per_hour_kwh})
-                    for pt in effective_hourly_points
-                ]
+        if kwh_ev_mes > Decimal("0"):
+            ev_monthly_kwh_eff = kwh_ev_mes
+            ev_monthly_km_eff = (kwh_ev_mes * Decimal("100") / resolved_ev_cons).quantize(
+                Decimal("0.01")
+            )
         else:
+            ev_monthly_km_eff = km_mensuales_ev
+            ev_monthly_kwh_eff = round_eur(km_mensuales_ev * (resolved_ev_cons / Decimal("100")))
+        if effective_hourly_points is not None and hourly_ds is not None:
+            base_obs_p2 = (
+                maximeter_ds.max_p2_kw if maximeter_ds is not None else hourly_ds.observed_max_p2_kw
+            )
+            (
+                effective_hourly_points,
+                ev_home_charging_kwh,
+                ev_projected_p2_kw,
+                ev_inject_warnings,
+            ) = inject_ev_valley_charging_hourly(
+                effective_hourly_points,
+                monthly_ev_kwh=ev_monthly_kwh_eff,
+                charger_power_kw=potencia_cargador_kw,
+                baseline_max_p2_kw=base_obs_p2,
+            )
+            warnings.extend(ev_inject_warnings)
+        else:
+            ev_home_charging_kwh = round_eur(
+                ev_monthly_kwh_eff * (Decimal(billing_days) / Decimal("30"))
+            )
             invoice_p3_kwh = (invoice_p3_kwh or Decimal("0")) + ev_home_charging_kwh
         assumptions.append(
             f"Recarga doméstica EV en P3 valle: +{ev_home_charging_kwh:.2f} kWh en {billing_days} "
-            f"días ({km_mensuales_ev:.0f} km/mes x {resolved_ev_cons:.1f} kWh/100km, origen: "
+            f"días (~{ev_monthly_km_eff:.0f} km/mes x {resolved_ev_cons:.1f} kWh/100km, origen: "
             f"{ev_cons_src})."
         )
     if bateria_virtual:
@@ -1048,6 +1092,12 @@ def run_electricity_simulation(
             opt_distributor = hourly_ds.distributor
             opt_obs_p1 = hourly_ds.observed_max_p1_kw
             opt_obs_p2 = hourly_ds.observed_max_p2_kw
+        if ev_projected_p2_kw is not None and ev_monthly_kwh_eff > Decimal("0"):
+            opt_obs_p2 = max(opt_obs_p2, ev_projected_p2_kw)
+            assumptions.append(
+                "La optimización de potencia P2 incorpora el pico nocturno EV simulado "
+                f"({ev_projected_p2_kw:.2f} kW)."
+            )
         power_optimization = optimize_contracted_power(
             current_p1_kw=p1_kw,
             current_p2_kw=p2_kw,
@@ -1115,6 +1165,56 @@ def run_electricity_simulation(
         if report.best_offer is not None
         else None
     )
+    best_tariff_for_sim = (
+        next((t for t in tariffs_to_compare if best_sim and t.offer_id == best_sim.tariff_id), None)
+        or tariffs_to_compare[0]
+    )
+    ev_charging_sim: EvHourlyChargingSimulation | None = None
+    if (
+        hourly_ds is not None
+        and ev_monthly_kwh_eff > Decimal("0")
+        and ev_projected_p2_kw is not None
+    ):
+        ev_p3_rate = best_tariff_for_sim.energy_p3_eur_kwh
+        if best_tariff_for_sim.mode == "pvpc" and hourly_prices:
+            _, _, ev_p3_rate = _mean_pvpc_by_period(hourly_prices)
+        base_obs_p2 = (
+            maximeter_ds.max_p2_kw if maximeter_ds is not None else hourly_ds.observed_max_p2_kw
+        )
+        ev_charging_sim = build_ev_hourly_charging_simulation(
+            monthly_ev_kwh=ev_monthly_kwh_eff,
+            period_ev_kwh=ev_home_charging_kwh,
+            monthly_ev_km=ev_monthly_km_eff,
+            consumption_kwh_per_100km=resolved_ev_cons,
+            charger_power_kw=potencia_cargador_kw,
+            contracted_p1_kw=p1_kw,
+            contracted_p2_kw=p2_kw,
+            baseline_max_p2_kw=base_obs_p2,
+            projected_max_p2_kw=ev_projected_p2_kw,
+            p3_energy_eur_kwh=ev_p3_rate,
+            p2_power_eur_kw_year=best_tariff_for_sim.power_p2_eur_kw_year,
+            territory=territory,
+            reference_date=end_date,
+            extra_warnings=ev_inject_warnings,
+        )
+    solar_sim: SolarSelfConsumptionSimulation | None = None
+    if hourly_ds is not None and placas_kwp > Decimal("0") and effective_hourly_points is not None:
+        solar_sim = simulate_solar_self_consumption(
+            effective_hourly_points,
+            installed_kwp=placas_kwp,
+            tariff=best_tariff_for_sim,
+            territory=territory,
+            postal_code=resolved_cp,
+            solar_zone=zona_solar,
+            surplus_price_eur_kwh=precio_excedente,
+            install_cost_eur=coste_instalacion_solar_eur,
+            battery_kwh=bateria_solar_kwh,
+            virtual_battery=bateria_virtual,
+            virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
+            hourly_prices=hourly_prices if best_tariff_for_sim.mode == "pvpc" else None,
+        )
+        assumptions.extend(solar_sim.assumptions)
+        warnings.extend(solar_sim.warnings)
     if excedentes_kwh > Decimal("0") and best_sim is not None:
         best_tariff_obj = next(
             (t for t in tariffs_to_compare if t.offer_id == best_sim.tariff_id), None
@@ -1210,6 +1310,8 @@ def run_electricity_simulation(
         projection_note=projection_note,
         virtual_battery_enabled=bateria_virtual,
         ev_home_charging_kwh=ev_home_charging_kwh,
+        ev_charging_simulation=ev_charging_sim,
+        solar_simulation=solar_sim,
         baseline_simulation=baseline_sim,
         best_simulation=best_sim,
         report=report,

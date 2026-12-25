@@ -35,11 +35,11 @@ Usa `--demo` para probar con datos sintéticos sin red y `--json` para obtener s
 
 | Comando | Función |
 | :--- | :--- |
-| `peseta luz` | Compara tarifas 2.0TD (PVPC y mercado libre), potencia P1/P2, solar y recarga EV doméstica. |
-| `peseta gas` | Compara TUR (`RL.1`/`RL.2`/`RL.3`) y mercado libre desde QR CNMC, kWh o m³. |
-| `peseta ruta` | Optimiza repostaje o recarga EV en ruta, búsquedas cercanas, peajes y enlaces de Maps. |
+| `peseta luz` | Compara tarifas 2.0TD (PVPC y libre), potencia P1/P2, solar CTE y recarga EV nocturna (`--csv`). |
+| `peseta gas` | Compara TUR (`RL.1`/`RL.2`/`RL.3`), mercado libre (QR CNMC, kWh o m³) y calefacción (`gas calefaccion`). |
+| `peseta ruta` | Optimiza repostaje o recarga EV, paradas (`--pasando-por`), peajes, Maps y tendencia 30d en `cerca`. |
 | `peseta telco` | Combina fibra, móvil y streaming entre operadores y evalúa permanencia. |
-| `peseta seguros` | Compara renovaciones, directorio de aseguradoras, auditoría PDF y cartas art. 22 LCS / DGSFP. |
+| `peseta seguros` | Compara renovaciones, franquicia (`seguros franquicia`), auditoría PDF y cartas art. 22 LCS / DGSFP. |
 | `peseta hipoteca` | Analiza bonificaciones, amortización anticipada y cambio de hipoteca con Euríbor BdE. |
 | `peseta informe` | Consolida en Markdown o JSON los últimos análisis guardados en local. |
 | `peseta perfil` | Gestiona preferencias locales de hogar, vehículo y política MCP. |

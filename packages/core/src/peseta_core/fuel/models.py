@@ -2,8 +2,8 @@
 
 import unicodedata
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 from peseta_core.fuel_errors import FuelError, MapUrlParseError
 
 FuelType = Literal["G95E5", "G98E5", "GOA", "GOA_PLUS", "GLP"]
+PriceTrendLabel = Literal["barata hoy", "en media", "cara hoy"]
 
 _FUEL_ALIASES: dict[str, FuelType] = {
     "g95": "G95E5",
@@ -124,6 +125,60 @@ class StationCandidate(BaseModel):
     extra_min: Decimal = Field(ge=Decimal("0"))
 
 
+class StationPriceTrend(BaseModel):
+    """Tendencia local de precios (7/30 días) calculada desde SQLite para una estación."""
+
+    days_observed: int = Field(ge=3)
+    avg_7d: Decimal
+    avg_30d: Decimal
+    delta_vs_avg_eur_l: Decimal
+    label: PriceTrendLabel
+
+
+def compute_station_price_trend(
+    current_price_eur_l: Decimal,
+    history_rows: Sequence[tuple[date, Decimal]],
+    *,
+    today: date,
+) -> StationPriceTrend | None:
+    """Calcula tendencia local 7/30d si existen >= 3 días distintos en los últimos 30 días."""
+    min_30d = today - timedelta(days=29)
+    min_7d = today - timedelta(days=6)
+    by_day: dict[date, Decimal] = {}
+    for row_day, row_price in history_rows:
+        if min_30d <= row_day <= today and row_price > Decimal("0"):
+            by_day[row_day] = row_price
+    if current_price_eur_l > Decimal("0"):
+        by_day[today] = current_price_eur_l
+    if len(by_day) < 3:
+        return None
+    q3 = Decimal("0.001")
+    vals_30 = list(by_day.values())
+    avg_30 = (sum(vals_30, Decimal("0")) / Decimal(len(vals_30))).quantize(
+        q3, rounding=ROUND_HALF_UP
+    )
+    vals_7 = [px for d, px in by_day.items() if d >= min_7d]
+    avg_7 = (
+        (sum(vals_7, Decimal("0")) / Decimal(len(vals_7))).quantize(q3, rounding=ROUND_HALF_UP)
+        if vals_7
+        else avg_30
+    )
+    delta = (current_price_eur_l - avg_30).quantize(q3, rounding=ROUND_HALF_UP)
+    if delta <= Decimal("-0.015"):
+        label: PriceTrendLabel = "barata hoy"
+    elif delta >= Decimal("0.015"):
+        label = "cara hoy"
+    else:
+        label = "en media"
+    return StationPriceTrend(
+        days_observed=len(by_day),
+        avg_7d=avg_7,
+        avg_30d=avg_30,
+        delta_vs_avg_eur_l=delta,
+        label=label,
+    )
+
+
 class RankedFuelStop(BaseModel):
     """Parada recomendada ordenada por coste neto real (repostaje + desvío)."""
 
@@ -156,6 +211,7 @@ class RankedFuelStop(BaseModel):
     arrival_fuel_pct: Decimal | None = None
     departure_fuel_pct: Decimal | None = None
     refuel_time_min: Decimal | None = None
+    price_trend: StationPriceTrend | None = None
     google_maps_url: str
     apple_maps_url: str
 
@@ -165,6 +221,7 @@ class FuelRouteOptimizationResult(BaseModel):
 
     origin: GeoPoint
     destination: GeoPoint
+    via_points: list[GeoPoint] = Field(default_factory=list)
     fuel_type: FuelType
     base_distance_km: Decimal
     base_duration_min: Decimal
@@ -212,6 +269,7 @@ class DemoFuelScenario(BaseModel):
     scenario_name: str
     origin: GeoPoint
     destination: GeoPoint
+    via_points: list[GeoPoint] = Field(default_factory=list)
     fuel_type: FuelType
     base_distance_km: Decimal
     base_duration_min: Decimal
@@ -308,8 +366,11 @@ __all__ = [
     "GeoPoint",
     "MapUrlParseError",
     "NearbyFuelResult",
+    "PriceTrendLabel",
     "RankedFuelStop",
     "StationCandidate",
+    "StationPriceTrend",
     "build_toll_notices",
+    "compute_station_price_trend",
     "normalize_fuel_type",
 ]
