@@ -1,56 +1,32 @@
 """Cliente HTTP síncrono para conectar peseta-cli con el backend VPS FastAPI."""
 
+from __future__ import annotations
+
 import math
 import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
-from typing import Any
-
-import httpx
+from typing import TYPE_CHECKING, Any
 
 from peseta_cli import __version__
-from peseta_core.electricity.simulator import CatalogSource, ElectricityTariff, HourlyPricePoint
-from peseta_core.fuel.models import (
-    FuelError,
-    FuelRouteOptimizationResult,
-    FuelRouteRequest,
-    GeoPoint,
-)
-from peseta_core.gas.models import GasTariff
-from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
+from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
 
+if TYPE_CHECKING:
+    import httpx
 
-class VpsUnavailableError(RuntimeError):
-    """Error lanzado cuando el VPS no responde o devuelve fallo de servidor."""
-
-
-class VpsRateLimitedError(VpsUnavailableError):
-    """Error lanzado cuando el VPS responde HTTP 429 (límite de peticiones)."""
-
-    status_code: int = 429
-
-    def __init__(
-        self,
-        message: str | None = None,
-        *,
-        retry_after_seconds: int | None = None,
-        path: str = "",
-        detail: str | None = None,
-    ) -> None:
-        self.status_code = 429
-        self.retry_after_seconds = retry_after_seconds
-        self.path = path
-        self.detail = detail
-        if message is None:
-            if retry_after_seconds is not None:
-                message = (
-                    f"Límite de peticiones alcanzado (HTTP 429). "
-                    f"Reintenta en {retry_after_seconds} segundos."
-                )
-            else:
-                message = "Límite de peticiones alcanzado (HTTP 429)."
-        super().__init__(message)
+    from peseta_core.electricity.simulator import (
+        CatalogSource,
+        ElectricityTariff,
+        HourlyPricePoint,
+    )
+    from peseta_core.fuel.models import (
+        FuelRouteOptimizationResult,
+        FuelRouteRequest,
+        GeoPoint,
+    )
+    from peseta_core.gas.models import GasTariff
+    from peseta_core.telco import TelcoCatalogSource, TelcoTariffOffer
 
 
 def _parse_retry_after_header(raw: str | None) -> int | None:
@@ -89,7 +65,7 @@ class VpsClient:
         self.timeout_seconds = timeout_seconds
 
     @classmethod
-    def from_env(cls, *, timeout_seconds: float = 5.0) -> "VpsClient | None":
+    def from_env(cls, *, timeout_seconds: float = 5.0) -> VpsClient | None:
         """Construye un VpsClient si PESETA_API_URL está configurado en el entorno."""
         raw_url = os.environ.get("PESETA_API_URL", "").strip()
         if not raw_url:
@@ -104,6 +80,10 @@ class VpsClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        import httpx
+
+        from peseta_core.fuel.models import FuelError
+
         owns_client = self._http_client is None
         client = self._http_client or httpx.Client(timeout=self.timeout_seconds)
         try:
@@ -185,6 +165,8 @@ class VpsClient:
         geo_id: int = 8741,
     ) -> tuple[list[HourlyPricePoint], datetime | None, list[str]]:
         """Consulta GET /v1/pvpc en el VPS."""
+        from peseta_core.electricity.simulator import HourlyPricePoint
+
         payload = self._request_json(
             "GET",
             "/v1/pvpc",
@@ -213,6 +195,8 @@ class VpsClient:
 
     def get_cnmc_tariffs(self) -> tuple[str, list[ElectricityTariff], datetime | None, list[str]]:
         """Consulta GET /v1/tariffs/cnmc (snapshot LKG) y adapta precios anuales."""
+        from peseta_core.electricity.simulator import ElectricityTariff
+
         payload = self._request_json("GET", "/v1/tariffs/cnmc")
         raw_offers = payload.get("offers")
         if not isinstance(raw_offers, list):
@@ -256,6 +240,8 @@ class VpsClient:
         sin_permanencia: bool = False,
     ) -> tuple[str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]]:
         """Consulta GET /v1/electricity/tariffs con degradación limpia a /v1/tariffs/cnmc."""
+        from peseta_core.electricity.simulator import ElectricityTariff
+
         params: dict[str, str] | None = {"sin_permanencia": "true"} if sin_permanencia else None
         try:
             payload = self._request_json("GET", "/v1/electricity/tariffs", params=params)
@@ -296,6 +282,8 @@ class VpsClient:
         sin_permanencia: bool = False,
     ) -> tuple[str, CatalogSource, list[GasTariff], datetime | None, list[str]]:
         """Consulta GET /v1/gas/tariffs filtrando opcionalmente por peaje y permanencia."""
+        from peseta_core.gas.models import GasTariff
+
         params: dict[str, str] = {}
         if toll is not None:
             params["peaje"] = toll
@@ -323,6 +311,8 @@ class VpsClient:
         self,
     ) -> tuple[str, TelcoCatalogSource, list[TelcoTariffOffer], datetime | None, list[str]]:
         """Consulta GET /v1/telco/catalog en el VPS."""
+        from peseta_core.telco import TelcoTariffOffer
+
         payload = self._request_json("GET", "/v1/telco/catalog")
         raw_offers = payload.get("offers")
         if not isinstance(raw_offers, list):
@@ -343,12 +333,16 @@ class VpsClient:
 
     def optimize_fuel_route(self, request: FuelRouteRequest) -> FuelRouteOptimizationResult:
         """Consulta POST /v1/fuel/optimize-route en el VPS."""
+        from peseta_core.fuel.models import FuelRouteOptimizationResult
+
         body = request.model_dump(mode="json")
         payload = self._request_json("POST", "/v1/fuel/optimize-route", json_body=body)
         return FuelRouteOptimizationResult.model_validate(payload)
 
     def geocode(self, query: str) -> tuple[GeoPoint, str, bool]:
         """Consulta GET /v1/geocode en el VPS."""
+        from peseta_core.fuel.models import GeoPoint
+
         payload = self._request_json("GET", "/v1/geocode", params={"q": query})
         point = GeoPoint(
             lat=float(payload["lat"]),
@@ -356,3 +350,6 @@ class VpsClient:
             label=str(payload.get("display_name") or query),
         )
         return point, str(payload.get("source") or "vps:geocode"), bool(payload.get("cached"))
+
+
+__all__ = ["VpsClient", "VpsRateLimitedError", "VpsUnavailableError"]

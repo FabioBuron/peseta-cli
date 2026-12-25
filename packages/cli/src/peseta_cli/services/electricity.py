@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -721,8 +723,8 @@ def run_electricity_simulation(
         maximeter_ds=maximeter_ds,
     )
 
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.clients.ree import PvpcFetchResult, ReePvpcClient, resolve_ree_geo
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
 
     explicit_terr_for_ree = (
         cli_territory_name
@@ -739,58 +741,16 @@ def run_electricity_simulation(
         explicit_territory=explicit_terr_for_ree,
     )
     assumptions.append(f"Precio PVPC consultado con REE geo_id={geo_id} ({geo_limit}).")
-    active_vps = (
-        vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
-    )
+    if vps_client is not None:
+        active_vps: VpsClient | None = vps_client
+    elif not offline and os.environ.get("PESETA_API_URL", "").strip():
+        from peseta_cli.clients.vps import VpsClient
+
+        active_vps = VpsClient.from_env()
+    else:
+        active_vps = None
     degraded_mode = False
     pvpc_fetch: PvpcFetchResult | None = None
-
-    if active_vps is not None and not offline:
-        try:
-            vps_prices, vps_fresh, vps_warnings = active_vps.get_pvpc(
-                start_date, end_date, geo_id=geo_id
-            )
-            if vps_prices:
-                database.upsert_pvpc_prices(geo_id, vps_prices, fetched_at=vps_fresh)
-                pvpc_fetch = PvpcFetchResult(
-                    prices=vps_prices,
-                    source="vps:/v1/pvpc",
-                    degraded_mode=False,
-                    data_freshness=vps_fresh,
-                    warnings=vps_warnings,
-                )
-            else:
-                warnings.extend(vps_warnings)
-        except VpsRateLimitedError as exc:
-            degraded_mode = True
-            retry_txt = (
-                f" Reintenta en {exc.retry_after_seconds} s."
-                if exc.retry_after_seconds is not None
-                else ""
-            )
-            warnings.append(
-                f"Límite de peticiones en VPS para PVPC (HTTP 429).{retry_txt} "
-                "Degradando a apidatos.ree.es / caché SQLite."
-            )
-        except VpsUnavailableError as exc:
-            degraded_mode = True
-            warnings.append(
-                f"VPS no disponible para PVPC ({exc}); degradando a apidatos.ree.es / caché SQLite."
-            )
-
-    if pvpc_fetch is None:
-        client = ree_client or ReePvpcClient(db=database)
-        pvpc_fetch = client.fetch_pvpc(
-            start_date,
-            end_date,
-            territory=territory,
-            postal_code=resolved_cp,
-            explicit_territory=explicit_terr_for_ree,
-            offline=offline,
-        )
-        degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
-
-    warnings.extend(pvpc_fetch.warnings)
 
     curated = load_curated_catalog()
     market_tariffs: list[ElectricityTariff] = curated.tariffs
@@ -804,11 +764,99 @@ def run_electricity_simulation(
     )
 
     if active_vps is not None and not offline:
-        load_local_catalog = False
-        try:
-            snap_id, vps_cat_src, vps_tariffs, cnmc_fresh, cnmc_warnings = (
-                active_vps.get_electricity_tariffs()
+        vps_pvpc_outcome: tuple[list[HourlyPricePoint], datetime | None, list[str]] | Exception
+        vps_elec_outcome: (
+            tuple[str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]]
+            | Exception
+        )
+
+        def _fetch_vps_pvpc() -> tuple[list[HourlyPricePoint], datetime | None, list[str]]:
+            return active_vps.get_pvpc(start_date, end_date, geo_id=geo_id)
+
+        def _fetch_vps_elec() -> tuple[
+            str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]
+        ]:
+            return active_vps.get_electricity_tariffs()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pvpc_fut = pool.submit(_fetch_vps_pvpc)
+            elec_fut = pool.submit(_fetch_vps_elec)
+            try:
+                vps_pvpc_outcome = pvpc_fut.result()
+            except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                vps_pvpc_outcome = exc
+            try:
+                vps_elec_outcome = elec_fut.result()
+            except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                vps_elec_outcome = exc
+
+        if isinstance(vps_pvpc_outcome, VpsRateLimitedError):
+            degraded_mode = True
+            retry_txt = (
+                f" Reintenta en {vps_pvpc_outcome.retry_after_seconds} s."
+                if vps_pvpc_outcome.retry_after_seconds is not None
+                else ""
             )
+            warnings.append(
+                f"Límite de peticiones en VPS para PVPC (HTTP 429).{retry_txt} "
+                "Degradando a apidatos.ree.es / caché SQLite."
+            )
+        elif isinstance(vps_pvpc_outcome, VpsUnavailableError):
+            degraded_mode = True
+            warnings.append(
+                f"VPS no disponible para PVPC ({vps_pvpc_outcome}); "
+                "degradando a apidatos.ree.es / caché SQLite."
+            )
+        else:
+            vps_prices, vps_fresh, vps_warnings = vps_pvpc_outcome
+            if vps_prices:
+                database.upsert_pvpc_prices(geo_id, vps_prices, fetched_at=vps_fresh)
+                pvpc_fetch = PvpcFetchResult(
+                    prices=vps_prices,
+                    source="vps:/v1/pvpc",
+                    degraded_mode=False,
+                    data_freshness=vps_fresh,
+                    warnings=vps_warnings,
+                )
+            else:
+                warnings.extend(vps_warnings)
+
+        if pvpc_fetch is None:
+            client = ree_client or ReePvpcClient(db=database)
+            pvpc_fetch = client.fetch_pvpc(
+                start_date,
+                end_date,
+                territory=territory,
+                postal_code=resolved_cp,
+                explicit_territory=explicit_terr_for_ree,
+                offline=offline,
+            )
+            degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
+
+        warnings.extend(pvpc_fetch.warnings)
+
+        load_local_catalog = False
+        if isinstance(vps_elec_outcome, VpsRateLimitedError):
+            degraded_mode = True
+            load_local_catalog = True
+            retry_txt = (
+                f" Reintenta en {vps_elec_outcome.retry_after_seconds} s."
+                if vps_elec_outcome.retry_after_seconds is not None
+                else ""
+            )
+            warnings.append(
+                f"Límite de peticiones en VPS para tarifas CNMC (HTTP 429).{retry_txt} "
+                "Usando caché local o catálogo curado."
+            )
+        elif isinstance(vps_elec_outcome, VpsUnavailableError):
+            degraded_mode = True
+            load_local_catalog = True
+            warnings.append(
+                f"VPS no disponible para tarifas CNMC ({vps_elec_outcome}); "
+                "usando caché local o catálogo curado."
+            )
+        else:
+            snap_id, vps_cat_src, vps_tariffs, cnmc_fresh, cnmc_warnings = vps_elec_outcome
             if vps_tariffs:
                 tariff_json = TypeAdapter(list[ElectricityTariff]).dump_json(vps_tariffs).decode()
                 database.save_cnmc_lkg_snapshot(snap_id, tariff_json, fetched_at=cnmc_fresh)
@@ -828,25 +876,7 @@ def run_electricity_simulation(
                 catalog_source = vps_cat_src
                 catalog_updated_at = cnmc_fresh or catalog_updated_at
             warnings.extend(cnmc_warnings)
-        except VpsRateLimitedError as exc:
-            degraded_mode = True
-            load_local_catalog = True
-            retry_txt = (
-                f" Reintenta en {exc.retry_after_seconds} s."
-                if exc.retry_after_seconds is not None
-                else ""
-            )
-            warnings.append(
-                f"Límite de peticiones en VPS para tarifas CNMC (HTTP 429).{retry_txt} "
-                "Usando caché local o catálogo curado."
-            )
-        except VpsUnavailableError as exc:
-            degraded_mode = True
-            load_local_catalog = True
-            warnings.append(
-                f"VPS no disponible para tarifas CNMC ({exc}); "
-                "usando caché local o catálogo curado."
-            )
+
         if load_local_catalog:
             cached_cat = database.get_stale_catalog_cache("electricity")
             if cached_cat is not None:
@@ -866,6 +896,18 @@ def run_electricity_simulation(
                     catalog_source = "vps_lkg"
                     catalog_updated_at = cached_at
     elif offline:
+        client = ree_client or ReePvpcClient(db=database)
+        pvpc_fetch = client.fetch_pvpc(
+            start_date,
+            end_date,
+            territory=territory,
+            postal_code=resolved_cp,
+            explicit_territory=explicit_terr_for_ree,
+            offline=True,
+        )
+        degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
+        warnings.extend(pvpc_fetch.warnings)
+
         cached_cat = database.get_stale_catalog_cache("electricity")
         if cached_cat is not None:
             snap_id, cached_src, cached_at, raw_lkg_json = cached_cat
@@ -885,8 +927,117 @@ def run_electricity_simulation(
     else:
         from peseta_cli.clients.cnmc import CnmcPublicClient
 
-        local_cnmc = cnmc_client or CnmcPublicClient(db=database)
-        cnmc_res, cnmc_warns, cnmc_degraded = local_cnmc.fetch_electricity_tariffs(offline=False)
+        # Ejecuta red de REE y CNMC en paralelo evitando escrituras SQLite concurrentes.
+        local_ree_for_db = ree_client or ReePvpcClient(db=database)
+        local_cnmc_for_db = cnmc_client or CnmcPublicClient(db=database)
+        ree_worker = ree_client if ree_client is not None else ReePvpcClient(db=None)
+        cnmc_worker = cnmc_client if cnmc_client is not None else CnmcPublicClient(db=None)
+        fetch_now = datetime.now(UTC)
+
+        need_ree_http = ree_client is not None
+        if ree_client is None:
+            pvpc_cached_check = local_ree_for_db.fetch_pvpc(
+                start_date,
+                end_date,
+                territory=territory,
+                postal_code=resolved_cp,
+                explicit_territory=explicit_terr_for_ree,
+                offline=True,
+                now_utc=fetch_now,
+            )
+            if not pvpc_cached_check.degraded_mode:
+                pvpc_fetch = pvpc_cached_check
+            else:
+                need_ree_http = True
+
+        cnmc_prefetched: tuple[Any, list[str], bool] | None = None
+        need_cnmc_http = cnmc_client is not None
+        if cnmc_client is None:
+            fresh_cnmc = local_cnmc_for_db._load_fresh_electricity(fetch_now)
+            if fresh_cnmc is not None:
+                cnmc_prefetched = (fresh_cnmc, [], False)
+            else:
+                need_cnmc_http = True
+
+        def _fetch_ree_worker() -> PvpcFetchResult:
+            return ree_worker.fetch_pvpc(
+                start_date,
+                end_date,
+                territory=territory,
+                postal_code=resolved_cp,
+                explicit_territory=explicit_terr_for_ree,
+                offline=False,
+                now_utc=fetch_now,
+            )
+
+        def _fetch_cnmc_worker() -> tuple[Any, list[str], bool]:
+            return cnmc_worker.fetch_electricity_tariffs(offline=False, now_utc=fetch_now)
+
+        if need_ree_http and need_cnmc_http:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ree_fut = pool.submit(_fetch_ree_worker)
+                cnmc_fut = pool.submit(_fetch_cnmc_worker)
+                pvpc_fetch = ree_fut.result()
+                cnmc_res, cnmc_warns, cnmc_degraded = cnmc_fut.result()
+        else:
+            if need_ree_http:
+                pvpc_fetch = _fetch_ree_worker()
+            if need_cnmc_http:
+                cnmc_res, cnmc_warns, cnmc_degraded = _fetch_cnmc_worker()
+            else:
+                assert cnmc_prefetched is not None
+                cnmc_res, cnmc_warns, cnmc_degraded = cnmc_prefetched
+
+        assert pvpc_fetch is not None
+        if ree_client is None and need_ree_http:
+            if pvpc_fetch.source == "apidatos.ree.es" and pvpc_fetch.prices:
+                database.upsert_pvpc_prices(
+                    geo_id,
+                    pvpc_fetch.prices,
+                    fetched_at=pvpc_fetch.data_freshness or fetch_now,
+                )
+            elif pvpc_fetch.degraded_mode:
+                stale_map = {pt.ts_utc: pt for pt in pvpc_fetch.prices}
+                reason = (
+                    pvpc_fetch.warnings[0]
+                    if pvpc_fetch.warnings
+                    else "Error al consultar apidatos.ree.es."
+                )
+                pvpc_fetch = local_ree_for_db._fallback_from_stale(
+                    geo_id=geo_id,
+                    geo_limit=geo_limit,
+                    start_date=start_date,
+                    end_date=end_date,
+                    cached_map=stale_map,
+                    reason=reason,
+                )
+
+        if cnmc_client is None and need_cnmc_http:
+            if cnmc_res is not None and cnmc_res.tariffs:
+                madrid_day = fetch_now.astimezone(MADRID_TZ).date()
+                snap_id = f"cnmc-{madrid_day.isoformat()}"
+                if len(cnmc_res.tariffs) >= 5:
+                    elec_json = (
+                        TypeAdapter(list[ElectricityTariff])
+                        .dump_json(cnmc_res.tariffs, exclude_none=True, exclude_defaults=True)
+                        .decode("utf-8")
+                    )
+                    database.save_catalog_cache(
+                        "electricity",
+                        snapshot_id=snap_id,
+                        catalog_source="cnmc_live",
+                        payload_json=elec_json,
+                        fetched_at=fetch_now,
+                    )
+            elif cnmc_degraded:
+                warn = cnmc_warns[0] if cnmc_warns else "API pública CNMC no disponible."
+                stale_cnmc = local_cnmc_for_db._load_stale_electricity(warning=warn)
+                if stale_cnmc is not None:
+                    cnmc_res = stale_cnmc
+                    cnmc_warns = stale_cnmc.warnings
+
+        degraded_mode = degraded_mode or pvpc_fetch.degraded_mode
+        warnings.extend(pvpc_fetch.warnings)
         warnings.extend(cnmc_warns)
         degraded_mode = degraded_mode or cnmc_degraded
         if cnmc_res is not None and cnmc_res.tariffs:
