@@ -152,15 +152,19 @@ def _inspect_maps_url_for_guidance(maps_url: str) -> tuple[dict[str, Any], bool,
 
 
 def _validation_error_dict(exc: McpInputValidationError) -> dict[str, Any]:
+    from peseta_core.privacy import redact_pii
+
     code = "INVALID_DETAIL_LEVEL" if exc.field == "detail_level" else "INVALID_INPUT"
+    safe_msg = redact_pii(exc.message).redacted_text[:240]
+    safe_hint = redact_pii(exc.hint).redacted_text[:240]
     return (
         build_error_response(
             code=code,
-            message=exc.message,
-            hint=exc.hint,
+            message=safe_msg,
+            hint=safe_hint,
             source="mcp_input_validation",
             allowed_values=exc.allowed_values,
-            agent_summary=f"Entrada inválida en '{exc.field}': {exc.message} {exc.hint}",
+            agent_summary=f"Entrada inválida en '{exc.field}': {safe_msg} {safe_hint}",
         )
         | {}
     )
