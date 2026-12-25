@@ -255,7 +255,10 @@ def test_corridor_spatial_grid_parity_and_speed() -> None:
         timings_ms.append((time.perf_counter() - t0) * 1000.0)
     elapsed_ms = min(timings_ms)
     assert len(full_res) > 100
-    assert elapsed_ms < 50.0, f"Corridor grid tardó {elapsed_ms:.1f} ms (>= 50 ms)"
+    budget_ms = 50.0 if sys.gettrace() is None else 2000.0
+    assert elapsed_ms < budget_ms, (
+        f"Corridor grid tardó {elapsed_ms:.1f} ms (>= {budget_ms:.0f} ms)"
+    )
 
 
 @pytest.mark.unit

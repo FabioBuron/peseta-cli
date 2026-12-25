@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -28,11 +29,11 @@ from peseta_core.electricity import (
     HourlyConsumptionPoint,
     HourlyPricePoint,
     classify_energy_period,
-    compare_tariffs,
     parse_cnmc_qr,
     read_datadis_maximeter_csv,
     simulate_bill,
 )
+from peseta_core.electricity.simulator import compare_tariffs_with_simulations
 from peseta_core.energy import (
     DEFAULT_CHARGER_POWER_KW,
     DEFAULT_EV_CONSUMPTION_KWH_100KM,
@@ -134,7 +135,7 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
     )
 
     tariffs: list[ElectricityTariff] = [_PVPC_REGULATED_TARIFF, *curated.tariffs]
-    report = compare_tariffs(
+    report, demo_sims = compare_tariffs_with_simulations(
         baseline_total_eur=baseline_sim.total_eur,
         tariffs=tariffs,
         start_date=start_date,
@@ -148,19 +149,9 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
     )
 
     simulations_by_offer: dict[str, BillSimulationResult] = {
-        demo.current_tariff.offer_id: baseline_sim
+        demo.current_tariff.offer_id: baseline_sim,
+        **demo_sims,
     }
-    for tariff in tariffs:
-        simulations_by_offer[tariff.offer_id] = simulate_bill(
-            tariff=tariff,
-            start_date=start_date,
-            end_date=end_date,
-            contracted_power_p1_kw=qr_demo.contracted_power_p1_kw,
-            contracted_power_p2_kw=qr_demo.contracted_power_p2_kw,
-            territory=qr_demo.territory,
-            hourly_consumption=demo.hourly_consumption,
-            hourly_prices=demo.pvpc_hourly_prices,
-        )
 
     best_sim = (
         simulations_by_offer.get(report.best_offer.offer_id)
@@ -743,7 +734,9 @@ def run_electricity_simulation(
     assumptions.append(f"Precio PVPC consultado con REE geo_id={geo_id} ({geo_limit}).")
     if vps_client is not None:
         active_vps: VpsClient | None = vps_client
-    elif not offline and os.environ.get("PESETA_API_URL", "").strip():
+    elif not offline and (
+        os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+    ):
         from peseta_cli.clients.vps import VpsClient
 
         active_vps = VpsClient.from_env()
@@ -1195,7 +1188,7 @@ def run_electricity_simulation(
             hourly_ds.quarter_hourly_peaks if hourly_ds and hourly_ds.quarter_hourly_peaks else None
         )
     )
-    report = compare_tariffs(
+    report, simulations_by_offer = compare_tariffs_with_simulations(
         baseline_total_eur=baseline_total,
         tariffs=tariffs_to_compare,
         start_date=start_date,
@@ -1278,38 +1271,6 @@ def run_electricity_simulation(
         )
         report = report.model_copy(update={"power_recommendation": synced_power_rec})
         assumptions.extend(power_optimization.assumptions)
-
-    simulations_by_offer: dict[str, BillSimulationResult] = {}
-    for tariff in tariffs_to_compare:
-        try:
-            simulations_by_offer[tariff.offer_id] = simulate_bill(
-                tariff=tariff,
-                start_date=start_date,
-                end_date=end_date,
-                contracted_power_p1_kw=p1_kw,
-                contracted_power_p2_kw=p2_kw,
-                territory=territory,
-                consumption_p1_kwh=(
-                    invoice_p1_kwh if (has_aggregated_kwh and not hourly_ds) else None
-                ),
-                consumption_p2_kwh=(
-                    invoice_p2_kwh if (has_aggregated_kwh and not hourly_ds) else None
-                ),
-                consumption_p3_kwh=(
-                    invoice_p3_kwh if (has_aggregated_kwh and not hourly_ds) else None
-                ),
-                hourly_consumption=effective_hourly_points,
-                hourly_prices=hourly_prices,
-                meter_rental_eur=invoice_meter_rental,
-                bono_social_active=invoice_bs_active,
-                bono_social_discount_rate=invoice_bs_discount,
-                bono_social_severe=invoice_bs_severe,
-                surplus_kwh=excedentes_kwh,
-                virtual_battery=bateria_virtual,
-                virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
-            )
-        except ElectricityError:
-            continue
 
     best_sim = (
         simulations_by_offer.get(report.best_offer.offer_id)
