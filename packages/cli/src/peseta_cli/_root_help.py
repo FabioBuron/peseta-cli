@@ -31,12 +31,12 @@ ROOT_HELP_OPTIONS: tuple[tuple[str, str], ...] = (
     ("--no-input", "Fuerza modo no interactivo (evita abrir la TUI o esperar entrada)."),
     ("--json", "Formatea errores de nivel raíz en JSON sobre stderr."),
     ("--no-color", "Desactiva colores ANSI en la salida de terminal."),
-    ("--install-completion", "Install completion for the current shell."),
+    ("--install-completion", "Instala el autocompletado para la shell actual."),
     (
         "--show-completion",
-        "Show completion for the current shell, to copy it or customize the installation.",
+        "Muestra el script de autocompletado de la shell actual para copiarlo o personalizarlo.",
     ),
-    ("--help", "Show this message and exit."),
+    ("--help", "Muestra este mensaje de ayuda y sale."),
 )
 
 ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
@@ -45,11 +45,12 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             (
                 "luz",
-                "Simula tarifas 2.0TD y potencia óptima autodetectando QR CNMC, PDF o CSV...",
+                "Simula tarifas 2.0TD y potencia óptima autodetectando QR CNMC, PDF o CSV Datadis.",
             ),
             (
                 "telco",
-                "Optimiza combinaciones de fibra, fijo, móvil y streaming entre 17...",
+                "Optimiza combinaciones de fibra, fijo, móvil y streaming entre 17 "
+                "operadores/OMVs.",
             ),
             ("gas", "Simula tarifas de Gas Natural (RL.1/RL.2/RL.3, TUR BOE e IEH)."),
             (
@@ -58,7 +59,7 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ),
             (
                 "seguros",
-                "Audita pólizas PDF, compara renovaciones y genera cartas de baja art.",
+                "Audita pólizas PDF, compara renovaciones y genera cartas de baja art. 22.",
             ),
             (
                 "hipoteca",
@@ -71,11 +72,12 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             (
                 "informe",
-                "Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco, Seguros e...",
+                "Genera un informe ejecutivo consolidando Luz, Gas, Ruta, Telco, Seguros "
+                "e Hipoteca.",
             ),
             (
                 "perfil",
-                "Gestiona tus preferencias locales (territorio, bono social, vehículo y...",
+                "Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
             ),
         ),
     ),

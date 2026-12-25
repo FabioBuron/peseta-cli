@@ -893,6 +893,27 @@ def _project_miteco_stations_on_corridor(
             cum_len += seg_len
     total_len = cum_len or 1.0
 
+    # Índice espacial 2D uniforme para descartar en O(1) estaciones fuera del corredor.
+    grid: dict[tuple[int, int], list[int]] = {}
+    cell_size = max(0.06, lat_pad)
+    floor = math.floor
+    if segments:
+        for seg_idx, seg in enumerate(segments):
+            a_lat, a_lon, b_lat, b_lon = seg[2], seg[3], seg[4], seg[5]
+            c_lat0 = floor(((a_lat if a_lat < b_lat else b_lat) - lat_pad) / cell_size)
+            c_lat1 = floor(((a_lat if a_lat > b_lat else b_lat) + lat_pad) / cell_size)
+            c_lon0 = floor(((a_lon if a_lon < b_lon else b_lon) - lon_pad) / cell_size)
+            c_lon1 = floor(((a_lon if a_lon > b_lon else b_lon) + lon_pad) / cell_size)
+            for c_lat in range(c_lat0, c_lat1 + 1):
+                for c_lon in range(c_lon0, c_lon1 + 1):
+                    key = (c_lat, c_lon)
+                    bucket = grid.get(key)
+                    if bucket is None:
+                        grid[key] = [seg_idx]
+                    else:
+                        bucket.append(seg_idx)
+
+    grid_get = grid.get
     candidates: list[StationCandidate] = []
     for raw_st in stations:
         if not isinstance(raw_st, MitecoStation):
@@ -911,24 +932,28 @@ def _project_miteco_stations_on_corridor(
             dist_m = _haversine_m(lat, lon, simplified[0][1], simplified[0][2])
             progress = 0.0
         else:
+            cell_seg_indices = grid_get((floor(lat / cell_size), floor(lon / cell_size)))
+            if not cell_seg_indices:
+                continue
             best_dist_sq = float("inf")
             best_proj_lat = simplified[0][1]
             best_proj_lon = simplified[0][2]
             best_progress = 0.0
-            for (
-                idx_a,
-                idx_b,
-                a_lat,
-                a_lon,
-                b_lat,
-                b_lon,
-                cos_lat,
-                dx,
-                dy,
-                denom,
-                seg_cum,
-                seg_len,
-            ) in segments:
+            for seg_idx in cell_seg_indices:
+                (
+                    idx_a,
+                    idx_b,
+                    a_lat,
+                    a_lon,
+                    b_lat,
+                    b_lon,
+                    cos_lat,
+                    dx,
+                    dy,
+                    denom,
+                    seg_cum,
+                    seg_len,
+                ) = segments[seg_idx]
                 if denom == 0.0:
                     t = 0.0
                 else:
@@ -2394,12 +2419,19 @@ def run_fuel_optimization(
         stop_penalty_eur=stop_penalty_eur,
     )
 
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.storage.db import LocalDatabase
 
     warnings: list[str] = list(maps_warnings)
     vps_failed = False
-    active_vps = vps_client if vps_client is not None else VpsClient.from_env()
+    if vps_client is not None:
+        active_vps: VpsClient | None = vps_client
+    elif os.environ.get("PESETA_API_URL", "").strip():
+        from peseta_cli.clients.vps import VpsClient
+
+        active_vps = VpsClient.from_env()
+    else:
+        active_vps = None
     if active_vps is not None:
         try:
             vps_result = active_vps.optimize_fuel_route(request)
