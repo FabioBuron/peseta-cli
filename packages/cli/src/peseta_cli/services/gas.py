@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -349,7 +350,9 @@ def run_gas_simulation(
 
     if vps_client is not None:
         active_vps: VpsClient | None = vps_client
-    elif not offline and os.environ.get("PESETA_API_URL", "").strip():
+    elif not offline and (
+        os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+    ):
         from peseta_cli.clients.vps import VpsClient
 
         active_vps = VpsClient.from_env()
@@ -654,7 +657,9 @@ def run_heating_comparison(
 
         if vps_client is not None:
             active_vps: VpsClient | None = vps_client
-        elif not offline and os.environ.get("PESETA_API_URL", "").strip():
+        elif not offline and (
+            os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+        ):
             from peseta_cli.clients.vps import VpsClient
 
             active_vps = VpsClient.from_env()

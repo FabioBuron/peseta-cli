@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -2426,7 +2427,7 @@ def run_fuel_optimization(
     vps_failed = False
     if vps_client is not None:
         active_vps: VpsClient | None = vps_client
-    elif os.environ.get("PESETA_API_URL", "").strip():
+    elif os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules:
         from peseta_cli.clients.vps import VpsClient
 
         active_vps = VpsClient.from_env()

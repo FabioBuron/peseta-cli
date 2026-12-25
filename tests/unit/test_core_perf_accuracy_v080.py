@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import random
+import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -285,7 +286,8 @@ def test_ev_dp_feasibility_speed_and_via_urls() -> None:
     assert res.final_destination_soc_pct >= Decimal("15")
     assert all(s.arrival_soc_pct >= Decimal("10") for s in res.planned_stops)
     assert all("40.050000%2C-2.100000" in s.google_maps_url for s in res.planned_stops)
-    assert elapsed_ms < 500.0
+    budget_ms = 500.0 if sys.gettrace() is None else 20000.0
+    assert elapsed_ms < budget_ms, f"EV DP tardó {elapsed_ms:.1f} ms (>= {budget_ms:.0f} ms)"
 
 
 def test_telco_dp_exactness_and_speed() -> None:

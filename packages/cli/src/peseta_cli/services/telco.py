@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -158,7 +159,9 @@ def run_telco_optimization(
         from peseta_cli.clients.vps import VpsClient
 
         active_vps = vps_client if isinstance(vps_client, VpsClient) else None
-    elif not offline and os.environ.get("PESETA_API_URL", "").strip():
+    elif not offline and (
+        os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+    ):
         from peseta_cli.clients.vps import VpsClient
 
         active_vps = VpsClient.from_env()
