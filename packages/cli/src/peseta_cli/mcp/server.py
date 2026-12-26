@@ -3395,6 +3395,13 @@ class _CompactFunctionTool(FunctionTool):
                     else:
                         cleaned[key] = norm_b
                     continue
+                if (
+                    val is None
+                    and param.default is not inspect.Parameter.empty
+                    and param.default is not None
+                ):
+                    cleaned.pop(key, None)
+                    continue
                 if isinstance(val, str) and not val.strip() and key in non_str_params:
                     if param.default is inspect.Parameter.empty or param.default is None:
                         cleaned[key] = None

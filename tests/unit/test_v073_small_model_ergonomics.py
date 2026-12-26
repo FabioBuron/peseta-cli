@@ -540,3 +540,47 @@ def test_round3_maps_url_scrubbed_in_stderr_aliases_and_tank_inference(
         assert not any("múltiples paradas" in w.lower() for w in nb_body["warnings"])
 
     asyncio.run(_run_mcp())
+
+
+def test_round4_insulation_null_and_telco_penalizacion_alias() -> None:
+    """Round 4 P2: insulation=null usa default 'medio' y --penalizacion es alias CLI."""
+    from typer.testing import CliRunner
+
+    from peseta_cli.cli import app
+    from peseta_cli.mcp.server import create_mcp_server
+
+    runner = CliRunner()
+    r_tel = runner.invoke(
+        app,
+        [
+            "telco",
+            "--fibra",
+            "600",
+            "--actual",
+            "65",
+            "--penalizacion",
+            "120",
+            "--permanencia-meses",
+            "5",
+            "--offline",
+            "--json",
+        ],
+    )
+    assert r_tel.exit_code == 0, r_tel.output
+
+    async def _run_mcp() -> None:
+        server = create_mcp_server()
+        res = await server.call_tool(
+            "compare_heating_systems",
+            {
+                "surface_m2": 90,
+                "climate_zone": "D",
+                "insulation": None,
+                "offline": True,
+            },
+        )
+        assert not res.is_error, res.content[0].text
+        body = json.loads(res.content[0].text)
+        assert body["status"] == "ok"
+
+    asyncio.run(_run_mcp())

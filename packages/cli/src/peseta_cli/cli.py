@@ -4823,6 +4823,7 @@ def telco_command(
         str | None,
         typer.Option(
             "--penalizacion-baja",
+            "--penalizacion",
             help="Penalización por baja anticipada en EUR (requiere --importe-actual).",
         ),
     ] = None,
