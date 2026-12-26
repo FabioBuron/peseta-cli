@@ -1158,6 +1158,13 @@ def optimize_fuel_route(
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_fuel_route(res, detail_level=dl)
+    if demo and any(
+        val is not None
+        for val in (origin, destination, maps_url, fuel_type, liters, consumption_l_per_100km)
+    ):
+        warnings.append(
+            "Modo demo activo: se usan datos de ejemplo; omite demo=True para usar tus cifras."
+        )
     status: Literal["ok", "degraded"] = "degraded" if res.degraded_mode else "ok"
     route_facts: dict[str, Any] = {
         "distance_km": str(res.base_distance_km),
@@ -1165,7 +1172,11 @@ def optimize_fuel_route(
         "has_toll": res.has_toll,
         "avoid_tolls": res.avoid_tolls,
         "degraded_mode": res.degraded_mode,
-        "per_trip_savings_eur": str(res.total_estimated_savings_eur),
+        "per_trip_savings_eur": (
+            str(res.total_estimated_savings_eur)
+            if res.total_estimated_savings_eur is not None
+            else None
+        ),
         "estimated_trip_liters": (
             str(res.estimated_trip_liters) if res.estimated_trip_liters is not None else None
         ),

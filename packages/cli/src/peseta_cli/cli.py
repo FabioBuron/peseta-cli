@@ -374,14 +374,27 @@ def _build_suggested_command(
         return None
     from peseta_core.privacy import redact_pii
 
+    convert_years_to_months = (
+        bad_token.lower() in {"--anos", "--años", "--plazo-anos"} and replacement == "--plazo-meses"
+    )
     replaced = False
+    convert_next_year = False
     out_tokens: list[str] = []
     for tok in raw_argv:
+        if convert_next_year:
+            convert_next_year = False
+            if tok.isdigit() and 1 <= int(tok) <= 60:
+                out_tokens.append(str(int(tok) * 12))
+                continue
         if not replaced and tok == bad_token:
             out_tokens.append(replacement)
             replaced = True
+            convert_next_year = convert_years_to_months
         elif not replaced and tok.startswith(f"{bad_token}="):
-            out_tokens.append(f"{replacement}={tok.split('=', 1)[1]}")
+            val_part = tok.split("=", 1)[1]
+            if convert_years_to_months and val_part.isdigit() and 1 <= int(val_part) <= 60:
+                val_part = str(int(val_part) * 12)
+            out_tokens.append(f"{replacement}={val_part}")
             replaced = True
         else:
             out_tokens.append(tok)
@@ -436,6 +449,11 @@ def _localize_click_error(
                 raw_argv, bad_token=bad_opt, replacement=sug_opt
             )
             hint = f"¿Quisiste decir '{sug_opt}'?"
+            if (
+                bad_opt.lower() in {"--anos", "--años", "--plazo-anos"}
+                and sug_opt == "--plazo-meses"
+            ):
+                hint = f"{hint} (en meses: años x 12)"
             if suggested_cmd:
                 hint = f"{hint} Reintenta: {suggested_cmd}"
             return msg, hint, suggested_cmd
@@ -492,7 +510,7 @@ def _localize_click_error(
         detail_es = _translate_detail_es(m_inv.group(1))
         return f"Valor no válido: {detail_es}", default_hint, None
 
-    m_extra = re.match(r"^Got unexpected extra arguments? \((.+)\)$", raw)
+    m_extra = re.match(r"^Got unexpected extra argument(?:\(s\)|s?) \((.+)\)$", raw)
     if m_extra:
         extra_args = m_extra.group(1).strip()
         label = (
@@ -2523,15 +2541,16 @@ def _execute_fuel(
             json_output=json_output,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        is_bad_fuel = "Tipo de combustible no soportado" in str(exc)
         err_hint = (
             "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
-            if "Tipo de combustible no soportado" in str(exc)
+            if is_bad_fuel
             else "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
         )
         _fail(
             f"Error optimizando carburante en ruta: {exc}",
-            code=1,
-            error_code="FUEL_OPTIMIZATION_FAILED",
+            code=2 if is_bad_fuel else 1,
+            error_code="VALIDATION_ERROR" if is_bad_fuel else "FUEL_OPTIMIZATION_FAILED",
             hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
@@ -3510,15 +3529,16 @@ def ruta_cerca_command(
             cause=exc,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        is_bad_fuel = "Tipo de combustible no soportado" in str(exc)
         err_hint = (
             "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
-            if "Tipo de combustible no soportado" in str(exc)
+            if is_bad_fuel
             else "Prueba a ampliar --radio-km, relajar filtros o usar --demo."
         )
         _fail(
             f"Error buscando gasolineras cercanas: {exc}",
-            code=1,
-            error_code="FUEL_OPTIMIZATION_FAILED",
+            code=2 if is_bad_fuel else 1,
+            error_code="VALIDATION_ERROR" if is_bad_fuel else "FUEL_OPTIMIZATION_FAILED",
             hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
@@ -6380,8 +6400,10 @@ def reset_perfil_command(
 @app.command("describe", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def describe_command(
     comando: Annotated[
-        str | None,
-        typer.Argument(help="Comando a inspeccionar en detalle (omitir para índice compacto)."),
+        list[str] | None,
+        typer.Argument(
+            help="Comando o subcomando a inspeccionar en detalle (omitir para índice compacto)."
+        ),
     ] = None,
     json_output: Annotated[
         bool,
@@ -6404,8 +6426,9 @@ def describe_command(
     from peseta_core.describe import DescribeCommandResponse, DescribeIndexResponse
     from peseta_core.privacy import PiiLeakError
 
+    joined_cmd = " ".join(tok.strip() for tok in (comando or ()) if tok.strip()) or None
     doc: DescribeIndexResponse | DescribeCommandResponse
-    if comando is None:
+    if joined_cmd is None:
         try:
             doc = build_describe_index(__version__)
         except PiiLeakError as exc:
@@ -6419,7 +6442,7 @@ def describe_command(
             )
     else:
         try:
-            doc = build_describe_command(comando, version=__version__, compact=compact)
+            doc = build_describe_command(joined_cmd, version=__version__, compact=compact)
         except PiiLeakError as exc:
             _fail(
                 str(exc),
@@ -6954,8 +6977,8 @@ def hipoteca_cambiar_command(
 def ayuda_command(
     ctx: typer.Context,
     comando: Annotated[
-        str | None,
-        typer.Argument(help="Comando sobre el que mostrar ayuda extendida."),
+        list[str] | None,
+        typer.Argument(help="Comando o subcomando sobre el que mostrar ayuda extendida."),
     ] = None,
     json_output: Annotated[
         bool,
@@ -6963,18 +6986,20 @@ def ayuda_command(
     ] = False,
 ) -> None:
     """Muestra ayuda progresiva de peseta o detalle extendido de un comando concreto."""
-    if comando is None:
+    joined_cmd = " ".join(tok.strip() for tok in (comando or ()) if tok.strip())
+    if not joined_cmd:
         if ctx.parent is not None:
             typer.echo(ctx.parent.get_help())
         return
 
     from peseta_cli.help_catalog import VALID_COMMAND_NAMES, resolve_canonical_command
 
-    canonical = resolve_canonical_command(comando)
+    parts = joined_cmd.lower().split()
+    canonical = resolve_canonical_command(joined_cmd)
     if canonical is None:
         valid = ", ".join(VALID_COMMAND_NAMES)
         _fail(
-            f"Comando desconocido {comando!r}.",
+            f"Comando desconocido {joined_cmd!r}.",
             code=2,
             error_code="UNKNOWN_COMMAND",
             hint=f"Comandos válidos: {valid}.",
@@ -6982,10 +7007,30 @@ def ayuda_command(
         )
 
     if ctx.parent is not None and isinstance(ctx.parent.command, TyperGroup):
-        sub_cmd = ctx.parent.command.get_command(ctx.parent, canonical)
+        if len(parts) == 2:
+            parent_cmd = ctx.parent.command.get_command(ctx.parent, parts[0])
+            if isinstance(parent_cmd, TyperGroup):
+                with parent_cmd.make_context(
+                    parts[0],
+                    [],
+                    parent=ctx.parent,
+                    resilient_parsing=True,
+                ) as p_ctx:
+                    leaf_cmd = parent_cmd.get_command(p_ctx, parts[1])
+                    if leaf_cmd is not None:
+                        with leaf_cmd.make_context(
+                            parts[1],
+                            [],
+                            parent=p_ctx,
+                            resilient_parsing=True,
+                        ) as l_ctx:
+                            typer.echo(leaf_cmd.get_help(l_ctx))
+                        return
+        root_target = canonical.split()[0]
+        sub_cmd = ctx.parent.command.get_command(ctx.parent, root_target)
         if sub_cmd is not None:
             with sub_cmd.make_context(
-                canonical,
+                root_target,
                 [],
                 parent=ctx.parent,
                 resilient_parsing=True,
@@ -6994,7 +7039,7 @@ def ayuda_command(
             return
 
     _fail(
-        f"No se pudo resolver el comando {comando!r}.",
+        f"No se pudo resolver el comando {joined_cmd!r}.",
         code=2,
         error_code="UNKNOWN_COMMAND",
         hint="Usa 'peseta --help' para ver los comandos disponibles.",
