@@ -150,14 +150,11 @@ def _run_demo_simulation() -> ElectricitySimulationBundle:
 
     simulations_by_offer: dict[str, BillSimulationResult] = {
         demo.current_tariff.offer_id: baseline_sim,
-        **demo_sims,
     }
+    for sim in demo_sims:
+        simulations_by_offer.setdefault(sim.tariff_id, sim)
 
-    best_sim = (
-        simulations_by_offer.get(report.best_offer.offer_id)
-        if report.best_offer is not None
-        else None
-    )
+    best_sim = demo_sims[0] if demo_sims else None
     assumptions = [
         f"Modo --demo 100% offline sobre perfil ficticio '{demo.profile_name}'.",
         f"Catálogo curado CNMC versión {curated.version} ({len(curated.tariffs)} ofertas) + PVPC.",
@@ -1188,7 +1185,7 @@ def run_electricity_simulation(
             hourly_ds.quarter_hourly_peaks if hourly_ds and hourly_ds.quarter_hourly_peaks else None
         )
     )
-    report, simulations_by_offer = compare_tariffs_with_simulations(
+    report, ordered_sims = compare_tariffs_with_simulations(
         baseline_total_eur=baseline_total,
         tariffs=tariffs_to_compare,
         start_date=start_date,
@@ -1210,6 +1207,10 @@ def run_electricity_simulation(
         virtual_battery=bateria_virtual,
         virtual_battery_fee_eur_month=cuota_bateria_virtual_eur_mes,
     )
+    simulations_by_offer: dict[str, BillSimulationResult] = {}
+    for sim in ordered_sims:
+        simulations_by_offer.setdefault(sim.tariff_id, sim)
+    best_sim = ordered_sims[0] if ordered_sims else None
     if len(report.comparisons) > top_n:
         report = report.model_copy(update={"comparisons": report.comparisons[:top_n]})
 
@@ -1219,7 +1220,11 @@ def run_electricity_simulation(
             (
                 t
                 for t in tariffs_to_compare
-                if report.best_offer is not None and t.offer_id == report.best_offer.offer_id
+                if best_sim is not None
+                and t.offer_id == best_sim.tariff_id
+                and t.marketer == best_sim.marketer
+                and t.tariff_name == best_sim.tariff_name
+                and t.mode == best_sim.mode
             ),
             tariffs_to_compare[0],
         )
@@ -1272,13 +1277,19 @@ def run_electricity_simulation(
         report = report.model_copy(update={"power_recommendation": synced_power_rec})
         assumptions.extend(power_optimization.assumptions)
 
-    best_sim = (
-        simulations_by_offer.get(report.best_offer.offer_id)
-        if report.best_offer is not None
-        else None
-    )
     best_tariff_for_sim = (
-        next((t for t in tariffs_to_compare if best_sim and t.offer_id == best_sim.tariff_id), None)
+        next(
+            (
+                t
+                for t in tariffs_to_compare
+                if best_sim is not None
+                and t.offer_id == best_sim.tariff_id
+                and t.marketer == best_sim.marketer
+                and t.tariff_name == best_sim.tariff_name
+                and t.mode == best_sim.mode
+            ),
+            None,
+        )
         or tariffs_to_compare[0]
     )
     ev_charging_sim: EvHourlyChargingSimulation | None = None

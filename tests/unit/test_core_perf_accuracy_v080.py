@@ -432,6 +432,11 @@ def test_electricity_preagg_zero_cent_parity_8760h() -> None:
         hourly_prices=prices,
     )
     assert rep == rep_legacy
+    assert len(sims) == len(rep.comparisons) == len(tariffs)
+    sims_by_id = {sim.tariff_id: sim for sim in sims}
+    for comp, sim in zip(rep.comparisons, sims, strict=True):
+        assert comp.offer_id == sim.tariff_id
+        assert comp.simulated_total_eur == sim.total_eur
     for tariff in tariffs:
         indiv = simulate_bill(
             tariff=tariff,
@@ -442,8 +447,82 @@ def test_electricity_preagg_zero_cent_parity_8760h() -> None:
             hourly_consumption=hourly,
             hourly_prices=prices,
         )
-        assert sims[tariff.offer_id].total_eur == indiv.total_eur
-        assert sims[tariff.offer_id].energy_eur == indiv.energy_eur
+        assert sims_by_id[tariff.offer_id].total_eur == indiv.total_eur
+        assert sims_by_id[tariff.offer_id].energy_eur == indiv.energy_eur
+
+
+def test_compare_tariffs_with_simulations_duplicate_and_empty_offer_id() -> None:
+    """No debe colisionar ni sobrescribir simulaciones/permanencia ante offer_id repetido o vacío."""
+    tariffs = [
+        ElectricityTariff(
+            offer_id="dup-id",
+            marketer="Cara",
+            tariff_name="Oferta Cara",
+            mode="fixed_24h",
+            power_p1_eur_kw_year=Decimal("30.00"),
+            power_p2_eur_kw_year=Decimal("2.00"),
+            energy_p1_eur_kwh=Decimal("0.2200"),
+            energy_p2_eur_kwh=Decimal("0.2200"),
+            energy_p3_eur_kwh=Decimal("0.2200"),
+            permanence_months=12,
+        ),
+        ElectricityTariff(
+            offer_id="dup-id",
+            marketer="Barata",
+            tariff_name="Oferta Barata",
+            mode="fixed_24h",
+            power_p1_eur_kw_year=Decimal("25.00"),
+            power_p2_eur_kw_year=Decimal("1.00"),
+            energy_p1_eur_kwh=Decimal("0.1100"),
+            energy_p2_eur_kwh=Decimal("0.1100"),
+            energy_p3_eur_kwh=Decimal("0.1100"),
+            permanence_months=0,
+        ),
+        ElectricityTariff(
+            offer_id="",
+            marketer="VaciaA",
+            tariff_name="Sin ID A",
+            mode="fixed_24h",
+            power_p1_eur_kw_year=Decimal("28.00"),
+            power_p2_eur_kw_year=Decimal("1.50"),
+            energy_p1_eur_kwh=Decimal("0.1500"),
+            energy_p2_eur_kwh=Decimal("0.1500"),
+            energy_p3_eur_kwh=Decimal("0.1500"),
+            permanence_months=6,
+        ),
+        ElectricityTariff(
+            offer_id="",
+            marketer="VaciaB",
+            tariff_name="Sin ID B",
+            mode="fixed_24h",
+            power_p1_eur_kw_year=Decimal("27.00"),
+            power_p2_eur_kw_year=Decimal("1.50"),
+            energy_p1_eur_kwh=Decimal("0.1300"),
+            energy_p2_eur_kwh=Decimal("0.1300"),
+            energy_p3_eur_kwh=Decimal("0.1300"),
+            permanence_months=3,
+        ),
+    ]
+    rep, ordered_sims = compare_tariffs_with_simulations(
+        baseline_total_eur=Decimal("100.00"),
+        tariffs=tariffs,
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        contracted_power_p1_kw=Decimal("4.6"),
+        contracted_power_p2_kw=Decimal("4.6"),
+        consumption_p1_kwh=Decimal("80"),
+        consumption_p2_kwh=Decimal("80"),
+        consumption_p3_kwh=Decimal("100"),
+    )
+    assert len(ordered_sims) == 4
+    assert len(rep.comparisons) == 4
+    assert [c.marketer for c in rep.comparisons] == ["Barata", "VaciaB", "VaciaA", "Cara"]
+    assert [c.permanence_months for c in rep.comparisons] == [0, 3, 6, 12]
+    assert [s.marketer for s in ordered_sims] == ["Barata", "VaciaB", "VaciaA", "Cara"]
+    assert rep.best_offer is not None
+    assert rep.best_offer.marketer == "Barata"
+    assert ordered_sims[0].total_eur == rep.best_offer.simulated_total_eur
+    assert ordered_sims[3].total_eur > ordered_sims[0].total_eur
 
 
 def test_solar_seasonal_projection_june_and_dec_within_5_pct() -> None:
