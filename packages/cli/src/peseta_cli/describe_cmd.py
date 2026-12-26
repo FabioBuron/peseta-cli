@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
-
-from pydantic import BaseModel
+from typing import TYPE_CHECKING, Any, Literal
 
 from peseta_cli.help_catalog import (
     COMMAND_SPECS,
@@ -12,18 +10,14 @@ from peseta_cli.help_catalog import (
     VALID_COMMAND_NAMES,
     resolve_canonical_command,
 )
-from peseta_cli.services.profile import load_profile_readonly
-from peseta_core.describe import (
-    CliErrorEnvelope,
-    CommandExample,
-    CommandIndexEntry,
-    CommandParameterSpec,
-    DescribeCommandResponse,
-    DescribeDocument,
-    DescribeIndexResponse,
-    ExitCodeSpec,
-)
-from peseta_core.privacy import assert_no_pii
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from peseta_core.describe import (
+        DescribeCommandResponse,
+        DescribeIndexResponse,
+    )
 
 
 def _json_schema_for(model: type[BaseModel]) -> dict[str, Any]:
@@ -83,6 +77,8 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
 
         model = McpToolResponse[dict[str, Any]]
     elif canonical == "describe":
+        from peseta_core.describe import DescribeDocument
+
         model = DescribeDocument
 
     if model is not None:
@@ -96,11 +92,103 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
 
 
 def _error_schema() -> dict[str, Any]:
+    from peseta_core.describe import CliErrorEnvelope
+
     return _json_schema_for(CliErrorEnvelope)
+
+
+_FACTORY_PROFILE_JSON: dict[str, Any] = {
+    "territorio": "peninsula",
+    "bono_social": "ninguno",
+    "carburante": "G95E5",
+    "consumo_l_100km": "6.5",
+    "litros_repostaje": "40",
+    "potencia_p1_kw": "4.6",
+    "potencia_p2_kw": "4.6",
+    "bateria_kwh": None,
+    "consumo_ev_kwh_100km": None,
+    "potencia_max_dc_kw": None,
+    "margen_llegada_pct": 15,
+    "deposito_litros": None,
+    "margen_reserva_pct": None,
+    "excluir_low_cost": False,
+    "solo_primeras_marcas": False,
+    "marcas_preferidas": [],
+    "marcas_excluidas": [],
+    "descuentos_marca": {},
+    "evitar_peajes": False,
+}
+
+
+def _has_persisted_profile_readonly() -> bool:
+    """Comprueba con stdlib si existe un perfil persistido en SQLite sin importar pydantic."""
+    import os
+    import sqlite3
+    from pathlib import Path
+
+    if env_path := os.environ.get("PESETA_DB_PATH"):
+        target = Path(env_path)
+    else:
+        xdg_base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        target = xdg_base / "peseta" / "peseta.db"
+    if not target.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = conn.execute("SELECT 1 FROM user_profile LIMIT 1").fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return True
+
+
+def build_describe_index_json_fast(version: str, *, compact: bool = False) -> str:
+    """Genera el JSON de `peseta describe --json` en stdlib cuando no hay perfil personalizado."""
+    import json
+
+    if _has_persisted_profile_readonly():
+        doc = build_describe_index(version)
+        return doc.model_dump_json(exclude_none=True) if compact else doc.model_dump_json(indent=2)
+
+    entries = [
+        {
+            "name": spec.name,
+            "panel": spec.panel,
+            "summary": spec.summary,
+            "legacy_aliases": list(spec.legacy_aliases),
+            "supports_json": spec.name != "ayuda",
+        }
+        for name in VALID_COMMAND_NAMES
+        if (spec := COMMAND_SPECS.get(name)) is not None
+    ]
+    exit_specs = [{"code": c, "meaning": m} for c, m in GLOBAL_EXIT_CODES]
+    payload: dict[str, Any] = {
+        "schema_version": "1.0",
+        "mode": "index",
+        "version": version,
+        "commands": entries,
+        "exit_codes": exit_specs,
+        "active_profile": dict(_FACTORY_PROFILE_JSON),
+        "profile_persisted": False,
+        "recommended_inspect_command": "peseta describe COMANDO --json",
+    }
+    if compact:
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def build_describe_index(version: str) -> DescribeIndexResponse:
     """Construye el índice compacto para `peseta describe --json` (baja densidad de tokens)."""
+    from peseta_cli.services.profile import load_profile_readonly
+    from peseta_core.describe import (
+        CommandIndexEntry,
+        DescribeIndexResponse,
+        ExitCodeSpec,
+    )
+    from peseta_core.privacy import assert_no_pii
+
     snap = load_profile_readonly()
     entries = [
         CommandIndexEntry(
@@ -169,6 +257,15 @@ def build_describe_command(
     compact: bool = False,
 ) -> DescribeCommandResponse:
     """Construye la especificación exhaustiva + esquemas embebidos de un comando concreto."""
+    from peseta_cli.services.profile import load_profile_readonly
+    from peseta_core.describe import (
+        CommandExample,
+        CommandParameterSpec,
+        DescribeCommandResponse,
+        ExitCodeSpec,
+    )
+    from peseta_core.privacy import assert_no_pii
+
     canonical = resolve_canonical_command(command)
     if canonical is None or canonical not in COMMAND_SPECS:
         valid = ", ".join(VALID_COMMAND_NAMES)
@@ -239,6 +336,7 @@ def render_describe_human(doc: DescribeIndexResponse | DescribeCommandResponse) 
     from rich.table import Table
 
     from peseta_cli.cli import make_console
+    from peseta_core.describe import DescribeIndexResponse
 
     console = make_console()
     if isinstance(doc, DescribeIndexResponse):

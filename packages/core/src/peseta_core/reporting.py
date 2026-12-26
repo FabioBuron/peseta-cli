@@ -17,6 +17,17 @@ from peseta_core.mortgage.models import MortgageOutputPayload
 from peseta_core.privacy import assert_no_pii
 from peseta_core.telco import TelcoOptimizationOutput
 
+_TERRITORY_LABELS: dict[str, str] = {
+    "PENINSULA_BALEARES": "Península/Baleares",
+    "CANARIAS": "Canarias",
+    "CEUTA": "Ceuta",
+    "MELILLA": "Melilla",
+}
+
+
+def _fmt_territory(territory: str) -> str:
+    return _TERRITORY_LABELS.get(territory, territory)
+
 
 def _fmt_dt(value: datetime | None) -> str:
     if value is None:
@@ -64,7 +75,7 @@ def _render_electricity_section(out: ElectricitySimulationOutput) -> list[str]:
         "## 1. Electricidad 2.0TD",
         "",
         f"- **Periodo analizado:** {out.start_date.isoformat()} .. {out.end_date.isoformat()} "
-        f"({out.billing_days} días · {out.territory})",
+        f"({out.billing_days} días · {_fmt_territory(out.territory)})",
         f"- **Suministro (enmascarado):** `{out.cups_masked or 'N/D'}` · Modo: `{out.input_mode}`",
         f"- **Gasto base:** {rep.baseline_total_eur:.2f} EUR "
         f"(anualizado: **{rep.baseline_annualized_eur:.2f} EUR/año**)",
@@ -126,7 +137,7 @@ def _render_gas_section(out: GasSimulationOutput) -> list[str]:
         "## 2. Gas Natural",
         "",
         f"- **Periodo analizado:** {out.start_date.isoformat()} .. {out.end_date.isoformat()} "
-        f"({out.billing_days} días · {out.territory})",
+        f"({out.billing_days} días · {_fmt_territory(out.territory)})",
         f"- **Consumo:** {out.total_kwh:.2f} kWh (proyección anual: ~{out.annualized_kwh:.0f} "
         "kWh/año)",
         f"- **Peaje:** `{out.current_toll}` (inferido por consumo: `{out.inferred_toll}`"

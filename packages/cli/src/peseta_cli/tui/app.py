@@ -68,6 +68,29 @@ _SEVERITY_ES = {
     "low": "BAJA",
 }
 
+_TERRITORY_LABELS = {
+    "PENINSULA_BALEARES": "Península/Baleares",
+    "PENINSULA": "Península",
+    "BALEARES": "Baleares",
+    "CANARIAS": "Canarias",
+    "CEUTA": "Ceuta",
+    "MELILLA": "Melilla",
+}
+
+_TAB_ORDER: tuple[str, ...] = (
+    "tab-electricity",
+    "tab-fuel",
+    "tab-insurance",
+    "tab-gas",
+    "tab-telco",
+    "tab-mortgage",
+    "tab-profile",
+)
+
+
+def _format_territory_label(code: str) -> str:
+    return _TERRITORY_LABELS.get(code.upper(), code)
+
 
 def _truncate(text: str, max_len: int) -> str:
     return text if len(text) <= max_len else f"{text[: max_len - 1]}…"
@@ -140,6 +163,8 @@ class HelpModalScreen(ModalScreen[None]):
             "[bold]Atajos de teclado:[/bold]\n"
             "  • [bold]1 / 2 / 3 / 4 / 5 / 6 / 7[/bold]  "
             "Cambiar entre Luz, Ruta, Seguros, Gas, Telco, Perfil e Hipoteca\n"
+            "  • [bold][ / ][/bold]                  "
+            "Ir a la pestaña anterior o siguiente\n"
             "  • [bold]Tab / Shift+Tab[/bold]        "
             "Mover el foco entre pestañas, tablas y campos de formulario\n"
             "  • [bold]↑ / ↓[/bold]                  "
@@ -158,6 +183,15 @@ class HelpModalScreen(ModalScreen[None]):
             "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche/EV y MCP)\n"
             "  7. [cyan]Hipoteca[/cyan]: "
             "bonificaciones, amortización parcial y subrogación (BdE)\n\n"
+            "[bold]Flujos CLI v0.7.x:[/bold]\n"
+            "  • [cyan]peseta gas calefaccion[/cyan]  "
+            "Comparativa gas, aerotermia, eléctrico y gasóleo C\n"
+            "  • [cyan]peseta seguros franquicia[/cyan]  "
+            "Calculadora de franquicia y punto de equilibrio\n"
+            "  • [cyan]peseta ruta --pasando-por[/cyan]  "
+            "Ruta optimizada con paradas intermedias\n"
+            "  • [cyan]peseta luz --csv --placas-kwp / --km-mensuales-ev[/cyan]  "
+            "Simulación solar y EV\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
@@ -239,6 +273,8 @@ class PesetaApp(App[None]):
         Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
         Binding("m", "show_qr_modal", "QR Ruta"),
         Binding("question_mark", "show_help", "Ayuda", key_display="?"),
+        Binding("left_square_bracket", "prev_tab", "Pestaña ant.", key_display="["),
+        Binding("right_square_bracket", "next_tab", "Pestaña sig.", key_display="]"),
         Binding("1", "show_tab('tab-electricity')", "Luz"),
         Binding("2", "show_tab('tab-fuel')", "Ruta"),
         Binding("3", "show_tab('tab-insurance')", "Seguros"),
@@ -971,7 +1007,7 @@ class PesetaApp(App[None]):
         lines = [
             f"[bold #38bdf8]Desglose fiscal — {sim.marketer} ({sim.tariff_name})[/bold #38bdf8]",
             f"Periodo: {sim.start_date.isoformat()} .. {sim.end_date.isoformat()} "
-            f"({sim.billing_days} días · {sim.territory})",
+            f"({sim.billing_days} días · {_format_territory_label(sim.territory)})",
             f"Potencia: {sim.power_eur:.2f} EUR  |  Energía ({sim.total_kwh:.2f} kWh): "
             f"{sim.energy_eur:.2f} EUR",
             f"Financ. Bono Social: {sim.bono_social_financing_eur:.2f} EUR  |  "
@@ -1728,7 +1764,8 @@ class PesetaApp(App[None]):
                 f"({sim.tariff_name})[/bold #38bdf8]"
             ),
             f"Periodo: {sim.start_date.isoformat()} .. {sim.end_date.isoformat()} "
-            f"({sim.billing_days} días · {sim.territory} · Peaje {sim.toll})",
+            f"({sim.billing_days} días · {_format_territory_label(sim.territory)} "
+            f"· Peaje {sim.toll})",
             f"Término fijo: {sim.fixed_eur:.2f} EUR  |  Energía ({sim.total_kwh:.2f} kWh): "
             f"{sim.variable_eur:.2f} EUR",
             f"IEH (Hidrocarburos): {sim.ieh_eur:.2f} EUR  |  "
@@ -2141,6 +2178,20 @@ class PesetaApp(App[None]):
             self._render_fiscal_breakdown(self._selected_offer_id)
         if self._selected_gas_offer_id is not None:
             self._render_gas_fiscal_breakdown(self._selected_gas_offer_id)
+
+    def action_prev_tab(self) -> None:
+        """Cambia a la pestaña anterior (tecla [)."""
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        cur = tabs.active
+        idx = _TAB_ORDER.index(cur) if cur in _TAB_ORDER else 0
+        self.action_show_tab(_TAB_ORDER[(idx - 1) % len(_TAB_ORDER)])
+
+    def action_next_tab(self) -> None:
+        """Cambia a la pestaña siguiente (tecla ])."""
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        cur = tabs.active
+        idx = _TAB_ORDER.index(cur) if cur in _TAB_ORDER else 0
+        self.action_show_tab(_TAB_ORDER[(idx + 1) % len(_TAB_ORDER)])
 
     def action_show_tab(self, tab_id: str) -> None:
         """Cambia la pestaña activa mediante atajos numéricos 1/2/3/4."""

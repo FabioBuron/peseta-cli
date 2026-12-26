@@ -221,6 +221,19 @@ def _hourly_weights_for_month(month: int) -> dict[int, Decimal]:
     return _SHOULDER_HOURLY_WEIGHTS
 
 
+def _build_hourly_weights_table() -> tuple[tuple[Decimal, ...], ...]:
+    """Tabla precomputada `[month][hour]` (meses 1..12, horas 0..23) de pesos horarios solares."""
+    rows: list[tuple[Decimal, ...]] = [(_ZERO,) * 24]
+    for month in range(1, 13):
+        w_map = _hourly_weights_for_month(month)
+        rows.append(tuple(w_map.get(h, _ZERO) for h in range(24)))
+    return tuple(rows)
+
+
+_HOURLY_WEIGHTS_TABLE: tuple[tuple[Decimal, ...], ...] = _build_hourly_weights_table()
+_SEASONAL_PROJECTION_DAYS_THRESHOLD = 330
+
+
 def _ceil_tenth_kw(value: Decimal) -> Decimal:
     return (value * Decimal("10")).to_integral_value(rounding=ROUND_CEILING) / Decimal("10")
 
@@ -530,16 +543,32 @@ def simulate_solar_self_consumption(
         price_map = {p.ts_utc: p.price_eur_kwh for p in hourly_prices}
 
     annual_kwh_per_kwp = SOLAR_ZONE_ANNUAL_KWH_PER_KWP[zone]
-    ordered_points = sorted(hourly_points, key=lambda p: p.ts_utc)
-    local_days = {p.ts_utc.astimezone(MADRID_TZ).date() for p in ordered_points}
-    billing_days = max(1, (max(local_days) - min(local_days)).days + 1)
-    end_day = max(local_days)
+    # Evita ordenar si la curva ya llega cronológicamente ordenada (caso habitual CSV/Datadis).
+    is_sorted = True
+    prev_ts = hourly_points[0].ts_utc
+    for pt in hourly_points[1:]:
+        if pt.ts_utc < prev_ts:
+            is_sorted = False
+            break
+        prev_ts = pt.ts_utc
+    ordered_points = hourly_points if is_sorted else sorted(hourly_points, key=lambda p: p.ts_utc)
 
-    rules = get_fiscal_ruleset(end_day, territory)
-    tax_mult = (_ONE + rules.iee_rate) * (_ONE + rules.vat_rate)
+    # Precomputar generación horaria [month][hour] fuera del bucle de 8.760 h.
+    gen_table: list[tuple[Decimal, ...]] = [(_ZERO,) * 24]
+    base_annual_gen = installed_kwp * annual_kwh_per_kwp
+    for month in range(1, 13):
+        day_gen = base_annual_gen * _MONTHLY_SOLAR_WEIGHTS[month] / Decimal(_DAYS_IN_MONTH[month])
+        h_weights = _HOURLY_WEIGHTS_TABLE[month]
+        gen_table.append(tuple(day_gen * w for w in h_weights))
+
+    p1_price = tariff.energy_p1_eur_kwh
+    p2_price = tariff.energy_p2_eur_kwh
+    p3_price = tariff.energy_p3_eur_kwh
+    day_p3_cache: dict[date, bool] = {}
 
     soc_kwh = _ZERO
     max_soc = battery_kwh
+    has_battery = max_soc > _ZERO
     sqrt_eff = Decimal(str(round(math.sqrt(float(BATTERY_ROUNDTRIP_EFFICIENCY)), 6)))
 
     total_load = _ZERO
@@ -550,64 +579,309 @@ def simulate_solar_self_consumption(
     grid_import_after = _ZERO
     direct_savings_raw = _ZERO
     base_energy_raw = _ZERO
+    min_day: date | None = None
+    max_day: date | None = None
+
+    # Perfiles observados por (es_p3_dia, hora) para proyección estacional si billing_days < 330.
+    is_short_period = (
+        (ordered_points[-1].ts_utc - ordered_points[0].ts_utc).days + 1
+    ) < _SEASONAL_PROJECTION_DAYS_THRESHOLD
+    load_sum: list[list[Decimal]] = [[_ZERO] * 24, [_ZERO] * 24]
+    load_cnt: list[list[int]] = [[0] * 24, [0] * 24]
+    obs_price_sum: list[list[Decimal]] = [[_ZERO] * 24, [_ZERO] * 24]
+    obs_price_cnt: list[list[int]] = [[0] * 24, [0] * 24]
+    track_profile = is_short_period and price_map is not None
+    # Acumuladores mensuales para aplicar el tope legal RD 244/2019 mes a mes en CSVs largos.
+    is_vb = virtual_battery and tariff.mode != "pvpc"
+    monthly_exported: dict[tuple[int, int], Decimal] = {}
+    monthly_base_e: dict[tuple[int, int], Decimal] = {}
+    monthly_dir_s: dict[tuple[int, int], Decimal] = {}
+
+    # Caché de (year, month, day) y (local_day, hour, is_p3) por clave de fecha/hora UTC
+    # evitando 8.760 llamadas a astimezone() en días sin cambio DST.
+    _tz_madrid = MADRID_TZ
+    _price_get = price_map.get if price_map is not None else None
+    _gen_t = gen_table
+    _prev_local_day: date | None = None
+    _prev_is_p3 = False
+    _prev_ym = (0, 0)
+    _cur_ym = (0, 0)
+    _m_exp = _ZERO
+    _m_base = _ZERO
+    _m_dir = _ZERO
+    _prev_utc_date = None
+    _prev_tz_off_h = 1
+    _hour_prices_wd = tuple(
+        p3_price if h < 8 else (p1_price if (10 <= h < 14 or 18 <= h < 22) else p2_price)
+        for h in range(24)
+    )
 
     for pt in ordered_points:
-        local_dt = pt.ts_utc.astimezone(MADRID_TZ)
-        month = local_dt.month
-        day_gen = (
-            installed_kwp
-            * annual_kwh_per_kwp
-            * _MONTHLY_SOLAR_WEIGHTS[month]
-            / Decimal(_DAYS_IN_MONTH[month])
-        )
-        h_weight = _hourly_weights_for_month(month).get(local_dt.hour, _ZERO)
-        gen = day_gen * h_weight
+        ts_utc = pt.ts_utc
+        # En España solo hay 2 días de cambio DST al año (último domingo de mar/oct).
+        # Para el resto de días, el offset respecto a UTC es constante durante todo el día.
+        ud = (ts_utc.year, ts_utc.month, ts_utc.day)
+        if ud == _prev_utc_date and not (ud[1] in (3, 10) and ud[2] >= 25):
+            raw_h = ts_utc.hour + _prev_tz_off_h
+            if raw_h < 24:
+                local_day = _prev_local_day
+                assert local_day is not None
+                hour = raw_h
+                is_p3 = _prev_is_p3
+                ym = _prev_ym
+            else:
+                local_dt = ts_utc.astimezone(_tz_madrid)
+                local_day = local_dt.date()
+                hour = local_dt.hour
+                ym = (local_day.year, local_day.month)
+                is_p3_opt = day_p3_cache.get(local_day)
+                if is_p3_opt is None:
+                    is_p3 = is_all_day_p3(local_day)
+                    day_p3_cache[local_day] = is_p3
+                else:
+                    is_p3 = is_p3_opt
+                _prev_local_day = local_day
+                _prev_is_p3 = is_p3
+                _prev_ym = ym
+        else:
+            local_dt = ts_utc.astimezone(_tz_madrid)
+            local_day = local_dt.date()
+            hour = local_dt.hour
+            ym = (local_day.year, local_day.month)
+            is_p3_opt = day_p3_cache.get(local_day)
+            if is_p3_opt is None:
+                is_p3 = is_all_day_p3(local_day)
+                day_p3_cache[local_day] = is_p3
+            else:
+                is_p3 = is_p3_opt
+            _prev_utc_date = ud
+            _prev_local_day = local_day
+            _prev_is_p3 = is_p3
+            _prev_ym = ym
+            utcoff = local_dt.utcoffset()
+            _prev_tz_off_h = int(utcoff.total_seconds() // 3600) if utcoff is not None else 1
+
+        if ym != _cur_ym:
+            if _cur_ym != (0, 0) and not is_vb:
+                monthly_exported[_cur_ym] = monthly_exported.get(_cur_ym, _ZERO) + _m_exp
+                monthly_base_e[_cur_ym] = monthly_base_e.get(_cur_ym, _ZERO) + _m_base
+                monthly_dir_s[_cur_ym] = monthly_dir_s.get(_cur_ym, _ZERO) + _m_dir
+                _m_exp = _ZERO
+                _m_base = _ZERO
+                _m_dir = _ZERO
+            _cur_ym = ym
+
+        if min_day is None or local_day < min_day:
+            min_day = local_day
+        if max_day is None or local_day > max_day:
+            max_day = local_day
+
+        gen = _gen_t[ym[1]][hour]
         load = pt.kwh
-        unit_price = _hourly_unit_price(pt, tariff, price_map)
+        if _price_get is not None:
+            p_override = _price_get(ts_utc)
+            unit_price = (
+                p_override
+                if p_override is not None
+                else (p3_price if is_p3 else _hour_prices_wd[hour])
+            )
+        else:
+            unit_price = p3_price if is_p3 else _hour_prices_wd[hour]
+
+        if is_short_period:
+            dt_idx = 1 if is_p3 else 0
+            load_sum[dt_idx][hour] += load
+            load_cnt[dt_idx][hour] += 1
+            if track_profile:
+                obs_price_sum[dt_idx][hour] += unit_price
+                obs_price_cnt[dt_idx][hour] += 1
 
         total_load += load
         total_gen += gen
-        base_energy_raw += load * unit_price
+        e_base_h = load * unit_price
+        base_energy_raw += e_base_h
 
-        direct = min(load, gen)
+        direct = load if load < gen else gen
         direct_sc += direct
         rem_load = load - direct
         rem_gen = gen - direct
+        e_dir_h = direct * unit_price
 
-        if max_soc > _ZERO:
+        if has_battery:
             if rem_gen > _ZERO:
                 headroom = max_soc - soc_kwh
-                stored = min(rem_gen * sqrt_eff, headroom)
-                used_gen = stored / sqrt_eff if sqrt_eff > _ZERO else _ZERO
+                scaled = rem_gen * sqrt_eff
+                stored = scaled if scaled < headroom else headroom
+                used_gen = stored / sqrt_eff
                 soc_kwh += stored
                 rem_gen -= used_gen
             elif rem_load > _ZERO and soc_kwh > _ZERO:
                 deliverable = soc_kwh * sqrt_eff
-                delivered = min(rem_load, deliverable)
-                soc_kwh -= delivered / sqrt_eff if sqrt_eff > _ZERO else _ZERO
+                delivered = rem_load if rem_load < deliverable else deliverable
+                soc_kwh -= delivered / sqrt_eff
                 bat_discharged += delivered
                 rem_load -= delivered
-                direct_savings_raw += delivered * unit_price
+                e_dir_h += delivered * unit_price
 
-        direct_savings_raw += direct * unit_price
+        direct_savings_raw += e_dir_h
         exported += rem_gen
         grid_import_after += rem_load
+        if not is_vb:
+            _m_exp += rem_gen
+            _m_base += e_base_h
+            _m_dir += e_dir_h
 
-    grid_energy_after_raw = max(_ZERO, base_energy_raw - direct_savings_raw)
-    raw_surplus_eur = round_eur(exported * eff_surplus_price)
-    if virtual_battery and tariff.mode != "pvpc":
+    if _cur_ym != (0, 0) and not is_vb:
+        monthly_exported[_cur_ym] = monthly_exported.get(_cur_ym, _ZERO) + _m_exp
+        monthly_base_e[_cur_ym] = monthly_base_e.get(_cur_ym, _ZERO) + _m_base
+        monthly_dir_s[_cur_ym] = monthly_dir_s.get(_cur_ym, _ZERO) + _m_dir
+
+    assert min_day is not None and max_day is not None
+    billing_days = max(1, (max_day - min_day).days + 1)
+    end_day = max_day
+    rules = get_fiscal_ruleset(end_day, territory)
+    tax_mult = (_ONE + rules.iee_rate) * (_ONE + rules.vat_rate)
+
+    if is_vb:
+        raw_surplus_eur = round_eur(exported * eff_surplus_price)
         vb_fee_period = round_eur(
             virtual_battery_fee_eur_month * Decimal(billing_days) / Decimal("30")
         )
         surplus_comp_raw = max(_ZERO, raw_surplus_eur - vb_fee_period)
     else:
-        # Tope legal RD 244/2019: la compensación no puede exceder el término de energía.
-        surplus_comp_raw = min(raw_surplus_eur, round_eur(grid_energy_after_raw))
+        # Tope legal RD 244/2019 aplicado por mes de facturación (exacto en 1 mes y en 12 meses).
+        surplus_comp_raw = _ZERO
+        for ym_key, m_exp_val in monthly_exported.items():
+            m_raw_s = round_eur(m_exp_val * eff_surplus_price)
+            m_grid_e = max(_ZERO, monthly_base_e[ym_key] - monthly_dir_s[ym_key])
+            surplus_comp_raw += min(m_raw_s, round_eur(m_grid_e))
 
     direct_savings_eur = round_eur(direct_savings_raw * tax_mult)
     surplus_comp_eur = round_eur(surplus_comp_raw * tax_mult)
     total_savings_period = round_eur(direct_savings_eur + surplus_comp_eur)
-    annual_savings = round_eur(total_savings_period * _DAYS_365 / Decimal(billing_days))
+
+    used_seasonal_projection = False
+    if billing_days < _SEASONAL_PROJECTION_DAYS_THRESHOLD:
+        used_seasonal_projection = True
+        overall_mean_load = total_load / Decimal(len(ordered_points))
+        avg_load: list[list[Decimal]] = [[_ZERO] * 24, [_ZERO] * 24]
+        avg_price: list[list[Decimal]] = [[_ZERO] * 24, [_ZERO] * 24]
+
+        total_obs_price_cnt = sum(obs_price_cnt[0]) + sum(obs_price_cnt[1])
+        overall_mean_price = (
+            (sum(obs_price_sum[0], _ZERO) + sum(obs_price_sum[1], _ZERO))
+            / Decimal(total_obs_price_cnt)
+            if total_obs_price_cnt > 0
+            else None
+        )
+
+        for dt_idx in (0, 1):
+            for h in range(24):
+                if load_cnt[dt_idx][h] > 0:
+                    avg_load[dt_idx][h] = load_sum[dt_idx][h] / Decimal(load_cnt[dt_idx][h])
+                elif load_cnt[1 - dt_idx][h] > 0:
+                    avg_load[dt_idx][h] = load_sum[1 - dt_idx][h] / Decimal(load_cnt[1 - dt_idx][h])
+                else:
+                    avg_load[dt_idx][h] = overall_mean_load
+
+                if obs_price_cnt[dt_idx][h] > 0:
+                    avg_price[dt_idx][h] = obs_price_sum[dt_idx][h] / Decimal(
+                        obs_price_cnt[dt_idx][h]
+                    )
+                elif obs_price_cnt[1 - dt_idx][h] > 0:
+                    avg_price[dt_idx][h] = obs_price_sum[1 - dt_idx][h] / Decimal(
+                        obs_price_cnt[1 - dt_idx][h]
+                    )
+                elif overall_mean_price is not None:
+                    avg_price[dt_idx][h] = overall_mean_price
+                elif dt_idx == 1 or h < 8:
+                    avg_price[dt_idx][h] = p3_price
+                elif (10 <= h < 14) or (18 <= h < 22):
+                    avg_price[dt_idx][h] = p1_price
+                else:
+                    avg_price[dt_idx][h] = p2_price
+
+        # Proyectar año completo (365 días) replicando el perfil horario laborable/festivo observado
+        # sobre las 12 curvas mensuales CTE, aplicando tope RD 244/2019 o BV por mes.
+        proj_year = end_day.year if (end_day.year % 4 != 0) else (end_day.year - 1)
+        proj_soc = _ZERO
+        proj_direct_sav_raw = _ZERO
+        proj_surplus_comp_raw = _ZERO
+        proj_raw_surplus_vb = _ZERO
+        is_vb = virtual_battery and tariff.mode != "pvpc"
+
+        for month in range(1, 13):
+            m_gen = gen_table[month]
+            m_days = _DAYS_IN_MONTH[month]
+            m_exported = _ZERO
+            m_base_energy_raw = _ZERO
+            m_direct_sav_raw = _ZERO
+
+            if not has_battery:
+                # Sin batería: los días laborables y festivos del mes son independientes y exactos.
+                n_we = 0
+                for d in range(1, m_days + 1):
+                    if is_all_day_p3(date(proj_year, month, d)):
+                        n_we += 1
+                n_wd = m_days - n_we
+                for dt_idx, n_d in ((0, n_wd), (1, n_we)):
+                    if n_d == 0:
+                        continue
+                    d_mult = Decimal(n_d)
+                    loads_d = avg_load[dt_idx]
+                    prices_d = avg_price[dt_idx]
+                    for h in range(24):
+                        ld = loads_d[h]
+                        gn = m_gen[h]
+                        up = prices_d[h]
+                        direct_h = ld if ld < gn else gn
+                        m_base_energy_raw += ld * up * d_mult
+                        m_direct_sav_raw += direct_h * up * d_mult
+                        m_exported += (gn - direct_h) * d_mult
+            else:
+                for d in range(1, m_days + 1):
+                    dt_idx = 1 if is_all_day_p3(date(proj_year, month, d)) else 0
+                    loads_d = avg_load[dt_idx]
+                    prices_d = avg_price[dt_idx]
+                    for h in range(24):
+                        ld = loads_d[h]
+                        gn = m_gen[h]
+                        up = prices_d[h]
+                        m_base_energy_raw += ld * up
+                        direct_h = ld if ld < gn else gn
+                        rem_ld = ld - direct_h
+                        rem_gn = gn - direct_h
+                        if rem_gn > _ZERO:
+                            headroom = max_soc - proj_soc
+                            scaled = rem_gn * sqrt_eff
+                            stored = scaled if scaled < headroom else headroom
+                            proj_soc += stored
+                            rem_gn -= stored / sqrt_eff
+                        elif rem_ld > _ZERO and proj_soc > _ZERO:
+                            deliverable = proj_soc * sqrt_eff
+                            delivered = rem_ld if rem_ld < deliverable else deliverable
+                            proj_soc -= delivered / sqrt_eff
+                            m_direct_sav_raw += delivered * up
+                        m_direct_sav_raw += direct_h * up
+                        m_exported += rem_gn
+
+            proj_direct_sav_raw += m_direct_sav_raw
+            m_grid_energy_raw = max(_ZERO, m_base_energy_raw - m_direct_sav_raw)
+            m_raw_surplus = round_eur(m_exported * eff_surplus_price)
+            if is_vb:
+                proj_raw_surplus_vb += m_raw_surplus
+            else:
+                proj_surplus_comp_raw += min(m_raw_surplus, round_eur(m_grid_energy_raw))
+
+        if is_vb:
+            annual_vb_fee = round_eur(virtual_battery_fee_eur_month * Decimal("12"))
+            proj_surplus_comp_raw = max(_ZERO, proj_raw_surplus_vb - annual_vb_fee)
+
+        annual_savings = round_eur(
+            round_eur(proj_direct_sav_raw * tax_mult) + round_eur(proj_surplus_comp_raw * tax_mult)
+        )
+    else:
+        annual_savings = round_eur(total_savings_period * _DAYS_365 / Decimal(billing_days))
 
     total_self_consumed = direct_sc + bat_discharged
     sc_pct = (
@@ -635,8 +909,18 @@ def simulate_solar_self_consumption(
             else "tope RD 244/2019 sobre término de energía."
         ),
     ]
+    if used_seasonal_projection:
+        assumptions.append(
+            "Anualización estacional CTE: perfil horario medio (laborable/festivo) observado "
+            "replicado sobre los 12 meses de irradiancia solar CTE con tope mensual RD 244/2019."
+        )
     warnings: list[str] = []
-    if billing_days < 360:
+    if used_seasonal_projection:
+        warnings.append(
+            f"Ahorro solar anual proyectado estacionalmente (CTE 12 meses) desde {billing_days} "
+            "día(s) del CSV; para máxima precisión usa un CSV de 12 meses."
+        )
+    elif billing_days < 360:
         warnings.append(
             f"Ahorro solar anualizado linealmente desde {billing_days} día(s) del CSV; "
             "para máxima precisión usa un CSV de 12 meses."

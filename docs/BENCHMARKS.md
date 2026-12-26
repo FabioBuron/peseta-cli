@@ -197,3 +197,69 @@ RAM Docker tras la prueba de carga (`v0.3.1-hardening`):
 | :--- | ---: | ---: | ---: | :--- |
 | `.venv/bin/peseta --version` | **`12,2`** | `11,8` | `12,8` | `< 50 ms` (OK) |
 | `.venv/bin/peseta --help` | **`204,9`** | `194,5` | `213,2` | `< 250 ms` (OK) |
+
+---
+
+## 7. Overhaul `feat/perf-ux-accuracy-overhaul` (Rendimiento, UX y Suite de Aciertos)
+
+Mediciones reproducibles en este VPS Linux (`x86_64`, Python `3.12.16`) comparando `main` (`7d1f5f8`, `v0.7.1`) frente a `feat/perf-ux-accuracy-overhaul` con:
+
+```bash
+uv run python scripts/bench_core.py --cli-runs 5 --iterations 400 --accuracy --strict-accuracy
+uv run python scripts/audit_mcp_context.py
+```
+
+### Cold-Start CLI (mediana en ms)
+
+| Comando | Antes (`7d1f5f8`) | Después | Mejora |
+| :--- | ---: | ---: | :--- |
+| `.venv/bin/peseta --version` | `12,7` | `14,5` | Estable (`< 20 ms`) |
+| `.venv/bin/peseta --help` | `22,2` | `25,4` | Estable (`< 30 ms`, sin `...` ni inglés) |
+| `.venv/bin/peseta luz --help` | `223,8` | `213,9` | `-4,4%` |
+| `.venv/bin/peseta describe --json` | `284,5` | **`51,7`** | **`5,5×` más rápido** (fast-path sin Typer) |
+| `.venv/bin/peseta luz --demo --json` | `464,6` | **`400,0`** | **`-64,6 ms` (`-13,9%`)** |
+| `.venv/bin/peseta gas --demo --json` | `459,3` | **`385,8`** | **`-73,5 ms` (`-16,0%`)** |
+| `.venv/bin/peseta ruta --demo --json` | `462,8` | **`391,0`** | **`-71,8 ms` (`-15,5%`)** |
+| `.venv/bin/peseta telco --demo --json` | `493,3` | **`396,5`** | **`-96,8 ms` (`-19,6%`)** |
+
+### Throughput y Latencia en Memoria (`scripts/bench_core.py`, `15` motores)
+
+| Carga | Antes (`p50` ms) | Después (`p50` ms) | `ops/s` Después | Mejora |
+| :--- | ---: | ---: | ---: | :--- |
+| Electricidad 2.0TD (`simulate_bill`, 168h) | `0,2859` | `0,2793` | `3.398,0` | `+1,1%` `ops/s` |
+| Electricidad 8.760h × 8 tarifas (`compare_tariffs`) | `107,63` | **`14,4603`** | `68,9` | **`7,4×` más rápido** (`0,00 €` diff) |
+| Gas Natural TUR (`simulate_gas_bill`, 60d) | `0,0143` | `0,0145` | `67.081,0` | Estable |
+| Gas QR CNMC (`parse_cnmc_gas_qr`) | `0,0747` | `0,0722` | `13.328,3` | `+4,1%` `ops/s` |
+| Calefacción (`compare_heating_systems`) | — | `0,7139` | `1.385,4` | Nuevo en suite |
+| Solar autoconsumo 8.760h | `38,12` | **`16,9768`** | `58,5` | **`2,2×` más rápido** |
+| Fuel Multi-Stop DP (550 est, Málaga→Bilbao) | `56,02` | **`13,5931`** | `73,3` | **`4,1×` más rápido** |
+| EV Multi-Stop DP (150 carg, 900 km) | `318,97` | **`38,9334`** | `25,5` | **`8,2×` más rápido** |
+| Proyección corredor (11.400 est × 3.000 pts) | `1.287,85` | **`61,6202`** | `15,9` | **`20,9×` más rápido** (grid 2D) |
+| Telco combinatorio (106 ofertas) | `4,3455` | **`1,4562`** | `683,9` | **`3,3×` `ops/s`** |
+| Hipoteca (`analyze_mortgage_bonuses`) | — | `28,1005` | `34,7` | Nuevo en suite |
+| Franquicia seguros (`analyze_insurance_deductible`) | — | `0,0468` | `20.309,5` | Nuevo en suite |
+| PII 2-pasos (`redact_pii + assert_no_pii`) | `0,2292` | **`0,1587`** | `5.944,9` | **`+45,8%` `ops/s`** |
+| `assert_no_pii` JSON limpio 15 KB | `9,278` | **`3,8834`** | `252,6` | **`2,4×` más rápido** |
+| Grounding literal (`verify_policy_grounding`) | `0,1398` | `0,1381` | `6.769,9` | `+2,7%` `ops/s` |
+
+### Contexto MCP (`audit_mcp_context.py`)
+
+| Métrica | Antes (`7d1f5f8`) | Después | Cambio |
+| :--- | ---: | ---: | :--- |
+| `tools/list` (19/19 anotadas) | `19.182 B` | **`18.665 B`** | **`-517 B`** (`<= 19.500 B`) |
+| `MCP demo calls (15)` total | `93.561 B` | **`82.142 B`** | **`-12,2%`** (media `5.476 B`) |
+| `optimize_telco_bundle` (`compact`) | `10.166 B` | **`5.647 B`** | **`-44,5%`** |
+| `compare_heating_systems` (`compact`) | `3.839 B` | **`2.193 B`** | **`-42,9%`** |
+| `generate_executive_report` (`compact`) | `8.848 B` | **`4.303 B`** | **`-51,4%`** |
+
+### Suite Determinista de Aciertos (`--accuracy --strict-accuracy`, `exit 0`)
+
+| Check | Estado | Resultado |
+| :--- | :---: | :--- |
+| `fuel_dp_vs_bruteforce` | `PASS` | `dp=26.09€ vs oracle=25.71€ (diff=0.38€)` |
+| `ev_dp_feasibility` | `PASS` | `stops=2, min_soc=10.0%, dest_soc=15.0%, cost_diff=0.00€, energy_diff=0.00kWh` |
+| `telco_dp_vs_exhaustive` | `PASS` | `opt=558.00€/año vs exhaustive=558.00€/año (diff=0.00€)` |
+| `solar_seasonal_accuracy` | `PASS` | `365d=502.44€, jun7=501.38€ (-0.2%), dec7=503.83€ (+0.3%)` *(antes: `-12,3%` / `-35,9%`)* |
+| `pii_precision_recall_f1` | `PASS` | `P=1.00 R=1.00 F1=1.00 (tp=7 fp=0 tn=7 fn=0)` |
+| `maps_url_security_and_parser` | `PASS` | `11/11 (100.0%)` |
+| `electricity_8760h_parity` | `PASS` | `8 tarifas, max_diff=0.00€` |

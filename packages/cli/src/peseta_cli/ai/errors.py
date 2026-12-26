@@ -1,6 +1,11 @@
 """Excepciones tipadas del pipeline opcional peseta[ai]."""
 
-from peseta_core.insurance.models import GroundingReport
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from peseta_core.insurance.models import GroundingReport
 
 
 class AiPipelineError(RuntimeError):

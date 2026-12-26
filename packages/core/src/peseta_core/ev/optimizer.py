@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -110,32 +111,46 @@ def compute_dc_charging_metrics(
     return energy_added_kwh, charging_min, effective_power_kw, curve_factor
 
 
+_NUM_SOC_BUCKETS = int(100.0 / _DP_SOC_BUCKET_STEP) + 2  # 0..100+ safety slot
+
+# Factores inversos precalculados de la curva DC de 4 tramos para tiempo acumulado O(1).
+_INV_0_60 = 1.0 / 0.85
+_INV_60_80 = 1.0 / 0.60
+_INV_80_95 = 1.0 / 0.30
+_INV_95_100 = 1.0 / 0.12
+_CUM_60 = 60.0 * _INV_0_60
+_CUM_80 = _CUM_60 + 20.0 * _INV_60_80
+_CUM_95 = _CUM_80 + 15.0 * _INV_80_95
+
+
+def _unit_cum_time(soc: float) -> float:
+    """Tiempo acumulado normalizado de 0% a `soc` (multiplicar por batt_kwh * 0.6 / peak_kw)."""
+    if soc <= 0.0:
+        return 0.0
+    if soc <= 60.0:
+        return soc * _INV_0_60
+    if soc <= 80.0:
+        return _CUM_60 + (soc - 60.0) * _INV_60_80
+    if soc <= 95.0:
+        return _CUM_80 + (soc - 80.0) * _INV_80_95
+    return _CUM_95 + (soc - 95.0) * _INV_95_100
+
+
+_UNIT_T_GRID: tuple[tuple[float, float], ...] = tuple(
+    (g, _unit_cum_time(g)) for g in _DP_TARGET_GRID
+)
+
+
 def _charging_min_float(
     batt_kwh: float,
     arr_soc: float,
     tgt_soc: float,
     peak_kw: float,
 ) -> float:
-    """Versión float rápida (sin bucles) de la curva DC de 4 tramos para búsqueda DP."""
+    """Versión float rápida (prefijo O(1)) de la curva DC de 4 tramos para búsqueda DP."""
     if tgt_soc <= arr_soc or peak_kw <= 0.0:
         return 0.0
-    scale = batt_kwh * 0.6 / peak_kw  # (batt_kwh * 0.01 / peak_kw) * 60.0
-    minutes = 0.0
-    if arr_soc < 60.0:
-        hi = 60.0 if tgt_soc > 60.0 else tgt_soc
-        minutes += (hi - arr_soc) / 0.85
-    if tgt_soc > 60.0 and arr_soc < 80.0:
-        lo = 60.0 if arr_soc < 60.0 else arr_soc
-        hi = 80.0 if tgt_soc > 80.0 else tgt_soc
-        minutes += (hi - lo) / 0.60
-    if tgt_soc > 80.0 and arr_soc < 95.0:
-        lo = 80.0 if arr_soc < 80.0 else arr_soc
-        hi = 95.0 if tgt_soc > 95.0 else tgt_soc
-        minutes += (hi - lo) / 0.30
-    if tgt_soc > 95.0:
-        lo = 95.0 if arr_soc < 95.0 else arr_soc
-        minutes += (tgt_soc - lo) / 0.12
-    return minutes * scale
+    return (_unit_cum_time(tgt_soc) - _unit_cum_time(arr_soc)) * (batt_kwh * 0.6 / peak_kw)
 
 
 def _local_distance_m(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float:
@@ -327,6 +342,55 @@ def build_combustion_comparison(
     )
 
 
+def _score_single_stop_decimal(
+    *,
+    cand: EvChargerCandidate,
+    base_distance_km: Decimal,
+    bateria_kwh: Decimal,
+    consumo_ev_kwh_100km: Decimal,
+    potencia_max_dc_kw: Decimal,
+    initial_energy_kwh: Decimal,
+    stop_reserve_pct: Decimal,
+    dest_min_kwh: Decimal,
+    valor_tiempo_eur_h: Decimal,
+) -> tuple[Decimal, Decimal, Decimal, str, EvChargerCandidate] | None:
+    """Evalúa factibilidad y coste neto exacto en Decimal sin construir Pydantic ni URLs."""
+    half_detour_km = cand.extra_km / _TWO
+    leg1_km = cand.distance_from_origin_km + half_detour_km
+    leg2_km = max(Decimal("0"), base_distance_km - cand.distance_from_origin_km) + half_detour_km
+
+    leg1_kwh = (leg1_km / _HUNDRED) * consumo_ev_kwh_100km
+    arrival_kwh = initial_energy_kwh - leg1_kwh
+    arrival_soc_raw = (arrival_kwh / bateria_kwh) * _HUNDRED
+    if arrival_soc_raw < stop_reserve_pct:
+        return None
+
+    leg2_kwh = (leg2_km / _HUNDRED) * consumo_ev_kwh_100km
+    required_depart_kwh = leg2_kwh + dest_min_kwh
+    required_depart_soc_raw = (required_depart_kwh / bateria_kwh) * _HUNDRED
+    if required_depart_soc_raw > MAX_TARGET_SOC_CAP_PCT:
+        return None
+
+    target_soc_raw = max(arrival_soc_raw, required_depart_soc_raw)
+    energy_added_kwh, charging_min, _, _ = compute_dc_charging_metrics(
+        bateria_kwh=bateria_kwh,
+        arrival_soc_pct=arrival_soc_raw,
+        target_soc_pct=target_soc_raw,
+        charger_power_kw=cand.max_power_kw,
+        car_max_dc_kw=potencia_max_dc_kw,
+    )
+    detour_energy_kwh = ((cand.extra_km / _HUNDRED) * consumo_ev_kwh_100km).quantize(
+        _KWH_QUANT, rounding=ROUND_HALF_UP
+    )
+    route_charge_kwh = max(Decimal("0.00"), energy_added_kwh - detour_energy_kwh)
+    charge_cost_eur = round_eur(route_charge_kwh * cand.price_eur_kwh)
+    detour_energy_cost_eur = round_eur(detour_energy_kwh * cand.price_eur_kwh)
+    total_stop_min = (charging_min + cand.extra_min).quantize(_MIN_QUANT, rounding=ROUND_HALF_UP)
+    time_penalty_eur = round_eur((total_stop_min / _SIXTY) * valor_tiempo_eur_h)
+    net_cost_eur = charge_cost_eur + detour_energy_cost_eur + time_penalty_eur
+    return (net_cost_eur, total_stop_min, cand.extra_km, cand.charger_id, cand)
+
+
 def _evaluate_single_stop_decimal(
     *,
     cand: EvChargerCandidate,
@@ -343,6 +407,8 @@ def _evaluate_single_stop_decimal(
     round_trip: bool = False,
     round_trip_turnaround: GeoPoint | None = None,
     avoid_tolls: bool = False,
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
 ) -> tuple[RankedEvStop, str] | None:
     half_detour_km = cand.extra_km / _TWO
     leg1_km = cand.distance_from_origin_km + half_detour_km
@@ -386,16 +452,49 @@ def _evaluate_single_stop_decimal(
 
     stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
     if round_trip and round_trip_turnaround is not None:
-        rt_wps = (
-            (stop_point, round_trip_turnaround)
-            if cand.leg_direction != "return"
-            else (round_trip_turnaround, stop_point)
-        )
+        if via_points:
+            half_progs = [p / _TWO for p in via_progresses]
+            if cand.leg_direction == "return":
+                rt_wps: list[GeoPoint] = [
+                    *via_points,
+                    round_trip_turnaround,
+                    *_interleave_ev_via_and_stops(
+                        list(reversed(via_points)),
+                        [Decimal("1") - p for p in reversed(half_progs)],
+                        [(cand.route_progress, stop_point)],
+                    ),
+                ]
+            else:
+                rt_wps = [
+                    *_interleave_ev_via_and_stops(
+                        via_points,
+                        half_progs,
+                        [(cand.route_progress, stop_point)],
+                    ),
+                    round_trip_turnaround,
+                    *reversed(via_points),
+                ]
+        else:
+            rt_wps = (
+                [stop_point, round_trip_turnaround]
+                if cand.leg_direction != "return"
+                else [round_trip_turnaround, stop_point]
+            )
         google_url = build_google_maps_multistop_url(
             origin, origin, rt_wps, avoid_tolls=avoid_tolls
         )
         apple_url, apple_warning = build_apple_maps_multistop_url(
             origin, origin, rt_wps, avoid_tolls=avoid_tolls
+        )
+    elif via_points:
+        ordered_wps = _interleave_ev_via_and_stops(
+            via_points, via_progresses, [(cand.route_progress, stop_point)]
+        )
+        google_url = build_google_maps_multistop_url(
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
+        )
+        apple_url, apple_warning = build_apple_maps_multistop_url(
+            origin, destination, ordered_wps, avoid_tolls=avoid_tolls
         )
     else:
         google_url = build_google_maps_dir_url(
@@ -481,7 +580,11 @@ def _build_exact_itinerary(
     stop_reserve_pct: Decimal,
     margen_llegada_pct: Decimal,
     valor_tiempo_eur_h: Decimal,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
     avoid_tolls: bool = False,
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
 ) -> (
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal] | None
 ):
@@ -570,12 +673,58 @@ def _build_exact_itinerary(
 
         end_soc_pct = end_soc_raw.quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
         stop_point = GeoPoint(lat=cand.lat, lon=cand.lon, label=cand.name)
-        google_url = build_google_maps_dir_url(
-            origin, destination, stop_point, avoid_tolls=avoid_tolls
-        )
-        apple_url, _ = build_apple_maps_dir_url(
-            origin, destination, stop_point, avoid_tolls=avoid_tolls
-        )
+        if round_trip and round_trip_turnaround is not None:
+            if via_points:
+                half_progs = [p / _TWO for p in via_progresses]
+                if cand.leg_direction == "return":
+                    rt_wps: list[GeoPoint] = [
+                        *via_points,
+                        round_trip_turnaround,
+                        *_interleave_ev_via_and_stops(
+                            list(reversed(via_points)),
+                            [Decimal("1") - p for p in reversed(half_progs)],
+                            [(cand.route_progress, stop_point)],
+                        ),
+                    ]
+                else:
+                    rt_wps = [
+                        *_interleave_ev_via_and_stops(
+                            via_points,
+                            half_progs,
+                            [(cand.route_progress, stop_point)],
+                        ),
+                        round_trip_turnaround,
+                        *reversed(via_points),
+                    ]
+            else:
+                rt_wps = (
+                    [stop_point, round_trip_turnaround]
+                    if cand.leg_direction != "return"
+                    else [round_trip_turnaround, stop_point]
+                )
+            google_url = build_google_maps_multistop_url(
+                origin, origin, rt_wps, avoid_tolls=avoid_tolls
+            )
+            apple_url, _ = build_apple_maps_multistop_url(
+                origin, origin, rt_wps, avoid_tolls=avoid_tolls
+            )
+        elif via_points:
+            ordered_wps = _interleave_ev_via_and_stops(
+                via_points, via_progresses, [(cand.route_progress, stop_point)]
+            )
+            google_url = build_google_maps_multistop_url(
+                origin, destination, ordered_wps, avoid_tolls=avoid_tolls
+            )
+            apple_url, _ = build_apple_maps_multistop_url(
+                origin, destination, ordered_wps, avoid_tolls=avoid_tolls
+            )
+        else:
+            google_url = build_google_maps_dir_url(
+                origin, destination, stop_point, avoid_tolls=avoid_tolls
+            )
+            apple_url, _ = build_apple_maps_dir_url(
+                origin, destination, stop_point, avoid_tolls=avoid_tolls
+            )
 
         ranked_stops.append(
             RankedEvStop(
@@ -655,12 +804,16 @@ def _solve_multistop_dp(
     valor_tiempo_eur_h: Decimal,
     min_stop_count: int = 2,
     max_plan_stops: int = _MAX_PLAN_STOPS,
+    round_trip: bool = False,
+    round_trip_turnaround: GeoPoint | None = None,
     avoid_tolls: bool = False,
+    via_points: Sequence[GeoPoint] = (),
+    via_progresses: Sequence[Decimal] = (),
 ) -> dict[
     int,
     tuple[list[RankedEvStop], Decimal, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal],
 ]:
-    """DP exacto sobre DAG `(nodo, k_paradas, soc_bucket)` con verificación final en Decimal."""
+    """DP exacto sobre DAG `(nodo, k_paradas, soc_bucket)` con listas planas y poda A*."""
     nodes = _select_dp_candidates(candidates, base_distance_km=base_distance_km)
     n = len(nodes)
     if n < min_stop_count:
@@ -668,152 +821,349 @@ def _solve_multistop_dp(
 
     base_dist_f = float(base_distance_km)
     batt_f = float(bateria_kwh)
+    batt_01 = batt_f * 0.01
+    batt_06 = batt_f * 0.6
     cons_f = float(consumo_ev_kwh_100km)
     car_kw_f = float(potencia_max_dc_kw)
     soc_init_f = float(soc_inicial_pct)
     reserve_f = float(stop_reserve_pct)
     margen_f = float(margen_llegada_pct)
     vtime_f = float(valor_tiempo_eur_h)
+    vt_per_min = vtime_f / 60.0
     max_cap_f = float(MAX_TARGET_SOC_CAP_PCT)
     soc_per_km = (cons_f / batt_f) if batt_f > 0.0 else 1000.0
     min_step_f = float(min(_MIN_STEP_CAP_KM, base_distance_km * Decimal("0.05")))
+    max_reach_from_cap = (max_cap_f - reserve_f) / soc_per_km
+    inv_bucket_step = 1.0 / _DP_SOC_BUCKET_STEP
+    num_buckets = _NUM_SOC_BUCKETS
+    _inf = math.inf
 
     dists = [float(c.distance_from_origin_km) for c in nodes]
     half_det = [float(c.extra_km) * 0.5 for c in nodes]
     extra_km = [float(c.extra_km) for c in nodes]
     extra_min = [float(c.extra_min) for c in nodes]
     prices = [float(c.price_eur_kwh) for c in nodes]
-    peak_kws = [min(float(c.max_power_kw), car_kw_f) for c in nodes]
+    scales = [batt_06 / min(float(c.max_power_kw), car_kw_f) for c in nodes]
+    rem_dest_soc = [
+        (base_dist_f - dists[i] if base_dist_f > dists[i] else 0.0) * soc_per_km + margen_f
+        for i in range(n)
+    ]
 
-    # dp[i][k][bucket] = (cost, stop_min, detour_km, arr_soc, prev_key, dep_soc_from_prev)
-    # prev_key = (prev_node, prev_k, prev_bucket) or None for origin
-    dp: list[
-        list[
-            dict[
-                int,
-                tuple[float, float, float, float, tuple[int, int, int] | None, float],
-            ]
-        ]
-    ] = [[{} for _ in range(max_plan_stops + 1)] for _ in range(n)]
+    # Cota inferior admisible del precio mínimo de kWh desde cada nodo j hasta el destino
+    min_suffix_price = [0.0] * n
+    cur_min_p = _inf
+    for i in range(n - 1, -1, -1):
+        if prices[i] < cur_min_p:
+            cur_min_p = prices[i]
+        min_suffix_price[i] = cur_min_p
+
+    # Precalcular aristas factibles (j, leg_ij_soc, min_dep_soc, allow_overcharge)
+    unit_t_grid = tuple((g, t) for g, t in _UNIT_T_GRID if g <= max_cap_f)
+    has_vtime = vtime_f > 0.0
+
+    # dp[i][k] es una lista fija de `num_buckets` elementos (o None si vacía):
+    # entrada = (cost, stop_min, detour_km, arr_soc, prev_node, prev_k, prev_bucket, dep_soc)
+    _State = tuple[float, float, float, float, int, int, int, float]
+    k_slots = max_plan_stops + 1
+    dp: list[list[list[_State | None]]] = [
+        [[None] * num_buckets for _ in range(k_slots)] for _ in range(n)
+    ]
+    dp_nonempty: list[list[bool]] = [[False] * k_slots for _ in range(n)]
 
     # Inicialización desde origen (k = 1)
     for i in range(n):
-        leg_km = dists[i] + half_det[i]
-        arr_soc = soc_init_f - leg_km * soc_per_km
+        arr_soc = soc_init_f - (dists[i] + half_det[i]) * soc_per_km
         if arr_soc >= reserve_f:
-            b = int(arr_soc / _DP_SOC_BUCKET_STEP)
-            existing = dp[i][1].get(b)
+            b = int(arr_soc * inv_bucket_step)
+            if b >= num_buckets:
+                b = num_buckets - 1
+            existing = dp[i][1][b]
             if existing is None or arr_soc > existing[3]:
-                dp[i][1][b] = (0.0, 0.0, 0.0, arr_soc, None, 0.0)
+                dp[i][1][b] = (0.0, 0.0, 0.0, arr_soc, -1, -1, -1, 0.0)
+                dp_nonempty[i][1] = True
 
     # best_dest[k] = (cost, stop_min, detour_km, last_node, last_k, last_bucket, last_dep_soc)
     best_dest: dict[int, tuple[float, float, float, int, int, int, float]] = {}
+    best_dest_cost: list[float] = [_inf] * k_slots
     min_k_found: int | None = None
 
     for i in range(n):
+        if not any(dp_nonempty[i]):
+            continue
         d_i = dists[i]
         hd_i = half_det[i]
         ex_km_i = extra_km[i]
         ex_min_i = extra_min[i]
+        ex_time_cost_i = ex_min_i * vt_per_min
         price_i = prices[i]
-        peak_i = peak_kws[i]
+        scale_i = scales[i]
+        req_dest_soc = rem_dest_soc[i] + hd_i * soc_per_km
+        can_dest = req_dest_soc <= max_cap_f
 
         k_upper = max_plan_stops
-        if min_k_found is not None:
-            k_upper = min(max_plan_stops, min_k_found + 1)
+        if min_k_found is not None and min_k_found + 1 < k_upper:
+            k_upper = min_k_found + 1
 
-        # Precalcular si se puede llegar al destino directamente desde i
-        leg_dest_km = max(0.0, base_dist_f - d_i) + hd_i
-        req_dest_soc = leg_dest_km * soc_per_km + margen_f
+        # Precalcular vecinos j > i una sola vez para todos los k y estados de i
+        adj: list[tuple[int, float, float, float, bool]] = []
+        for j in range(i + 1, n):
+            forward_km = dists[j] - d_i
+            if forward_km < min_step_f:
+                continue
+            if forward_km + hd_i > max_reach_from_cap:
+                break
+            leg_ij_soc = (forward_km + hd_i + half_det[j]) * soc_per_km
+            min_dep_soc = leg_ij_soc + reserve_f
+            if min_dep_soc > max_cap_f:
+                continue
+            adj.append(
+                (
+                    j,
+                    leg_ij_soc,
+                    min_dep_soc,
+                    _unit_cum_time(min_dep_soc),
+                    has_vtime or price_i < prices[j] - 0.005,
+                )
+            )
 
         for k in range(1, k_upper + 1):
-            states = _prune_dominated_states(dp[i][k])
-            if not states:
+            if not dp_nonempty[i][k]:
                 continue
-            dp[i][k] = states
+            row_ik = dp[i][k]
+            # Poda Pareto en orden descendente de SoC sin crear dicts ni ordenar
+            active_states: list[tuple[int, float, float, float, float, float]] = []
+            best_c = _inf
+            best_m = _inf
+            for b in range(num_buckets - 1, -1, -1):
+                st = row_ik[b]
+                if st is not None:
+                    c_s, m_s, dkm_s, arr_soc = st[0], st[1], st[2], st[3]
+                    if c_s < best_c - 1e-6 or m_s < best_m - 1e-6:
+                        active_states.append((b, c_s, m_s, dkm_s, arr_soc, _unit_cum_time(arr_soc)))
+                        if c_s < best_c:
+                            best_c = c_s
+                        if m_s < best_m:
+                            best_m = m_s
+            if not active_states:
+                continue
 
             # 1) Transición hacia DEST (solo si k >= min_stop_count)
-            if k >= min_stop_count and req_dest_soc <= max_cap_f:
-                for b, (cost_s, min_s, dkm_s, arr_soc, _, _) in states.items():
-                    tgt = max(arr_soc, req_dest_soc)
-                    chg_min = _charging_min_float(batt_f, arr_soc, tgt, peak_i)
-                    added_kwh = batt_f * max(0.0, tgt - arr_soc) * 0.01
+            if k >= min_stop_count and can_dest:
+                t_dest = _unit_cum_time(req_dest_soc)
+                prev_best = best_dest.get(k)
+                prev_key = (prev_best[0], prev_best[1], prev_best[2]) if prev_best else None
+                for b, cost_s, min_s, dkm_s, arr_soc, t_arr in active_states:
+                    if arr_soc >= req_dest_soc:
+                        tgt = arr_soc
+                        chg_min = 0.0
+                        added_kwh = 0.0
+                    else:
+                        tgt = req_dest_soc
+                        chg_min = (t_dest - t_arr) * scale_i
+                        added_kwh = batt_01 * (tgt - arr_soc)
                     stop_min = chg_min + ex_min_i
-                    edge_cost = added_kwh * price_i + (stop_min / 60.0) * vtime_f
-                    cand_cost = cost_s + edge_cost
+                    cand_cost = cost_s + added_kwh * price_i + stop_min * vt_per_min
                     cand_min = min_s + stop_min
                     cand_dkm = dkm_s + ex_km_i
-                    prev_best = best_dest.get(k)
-                    if prev_best is None or (cand_cost, cand_min, cand_dkm) < (
-                        prev_best[0],
-                        prev_best[1],
-                        prev_best[2],
-                    ):
+                    if prev_key is None or (cand_cost, cand_min, cand_dkm) < prev_key:
+                        prev_key = (cand_cost, cand_min, cand_dkm)
                         best_dest[k] = (cand_cost, cand_min, cand_dkm, i, k, b, tgt)
+                        best_dest_cost[k] = cand_cost
                         if min_k_found is None or k < min_k_found:
                             min_k_found = k
 
             # 2) Transiciones hacia nodos siguientes j > i
-            if k >= k_upper:
+            if k >= k_upper or not adj:
                 continue
 
-            max_reach_from_cap = (max_cap_f - reserve_f) / soc_per_km
-            for j in range(i + 1, n):
-                forward_km = dists[j] - d_i
-                if forward_km < min_step_f:
-                    continue
-                if forward_km + hd_i > max_reach_from_cap:
-                    break
-                leg_ij_km = forward_km + hd_i + half_det[j]
-                leg_ij_soc = leg_ij_km * soc_per_km
-                min_dep_soc = leg_ij_soc + reserve_f
-                if min_dep_soc > max_cap_f:
-                    continue
+            nk = k + 1
+            ref_limit = best_dest_cost[nk] + 1e-6
+            # Factorización algebraica exacta:
+            # 1) Ordenar estados activos por arr_soc ascendente y mantener el mínimo potencial
+            #    del prefijo para elegir en O(log B) el ÚNICO estado óptimo que carga a min_dep_soc.
+            # 2) Para cada target g de la rejilla, precalcular el ÚNICO estado óptimo global
+            #    (indep. de j), reduciendo el bucle interno en ~10x sin ninguna aproximación.
+            b_price_i = batt_01 * price_i
+            vt_scale_i = scale_i * vt_per_min
+            asc_states = list(reversed(active_states))  # active_states venía descendente
+            arr_socs: list[float] = []
+            # prefix_best[idx] = (pot_cost, pot_min, b, cost_s, min_s, dkm_s, arr_soc, t_arr)
+            prefix_best: list[tuple[float, float, int, float, float, float, float, float]] = []
+            best_pot_key: tuple[float, float] | None = None
+            best_pot_rec: tuple[float, float, int, float, float, float, float, float] | None = None
 
-                allow_overcharge = vtime_f > 0.0 or price_i < prices[j] - 0.005
-                next_k_map = dp[j][k + 1]
-                for b, (cost_s, min_s, dkm_s, arr_soc, _, _) in states.items():
-                    exact_min = max(arr_soc, min_dep_soc)
-                    if allow_overcharge:
-                        targets = [exact_min]
-                        for g in _DP_TARGET_GRID:
-                            if exact_min + 0.5 < g <= max_cap_f:
-                                targets.append(g)
-                    else:
-                        targets = [exact_min]
+            # best_grid_by_g: para cada g, la mejor tupla (new_cost_g, new_min_g, new_dkm_g, b)
+            n_grid = len(unit_t_grid)
+            grid_best: list[tuple[float, float, float, int] | None] = [None] * n_grid
 
-                    for tgt in targets:
-                        chg_min = _charging_min_float(batt_f, arr_soc, tgt, peak_i)
-                        added_kwh = batt_f * max(0.0, tgt - arr_soc) * 0.01
-                        stop_min = chg_min + ex_min_i
-                        edge_cost = added_kwh * price_i + (stop_min / 60.0) * vtime_f
-                        new_cost = cost_s + edge_cost
-                        new_min = min_s + stop_min
-                        new_dkm = dkm_s + ex_km_i
+            for b, cost_s, min_s, dkm_s, arr_soc, t_arr in asc_states:
+                pot_c = cost_s - b_price_i * arr_soc - vt_scale_i * t_arr
+                pot_m = min_s - scale_i * t_arr
+                pk = (pot_c, pot_m)
+                if best_pot_key is None or pk < best_pot_key:
+                    best_pot_key = pk
+                    best_pot_rec = (pot_c, pot_m, b, cost_s, min_s, dkm_s, arr_soc, t_arr)
+                assert best_pot_rec is not None
+                arr_socs.append(arr_soc)
+                prefix_best.append(best_pot_rec)
 
-                        # Poda rápida si ya empeora la mejor solución global encontrada para <= k+1
-                        ref_best = best_dest.get(k + 1)
-                        if ref_best is not None and new_cost > ref_best[0] + 1e-6:
+                if cost_s + ex_time_cost_i <= ref_limit:
+                    dkm_g = dkm_s + ex_km_i
+                    for gi in range(n_grid):
+                        g, t_g = unit_t_grid[gi]
+                        if g <= arr_soc + 0.5:
                             continue
+                        chg_min_g = (t_g - t_arr) * scale_i
+                        stop_min_g = chg_min_g + ex_min_i
+                        new_cost_g = cost_s + (g - arr_soc) * b_price_i + stop_min_g * vt_per_min
+                        if new_cost_g > ref_limit:
+                            break
+                        new_min_g = min_s + stop_min_g
+                        prev_g = grid_best[gi]
+                        if prev_g is None or (new_cost_g, new_min_g) < (prev_g[0], prev_g[1]):
+                            grid_best[gi] = (new_cost_g, new_min_g, dkm_g, b)
 
-                        arr_j = tgt - leg_ij_soc
+            grid_opts: list[tuple[float, float, float, float, int]] = []
+            for gi in range(n_grid):
+                g_rec = grid_best[gi]
+                if g_rec is not None:
+                    g_val = unit_t_grid[gi][0]
+                    grid_opts.append((g_val, g_rec[0], g_rec[1], g_rec[2], g_rec[3]))
+
+            # Pre-filtrar estados de paso sin recarga (solo para arr_soc >= min_dep_soc)
+            n_asc = len(asc_states)
+            has_limit = ref_limit < _inf
+            reserve_bj = int(reserve_f * inv_bucket_step)
+            if reserve_bj >= num_buckets:
+                reserve_bj = num_buckets - 1
+
+            for j, leg_ij_soc, min_dep_soc, t_min_dep, allow_overcharge in adj:
+                next_row = dp[j][nk]
+                rem_j_soc = rem_dest_soc[j]
+                min_p_j = min_suffix_price[j]
+                added_any = False
+
+                # A) Estados con arr_soc < min_dep_soc: solo el único ganador del prefijo
+                p_idx = bisect_right(arr_socs, min_dep_soc)
+                if p_idx > 0:
+                    pot_c, pot_m, pb, _cs, _ms, p_dkm, _pa, _pt = prefix_best[p_idx - 1]
+                    new_cost0 = (
+                        pot_c + min_dep_soc * b_price_i + t_min_dep * vt_scale_i + ex_time_cost_i
+                    )
+                    if not has_limit or (
+                        new_cost0 <= ref_limit
+                        and (
+                            (rem_j_soc - reserve_f) <= 0.0
+                            or new_cost0 + (rem_j_soc - reserve_f) * batt_01 * min_p_j <= ref_limit
+                        )
+                    ):
+                        new_min0 = pot_m + t_min_dep * scale_i + ex_min_i
+                        existing = next_row[reserve_bj]
+                        if (
+                            existing is None
+                            or new_cost0 < existing[0]
+                            or (
+                                new_cost0 == existing[0]
+                                and (
+                                    new_min0 < existing[1]
+                                    or (new_min0 == existing[1] and reserve_f > existing[3])
+                                )
+                            )
+                        ):
+                            next_row[reserve_bj] = (
+                                new_cost0,
+                                new_min0,
+                                p_dkm + ex_km_i,
+                                reserve_f,
+                                i,
+                                k,
+                                pb,
+                                min_dep_soc,
+                            )
+                            added_any = True
+
+                # B) Estados con arr_soc >= min_dep_soc (pasan sin cargar en i)
+                if p_idx < n_asc:
+                    for si in range(p_idx, n_asc):
+                        b, cost_s, min_s, dkm_s, arr_soc, _ = asc_states[si]
+                        new_cost0 = cost_s + ex_time_cost_i
+                        if has_limit and new_cost0 > ref_limit:
+                            continue
+                        arr_j = arr_soc - leg_ij_soc
                         if arr_j < reserve_f - 1e-9:
                             continue
-                        bj = int(arr_j / _DP_SOC_BUCKET_STEP)
-                        existing = next_k_map.get(bj)
-                        if existing is None or (new_cost, new_min, -arr_j) < (
-                            existing[0],
-                            existing[1],
-                            -existing[3],
-                        ):
-                            next_k_map[bj] = (
-                                new_cost,
-                                new_min,
-                                new_dkm,
-                                arr_j,
-                                (i, k, b),
-                                tgt,
+                        if has_limit:
+                            need_kwh = (rem_j_soc - arr_j) * batt_01
+                            if need_kwh > 0.0 and new_cost0 + need_kwh * min_p_j > ref_limit:
+                                continue
+                        new_min0 = min_s + ex_min_i
+                        bj = int(arr_j * inv_bucket_step)
+                        existing = next_row[bj]
+                        if (
+                            existing is None
+                            or new_cost0 < existing[0]
+                            or (
+                                new_cost0 == existing[0]
+                                and (
+                                    new_min0 < existing[1]
+                                    or (new_min0 == existing[1] and arr_j > existing[3])
+                                )
                             )
+                        ):
+                            next_row[bj] = (
+                                new_cost0,
+                                new_min0,
+                                dkm_s + ex_km_i,
+                                arr_j,
+                                i,
+                                k,
+                                b,
+                                arr_soc,
+                            )
+                            added_any = True
+
+                # C) Sobrecarga en rejilla g (a lo sumo 1 tupla precomputada por cada g)
+                if allow_overcharge and grid_opts:
+                    min_dep_plus = min_dep_soc + 0.5
+                    for g, new_cost_g, new_min_g, new_dkm_g, gb in grid_opts:
+                        if g <= min_dep_plus:
+                            continue
+                        if has_limit and new_cost_g > ref_limit:
+                            break
+                        arr_j = g - leg_ij_soc
+                        if arr_j < reserve_f - 1e-9:
+                            continue
+                        if has_limit:
+                            need_kwh = (rem_j_soc - arr_j) * batt_01
+                            if need_kwh > 0.0 and new_cost_g + need_kwh * min_p_j > ref_limit:
+                                continue
+                        bj = int(arr_j * inv_bucket_step)
+                        existing = next_row[bj]
+                        if (
+                            existing is None
+                            or new_cost_g < existing[0]
+                            or (
+                                new_cost_g == existing[0]
+                                and (
+                                    new_min_g < existing[1]
+                                    or (new_min_g == existing[1] and arr_j > existing[3])
+                                )
+                            )
+                        ):
+                            next_row[bj] = (
+                                new_cost_g,
+                                new_min_g,
+                                new_dkm_g,
+                                arr_j,
+                                i,
+                                k,
+                                gb,
+                                g,
+                            )
+                            added_any = True
+
+                if added_any:
+                    dp_nonempty[j][nk] = True
 
     exact_plans: dict[
         int,
@@ -825,11 +1175,12 @@ def _solve_multistop_dp(
         while True:
             chain.append((nodes[cur_i], Decimal(f"{cur_tgt:.1f}")))
             state = dp[cur_i][cur_k][cur_b]
-            prev = state[4]
-            if prev is None:
+            assert state is not None
+            prev_i = state[4]
+            if prev_i == -1:
                 break
-            cur_tgt = state[5]
-            cur_i, cur_k, cur_b = prev
+            cur_tgt = state[7]
+            cur_i, cur_k, cur_b = prev_i, state[5], state[6]
         chain.reverse()
         verified = _build_exact_itinerary(
             steps=chain,
@@ -843,7 +1194,11 @@ def _solve_multistop_dp(
             stop_reserve_pct=stop_reserve_pct,
             margen_llegada_pct=margen_llegada_pct,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
             avoid_tolls=avoid_tolls,
+            via_points=via_points,
+            via_progresses=via_progresses,
         )
         if verified is not None:
             exact_plans[k] = verified
@@ -1124,12 +1479,10 @@ def optimize_ev_route(
         )
 
     dest_min_kwh = bateria_kwh * (margen_llegada_pct / _HUNDRED)
-    evaluated_single: list[RankedEvStop] = []
+    scored_single: list[tuple[Decimal, Decimal, Decimal, str, EvChargerCandidate]] = []
     for cand in candidates:
-        single = _evaluate_single_stop_decimal(
+        scored = _score_single_stop_decimal(
             cand=cand,
-            origin=origin,
-            destination=destination,
             base_distance_km=base_distance_km,
             bateria_kwh=bateria_kwh,
             consumo_ev_kwh_100km=consumo_ev_kwh_100km,
@@ -1138,38 +1491,49 @@ def optimize_ev_route(
             stop_reserve_pct=stop_reserve_pct,
             dest_min_kwh=dest_min_kwh,
             valor_tiempo_eur_h=valor_tiempo_eur_h,
-            round_trip=round_trip,
-            round_trip_turnaround=round_trip_turnaround,
-            avoid_tolls=avoid_tolls,
         )
-        if single is not None:
-            stop_obj, apple_warning = single
-            if apple_warning not in warnings:
-                warnings.append(apple_warning)
-            evaluated_single.append(stop_obj)
+        if scored is not None:
+            scored_single.append(scored)
 
     ranked_single: list[RankedEvStop] = []
-    if evaluated_single:
+    if scored_single:
         avg_net_cost = round_eur(
-            sum((s.net_cost_eur for s in evaluated_single), Decimal("0"))
-            / Decimal(len(evaluated_single))
+            sum((item[0] for item in scored_single), Decimal("0")) / Decimal(len(scored_single))
         )
-        evaluated_single = [
-            s.model_copy(update={"estimated_savings_eur": round_eur(avg_net_cost - s.net_cost_eur)})
-            for s in evaluated_single
-        ]
-        evaluated_single.sort(
-            key=lambda stop: (
-                stop.net_cost_eur,
-                stop.total_stop_min,
-                stop.extra_km,
-                stop.charger_id,
+        scored_single.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        for idx, (_, _, _, _, cand) in enumerate(scored_single[:max_stops], start=1):
+            single = _evaluate_single_stop_decimal(
+                cand=cand,
+                origin=origin,
+                destination=destination,
+                base_distance_km=base_distance_km,
+                bateria_kwh=bateria_kwh,
+                consumo_ev_kwh_100km=consumo_ev_kwh_100km,
+                potencia_max_dc_kw=potencia_max_dc_kw,
+                initial_energy_kwh=initial_energy_kwh,
+                stop_reserve_pct=stop_reserve_pct,
+                dest_min_kwh=dest_min_kwh,
+                valor_tiempo_eur_h=valor_tiempo_eur_h,
+                round_trip=round_trip,
+                round_trip_turnaround=round_trip_turnaround,
+                avoid_tolls=avoid_tolls,
+                via_points=via_points,
+                via_progresses=via_progresses,
             )
-        )
-        ranked_single = [
-            stop.model_copy(update={"rank": idx})
-            for idx, stop in enumerate(evaluated_single[:max_stops], start=1)
-        ]
+            if single is not None:
+                stop_obj, apple_warning = single
+                if apple_warning not in warnings:
+                    warnings.append(apple_warning)
+                ranked_single.append(
+                    stop_obj.model_copy(
+                        update={
+                            "rank": idx,
+                            "estimated_savings_eur": round_eur(
+                                avg_net_cost - stop_obj.net_cost_eur
+                            ),
+                        }
+                    )
+                )
 
     # Buscar planes multi-parada cuando no hay 1 parada factible o podría evitar taper/bajar coste
     chosen_multi: (
@@ -1196,7 +1560,11 @@ def optimize_ev_route(
             valor_tiempo_eur_h=valor_tiempo_eur_h,
             min_stop_count=2,
             max_plan_stops=dp_max_stops,
+            round_trip=round_trip,
+            round_trip_turnaround=round_trip_turnaround,
             avoid_tolls=avoid_tolls,
+            via_points=via_points,
+            via_progresses=via_progresses,
         )
         if ranked_single:
             cand_2 = multi_plans.get(2)
