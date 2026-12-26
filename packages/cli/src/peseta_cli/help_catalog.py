@@ -2787,12 +2787,27 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
 }
 
 
+_KNOWN_NESTED_PARENTS: dict[str, frozenset[str]] = {
+    "hipoteca": frozenset({"bonificaciones", "amortizar", "cambiar"}),
+    "perfil": frozenset({"mostrar", "configurar", "reset"}),
+    "seguros": frozenset({"comparar", "baja", "franquicia"}),
+    "gas": frozenset({"calefaccion"}),
+    "ruta": frozenset({"cerca"}),
+    "mcp": frozenset({"serve", "config"}),
+}
+
+
 def resolve_canonical_command(raw: str) -> str | None:
-    """Resuelve nombre canónico en español o alias legacy hacia un comando válido."""
+    """Resuelve nombre canónico en español, subcomando o alias legacy hacia un comando válido."""
     key = " ".join(raw.strip().lower().split())
     if key in COMMAND_SPECS:
         return key
-    return LEGACY_COMMAND_ALIASES.get(key)
+    if key in LEGACY_COMMAND_ALIASES:
+        return LEGACY_COMMAND_ALIASES[key]
+    parts = key.split()
+    if len(parts) == 2 and parts[1] in _KNOWN_NESTED_PARENTS.get(parts[0], frozenset()):
+        return parts[0] if parts[0] in COMMAND_SPECS else None
+    return None
 
 
 def format_command_epilog(command_name: str) -> str | None:

@@ -353,3 +353,65 @@ def test_describe_index_surfaces_nested_subcommands(
     assert "cerca" in by_name["ruta"]["subcommands"]
     assert "franquicia" in by_name["seguros"]["subcommands"]
     assert "amortizar" in by_name["hipoteca"]["subcommands"]
+
+
+def test_round2_describe_unquoted_subcommands_years_hint_and_fuel_exit2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    # describe sin comillas para subcomandos anidados y ayuda directa de subcomando.
+    for args, expected_cmd in [
+        (["describe", "gas", "calefaccion", "--json", "--compact"], "gas calefaccion"),
+        (["describe", "seguros", "franquicia", "--json", "--compact"], "seguros franquicia"),
+        (["describe", "ruta", "cerca", "--json", "--compact"], "ruta cerca"),
+        (["describe", "hipoteca", "amortizar", "--json", "--compact"], "hipoteca"),
+    ]:
+        res = runner.invoke(app, args)
+        assert res.exit_code == 0, f"args={args} out={res.output}"
+        assert json.loads(res.stdout)["command"] == expected_cmd
+
+    r_ayuda = runner.invoke(app, ["ayuda", "gas", "calefaccion"])
+    assert r_ayuda.exit_code == 0, r_ayuda.output
+    assert "--m2" in r_ayuda.stdout
+
+    # --anos 20 se convierte a --plazo-meses 240 en suggested_command.
+    r_anos = runner.invoke(
+        app,
+        ["hipoteca", "amortizar", "--capital", "150000", "--anos", "20", "--json"],
+    )
+    assert r_anos.exit_code == 2
+    err_anos = json.loads(r_anos.output)["error"]
+    assert "--plazo-meses 240" in err_anos["suggested_command"]
+
+    # Carburante inválido devuelve exit 2 VALIDATION_ERROR.
+    r_kero = runner.invoke(
+        app,
+        ["ruta", "cerca", "Palencia", "--carburante", "keroseno", "--json", "--no-input"],
+    )
+    assert r_kero.exit_code == 2
+    err_kero = json.loads(r_kero.output)["error"]
+    assert err_kero["code"] == "VALIDATION_ERROR"
+
+    # Click 8.5 'Got unexpected extra argument(s)' traducido al español.
+    r_extra = runner.invoke(app, ["informe", "extra_foo", "--json"])
+    assert r_extra.exit_code == 2
+    err_extra = json.loads(r_extra.output)["error"]
+    assert "extra" in err_extra["message"].lower()
+    assert "Got unexpected" not in err_extra["message"]
+
+    # MCP demo warning en optimize_fuel_route y nunca "None" como string en facts.
+    async def _run_mcp() -> None:
+        server = create_mcp_server()
+        r_demo = await server.call_tool(
+            "optimize_fuel_route",
+            {"demo": True, "fuel_type": "gasoil"},
+        )
+        assert not r_demo.is_error
+        body = json.loads(r_demo.content[0].text)
+        assert any("Modo demo activo" in w for w in body["warnings"])
+        assert body["facts"].get("per_trip_savings_eur") != "None"
+
+    asyncio.run(_run_mcp())
