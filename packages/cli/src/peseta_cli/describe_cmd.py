@@ -144,6 +144,16 @@ def _has_persisted_profile_readonly() -> bool:
         return True
 
 
+_COMMAND_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
+    "gas": ("calefaccion",),
+    "ruta": ("cerca",),
+    "seguros": ("franquicia", "comparar", "baja"),
+    "hipoteca": ("bonificaciones", "amortizar", "cambiar"),
+    "perfil": ("mostrar", "configurar", "reset"),
+    "mcp": ("serve", "config"),
+}
+
+
 def build_describe_index_json_fast(version: str, *, compact: bool = False) -> str:
     """Genera el JSON de `peseta describe --json` en stdlib cuando no hay perfil personalizado."""
     import json
@@ -157,6 +167,7 @@ def build_describe_index_json_fast(version: str, *, compact: bool = False) -> st
             "name": spec.name,
             "panel": spec.panel,
             "summary": spec.summary,
+            "subcommands": list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
             "legacy_aliases": list(spec.legacy_aliases),
             "supports_json": spec.name != "ayuda",
         }
@@ -195,6 +206,7 @@ def build_describe_index(version: str) -> DescribeIndexResponse:
             name=spec.name,
             panel=spec.panel,
             summary=spec.summary,
+            subcommands=list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
             legacy_aliases=list(spec.legacy_aliases),
             supports_json=spec.name != "ayuda",
         )
@@ -315,6 +327,7 @@ def build_describe_command(
         version=version,
         command=spec.name,
         panel=spec.panel,
+        subcommands=list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
         legacy_aliases=list(spec.legacy_aliases),
         summary=spec.summary,
         description=spec.description,

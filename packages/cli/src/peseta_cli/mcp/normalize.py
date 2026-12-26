@@ -96,6 +96,8 @@ _TERRITORY_ALIASES: dict[str, str] = {
     "peninsula": "peninsula",
     "peninsular": "peninsula",
     "espeninsula": "peninsula",
+    "peninsulabaleares": "peninsula",
+    "peninsulaybaleares": "peninsula",
     "baleares": "baleares",
     "illesbalears": "baleares",
     "islasbaleares": "baleares",
@@ -426,13 +428,47 @@ def normalize_brands(
     return out or None
 
 
-def normalize_brand_discounts(
-    raw: list[str] | str | None,
-) -> list[str] | None:
-    """Acepta descuentos como lista o cadena separada por comas normalizando alias de marca."""
+_BOOL_TRUE_VALUES: frozenset[str] = frozenset({"true", "si", "yes", "y", "1", "on", "verdadero"})
+_BOOL_FALSE_VALUES: frozenset[str] = frozenset({"false", "no", "n", "0", "off", "falso"})
+
+
+def normalize_bool(raw: Any, *, field: str) -> bool | None:
+    """Convierte booleanos o strings relajados ('si', 'sí', 'true', 'no', '0') a bool."""
     if raw is None:
         return None
-    entries = [raw] if isinstance(raw, str) else list(raw)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        key = _strip_accents_lower(raw)
+        if not key:
+            return None
+        if key in _BOOL_TRUE_VALUES:
+            return True
+        if key in _BOOL_FALSE_VALUES:
+            return False
+    raise McpInputValidationError(
+        field=field,
+        value=raw,
+        message=f"Valor booleano no válido en '{field}': {raw!r}.",
+        allowed_values=["true", "false"],
+        hint="Usa true/false o 'si'/'no'.",
+    )
+
+
+def normalize_brand_discounts(
+    raw: dict[str, Any] | list[str] | str | None,
+) -> list[str] | None:
+    """Acepta descuentos como dict, lista o cadena separada por comas normalizando alias."""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        entries = [f"{k}:{v}" for k, v in raw.items() if str(k).strip()]
+    elif isinstance(raw, str):
+        entries = [raw]
+    else:
+        entries = list(raw)
     tokens: list[str] = []
     for entry in entries:
         # Preserva comas decimales europeas como 'cepsa:0,10,repsol:0,05' o 'e.leclerc:0,05'.

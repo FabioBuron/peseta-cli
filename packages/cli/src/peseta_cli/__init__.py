@@ -10,16 +10,16 @@ __all__ = ["__version__", "main"]
 
 
 def _is_fast_describe_index_argv(argv: list[str]) -> tuple[bool, bool]:
-    """Devuelve (es_fast_path, compact) para `peseta describe --json [--compact] [--no-color]`."""
-    if not argv or argv[0] != "describe":
+    """Devuelve (es_fast_path, compact) para `peseta [--json] describe [--json] [--compact]`."""
+    if not argv:
         return False, False
-    rest = argv[1:]
-    if "--json" not in rest:
+    allowed_flags = {"--json", "--compact", "--no-color", "--no-input"}
+    non_flags = [arg for arg in argv if arg not in allowed_flags]
+    if non_flags != ["describe"]:
         return False, False
-    allowed = {"--json", "--compact", "--no-color", "--no-input"}
-    if not all(arg in allowed for arg in rest):
+    if "--json" not in argv:
         return False, False
-    return True, "--compact" in rest
+    return True, "--compact" in argv
 
 
 def main() -> None:
