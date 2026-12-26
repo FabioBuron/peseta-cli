@@ -52,7 +52,7 @@ Copia y pega este prompt en cualquier agente con acceso a terminal:
 
 ```text
 Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España en local.
-- Ejecuta los comandos en silencio con `--json --no-input` (consulta `uvx peseta describe --json` solo la primera vez si necesitas flags).
+- Ejecuta los comandos en silencio con `--json --no-input` (consulta `uvx peseta describe --json` o `uvx peseta describe <cmd> --json --compact` si necesitas flags).
 - Si te paso un enlace de Google Maps (`maps.app.goo.gl` o largo), pásalo tal cual a `peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo tiene destino): `peseta` lo resuelve y elimina direcciones privadas en local.
 - Nunca inventes precios, tarifas ni gasolineras: responde solo con la salida de `peseta`. Si falla una fuente, dime el error exacto.
 - No me pidas DNI, IBAN, CUPS ni direcciones. Confirma solo que estás listo y pregúntame qué calculamos.

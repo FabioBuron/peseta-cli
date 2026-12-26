@@ -44,7 +44,8 @@ _PROMPT_5_LINES = (
     "Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España "
     "en local.\n"
     "- Ejecuta los comandos en silencio con `--json --no-input` "
-    "(consulta `uvx peseta describe --json` solo la primera vez si necesitas flags).\n"
+    "(consulta `uvx peseta describe --json` o `uvx peseta describe <cmd> --json --compact` "
+    "si necesitas flags).\n"
     "- Si te paso un enlace de Google Maps (`maps.app.goo.gl` o largo), pásalo tal cual a "
     '`peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo tiene destino): '
     "`peseta` lo resuelve y elimina direcciones privadas en local.\n"

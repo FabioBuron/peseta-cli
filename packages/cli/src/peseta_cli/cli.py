@@ -20,6 +20,149 @@ _NO_COLOR_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _NO_INPUT_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "peseta_no_input", default=False
 )
+_JSON_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "peseta_json_output", default=False
+)
+
+
+def _json_enabled(local_flag: bool = False) -> bool:
+    """Devuelve True si --json se indicó en cualquier posición de la invocación."""
+    return local_flag or _JSON_CTX.get()
+
+
+_LARGE_UNIT_NUMERIC_TOKENS: tuple[str, ...] = (
+    "capital",
+    "importe",
+    "coste",
+    "valor",
+    "prima",
+    "franquicia",
+    "kwh",
+    "penalizacion",
+    "tasacion",
+    "otros_gastos",
+    "m2",
+    "superficie",
+    "demanda",
+    "ingresos",
+    "deposito",
+    "litros",
+    "autonomia",
+    "km",
+)
+
+
+def _normalize_spanish_numeric_str(raw: str, *, param_name: str, is_int: bool) -> str:
+    """Normaliza decimales/miles españoles ('50,25', '180.000', '1.234,56', '3,2%') en CLI."""
+    import re
+
+    text = raw.strip()
+    if not text:
+        return text
+    has_currency = bool(re.search(r"(?:€|eur\b)", text, re.IGNORECASE))
+    text = re.sub(r"\s*(?:€|eur|%)\s*$", "", text, flags=re.IGNORECASE).strip()
+    compact = text.replace(" ", "").replace("\u00a0", "")
+    if "," in compact and "." in compact:
+        if compact.rfind(",") > compact.rfind("."):
+            compact = compact.replace(".", "").replace(",", ".")
+        else:
+            compact = compact.replace(",", "")
+    elif re.fullmatch(r"-?\d{1,3}(?:\.\d{3}){2,}", compact) or (
+        re.fullmatch(r"-?\d{1,3}\.\d{3}", compact)
+        and (
+            is_int
+            or has_currency
+            or any(tok in param_name.lower() for tok in _LARGE_UNIT_NUMERIC_TOKENS)
+        )
+    ):
+        compact = compact.replace(".", "")
+    elif "," in compact and "." not in compact:
+        compact = compact.replace(",", ".")
+    return compact
+
+
+def _unwrap_numeric_annotation(annotation: Any) -> tuple[bool, bool]:
+    """Devuelve (es_numerico, es_entero) para anotaciones Decimal/float/int (sin bool)."""
+    import types
+    from typing import Union, get_args, get_origin
+
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        for arg in get_args(annotation):
+            if arg is type(None):
+                continue
+            is_num, is_int = _unwrap_numeric_annotation(arg)
+            if is_num:
+                return True, is_int
+        return False, False
+    if annotation is bool:
+        return False, False
+    if annotation is int:
+        return True, True
+    if annotation is Decimal or annotation is float:
+        return True, False
+    return False, False
+
+
+def _install_cli_ergonomics(root_group: TyperGroup) -> None:
+    """Instala normalización numérica española e inyección global --json (lazy, 1 sola vez)."""
+    import functools
+
+    if getattr(root_group, "_peseta_ergonomics_installed", False):
+        return
+
+    def _visit(cmd: Any) -> None:
+        for param in getattr(cmd, "params", ()):
+            td = getattr(param, "type_descriptor", None)
+            if td is None:
+                continue
+            is_num, is_int = _unwrap_numeric_annotation(getattr(td, "annotation", None))
+            if not is_num or getattr(param, "_peseta_es_num_wrapped", False):
+                continue
+            orig_process = param.process_value
+            p_name = param.name or ""
+
+            def _make_wrapper(orig: Any, pname: str, is_integer: bool) -> Any:
+                def _wrapped_process(ctx: Any, value: Any) -> Any:
+                    if isinstance(value, str):
+                        value = _normalize_spanish_numeric_str(
+                            value, param_name=pname, is_int=is_integer
+                        )
+                    elif isinstance(value, (list, tuple)):
+                        items = [
+                            _normalize_spanish_numeric_str(v, param_name=pname, is_int=is_integer)
+                            if isinstance(v, str)
+                            else v
+                            for v in value
+                        ]
+                        value = tuple(items) if isinstance(value, tuple) else items
+                    return orig(ctx, value)
+
+                return _wrapped_process
+
+            param.process_value = _make_wrapper(orig_process, p_name, is_int)
+            param._peseta_es_num_wrapped = True
+
+        cb = getattr(cmd, "callback", None)
+        has_json_param = any(getattr(p, "name", None) == "json_output" for p in cmd.params)
+        if cb is not None and has_json_param and not getattr(cb, "_peseta_json_wrapped", False):
+
+            @functools.wraps(cb)
+            def _wrapped_cb(*args: Any, _orig_cb: Any = cb, **kwargs: Any) -> Any:
+                if _JSON_CTX.get():
+                    kwargs["json_output"] = True
+                return _orig_cb(*args, **kwargs)
+
+            _wrapped_cb._peseta_json_wrapped = True  # type: ignore[attr-defined]
+            cmd.callback = _wrapped_cb
+
+        subcmds = getattr(cmd, "commands", None)
+        if isinstance(subcmds, dict):
+            for sub in subcmds.values():
+                _visit(sub)
+
+    _visit(root_group)
+    cast("Any", root_group)._peseta_ergonomics_installed = True
 
 
 def no_color_enabled() -> bool:
@@ -185,8 +328,76 @@ def _collect_visible_options(ctx: Any) -> list[str]:
     return list(dict.fromkeys(opts))
 
 
-def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tuple[str, str]:
-    """Traduce errores Click/Typer al español con sugerencias difusas."""
+_SEMANTIC_FLAG_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "--anos": ("--plazo-meses",),
+    "--años": ("--plazo-meses",),
+    "--plazo": ("--plazo-meses",),
+    "--plazo-anos": ("--plazo-meses",),
+    "--p1": ("--potencia-p1",),
+    "--p2": ("--potencia-p2",),
+    "--combustible": ("--carburante",),
+    "--fuel": ("--carburante",),
+    "--deposito": ("--deposito-litros", "--litros"),
+    "--tanque": ("--deposito-litros", "--litros"),
+    "--sin-peaje": ("--sin-peajes",),
+    "--evitar-peajes": ("--sin-peajes",),
+    "--ev-kwh": ("--kwh-ev-mes",),
+    "--ev-mes": ("--kwh-ev-mes",),
+    "--solar": ("--placas-kwp",),
+    "--kwp": ("--placas-kwp",),
+    "--precio-actual": ("--importe-actual",),
+    "--cuota-actual": ("--importe-actual",),
+    "--gasto-actual": ("--importe-actual",),
+    "--permanencia": ("--meses-permanencia",),
+    "--multa": ("--penalizacion-baja",),
+    "--penalizacion": ("--penalizacion-baja",),
+}
+
+_SEMANTIC_SUBCOMMAND_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "amortizacion": ("amortizar",),
+    "cambio": ("cambiar",),
+    "subrogacion": ("cambiar",),
+    "gasolineras": ("cerca",),
+    "calefacción": ("calefaccion",),
+    "descuento": ("franquicia",),
+    "deducible": ("franquicia",),
+}
+
+
+def _build_suggested_command(
+    raw_argv: list[str] | None,
+    *,
+    bad_token: str,
+    replacement: str,
+) -> str | None:
+    if not raw_argv:
+        return None
+    from peseta_core.privacy import redact_pii
+
+    replaced = False
+    out_tokens: list[str] = []
+    for tok in raw_argv:
+        if not replaced and tok == bad_token:
+            out_tokens.append(replacement)
+            replaced = True
+        elif not replaced and tok.startswith(f"{bad_token}="):
+            out_tokens.append(f"{replacement}={tok.split('=', 1)[1]}")
+            replaced = True
+        else:
+            out_tokens.append(tok)
+    if not replaced:
+        return None
+    cmd = "peseta " + " ".join(out_tokens)
+    return redact_pii(cmd).redacted_text[:240]
+
+
+def _localize_click_error(
+    exc: ClickException,
+    *,
+    root_group: TyperGroup,
+    raw_argv: list[str] | None = None,
+) -> tuple[str, str, str | None]:
+    """Traduce errores Click/Typer al español con sugerencias semánticas y comando listo."""
     import difflib
     import re
 
@@ -194,16 +405,41 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
     raw = exc.format_message().strip()
     ctx = getattr(exc, "ctx", None)
 
+    def _suggest_option(bad_opt: str) -> str | None:
+        visible = _collect_visible_options(ctx)
+        for candidate in _SEMANTIC_FLAG_SUGGESTIONS.get(bad_opt.lower(), ()):
+            if candidate in visible:
+                return candidate
+        if len(bad_opt) >= 5:
+            matches = difflib.get_close_matches(bad_opt, visible, n=1, cutoff=0.65)
+            if matches:
+                return matches[0]
+        return None
+
+    def _suggest_command(bad_cmd: str) -> str | None:
+        visible = _collect_visible_commands(ctx, root_group)
+        for candidate in _SEMANTIC_SUBCOMMAND_SUGGESTIONS.get(bad_cmd.lower(), ()):
+            if candidate in visible:
+                return candidate
+        if len(bad_cmd) >= 4:
+            matches = difflib.get_close_matches(bad_cmd, visible, n=1, cutoff=0.65)
+            if matches:
+                return matches[0]
+        return None
+
     if isinstance(exc, NoSuchOption):
         bad_opt = exc.option_name
-        possibilities = list(getattr(exc, "possibilities", None) or [])
-        if not possibilities:
-            candidates = _collect_visible_options(ctx)
-            possibilities = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
+        sug_opt = _suggest_option(bad_opt)
         msg = f"Opción desconocida: {bad_opt}."
-        if possibilities:
-            return msg, f"¿Quisiste decir '{possibilities[0]}'?"
-        return msg, default_hint
+        if sug_opt:
+            suggested_cmd = _build_suggested_command(
+                raw_argv, bad_token=bad_opt, replacement=sug_opt
+            )
+            hint = f"¿Quisiste decir '{sug_opt}'?"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
     m_cmd = re.match(
         r"^No such command ['\"]([^'\"]+)['\"]\.?(?:\s+Did you mean ['\"]([^'\"]+)['\"]\?)?",
@@ -211,48 +447,50 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
     )
     if m_cmd:
         bad_cmd = m_cmd.group(1)
-        sug_cmd = m_cmd.group(2)
-        if not sug_cmd:
-            candidates = _collect_visible_commands(ctx, root_group)
-            matches = difflib.get_close_matches(bad_cmd, candidates, n=1, cutoff=0.5)
-            sug_cmd = matches[0] if matches else None
+        sug_cmd = _suggest_command(bad_cmd) or m_cmd.group(2)
         msg = f"Comando desconocido: '{bad_cmd}'."
         if sug_cmd:
-            return msg, f"¿Quisiste decir '{sug_cmd}'?"
-        return msg, default_hint
+            suggested_cmd = _build_suggested_command(
+                raw_argv, bad_token=bad_cmd, replacement=sug_cmd
+            )
+            hint = f"¿Quisiste decir '{sug_cmd}'?"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
     m_miss_arg = re.match(r"^Missing argument ['\"]([^'\"]+)['\"]\.?$", raw)
     if m_miss_arg:
-        return f"Falta el argumento obligatorio '{m_miss_arg.group(1)}'.", default_hint
+        return f"Falta el argumento obligatorio '{m_miss_arg.group(1)}'.", default_hint, None
 
     m_miss_opt = re.match(r"^Missing option (.+?)\.?$", raw)
     if m_miss_opt:
-        return f"Falta la opción obligatoria {m_miss_opt.group(1)}.", default_hint
+        return f"Falta la opción obligatoria {m_miss_opt.group(1)}.", default_hint, None
 
     m_req_n = re.match(r"^Option '([^']+)' requires (\d+) arguments?\.?$", raw)
     if m_req_n:
         count = int(m_req_n.group(2))
         noun = "argumento" if count == 1 else "argumentos"
-        return f"La opción '{m_req_n.group(1)}' requiere {count} {noun}.", default_hint
+        return f"La opción '{m_req_n.group(1)}' requiere {count} {noun}.", default_hint, None
 
     m_req_1 = re.match(r"^Option '([^']+)' requires an argument\.?$", raw)
     if m_req_1:
-        return f"La opción '{m_req_1.group(1)}' requiere un argumento.", default_hint
+        return f"La opción '{m_req_1.group(1)}' requiere un argumento.", default_hint, None
 
     m_notake = re.match(r"^Option '([^']+)' does not take a value\.?$", raw)
     if m_notake:
-        return f"La opción '{m_notake.group(1)}' no admite ningún valor.", default_hint
+        return f"La opción '{m_notake.group(1)}' no admite ningún valor.", default_hint, None
 
     m_inv_for = re.match(r"^Invalid value for ([^:]+):\s*(.+)$", raw)
     if m_inv_for:
         param_lbl = m_inv_for.group(1).strip()
         detail_es = _translate_detail_es(m_inv_for.group(2))
-        return f"Valor no válido para {param_lbl}: {detail_es}", default_hint
+        return f"Valor no válido para {param_lbl}: {detail_es}", default_hint, None
 
     m_inv = re.match(r"^Invalid value:\s*(.+)$", raw)
     if m_inv:
         detail_es = _translate_detail_es(m_inv.group(1))
-        return f"Valor no válido: {detail_es}", default_hint
+        return f"Valor no válido: {detail_es}", default_hint, None
 
     m_extra = re.match(r"^Got unexpected extra arguments? \((.+)\)$", raw)
     if m_extra:
@@ -260,22 +498,24 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
         label = (
             "Argumentos extra inesperados" if " " in extra_args else "Argumento extra inesperado"
         )
-        return f"{label}: {extra_args}.", default_hint
+        return f"{label}: {extra_args}.", default_hint, None
 
     m_opt_ctx = re.match(r"^No such option:\s*(\S+)(?:\s+Did you mean\s+(.+)\?)?$", raw)
     if m_opt_ctx:
         bad_opt = m_opt_ctx.group(1)
-        sug = m_opt_ctx.group(2)
-        if not sug:
-            candidates = _collect_visible_options(ctx)
-            matches = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
-            sug = matches[0] if matches else None
+        sug = _suggest_option(bad_opt) or (
+            m_opt_ctx.group(2).strip() if m_opt_ctx.group(2) else None
+        )
         msg = f"Opción desconocida: {bad_opt}."
         if sug:
-            return msg, f"¿Quisiste decir '{sug.strip()}'?"
-        return msg, default_hint
+            suggested_cmd = _build_suggested_command(raw_argv, bad_token=bad_opt, replacement=sug)
+            hint = f"¿Quisiste decir '{sug}'?"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
-    return _translate_detail_es(raw), default_hint
+    return _translate_detail_es(raw), default_hint, None
 
 
 class _PesetaRootGroup(TyperGroup):
@@ -330,19 +570,26 @@ class _PesetaRootGroup(TyperGroup):
         windows_expand_args: bool = True,
         **extra: Any,
     ) -> Any:
+        _install_cli_ergonomics(self)
         argv = list(args) if args is not None else sys.argv[1:]
+        original_argv = list(argv)
         sep_idx = argv.index("--") if "--" in argv else len(argv)
         head_argv = argv[:sep_idx]
         tail_argv = argv[sep_idx:]
         no_color_flag = "--no-color" in head_argv
         no_input_flag = "--no-input" in head_argv
-        if no_color_flag or no_input_flag:
-            head_argv = [item for item in head_argv if item not in {"--no-color", "--no-input"}]
+        has_json = "--json" in head_argv
+        has_command_token = any(not tok.startswith("-") for tok in head_argv)
+        strip_flags = {"--no-color", "--no-input"}
+        if has_json and has_command_token:
+            strip_flags.add("--json")
+        if any(flag in head_argv for flag in strip_flags):
+            head_argv = [item for item in head_argv if item not in strip_flags]
             argv = [*head_argv, *tail_argv]
             args = argv
-        has_json = "--json" in head_argv
         color_token = _NO_COLOR_CTX.set(True) if no_color_flag else None
         input_token = _NO_INPUT_CTX.set(True) if no_input_flag else None
+        json_token = _JSON_CTX.set(True) if has_json else None
         try:
             if standalone_mode:
                 try:
@@ -376,17 +623,20 @@ class _PesetaRootGroup(TyperGroup):
                     exc.show()
                     sys.exit(exc.exit_code)
                 except ClickException as exc:
-                    msg_es, hint_es = _localize_click_error(exc, root_group=self)
+                    msg_es, hint_es, suggested_cmd = _localize_click_error(
+                        exc, root_group=self, raw_argv=original_argv
+                    )
                     if has_json:
                         import json
 
-                        err_payload = {
-                            "error": {
-                                "code": "VALIDATION_ERROR",
-                                "message": msg_es,
-                                "hint": hint_es,
-                            }
+                        err_obj: dict[str, Any] = {
+                            "code": "VALIDATION_ERROR",
+                            "message": msg_es,
+                            "hint": hint_es,
                         }
+                        if suggested_cmd:
+                            err_obj["suggested_command"] = suggested_cmd
+                        err_payload = {"error": err_obj}
                         sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
                     else:
                         sys.stderr.write(f"Error: {msg_es}\n")
@@ -406,6 +656,8 @@ class _PesetaRootGroup(TyperGroup):
                 _NO_COLOR_CTX.reset(color_token)
             if input_token is not None:
                 _NO_INPUT_CTX.reset(input_token)
+            if json_token is not None:
+                _JSON_CTX.reset(json_token)
 
 
 class _PesetaHelpCommand(TyperCommand):
@@ -623,6 +875,7 @@ def _fail(
     cause: Exception | None = None,
 ) -> NoReturn:
     """Emite error estructurado en stderr (JSON si --json) garantizando stdout vacío."""
+    json_output = _json_enabled(json_output)
     if json_output:
         import json
 
@@ -2270,11 +2523,16 @@ def _execute_fuel(
             json_output=json_output,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        err_hint = (
+            "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
+            if "Tipo de combustible no soportado" in str(exc)
+            else "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
+        )
         _fail(
             f"Error optimizando carburante en ruta: {exc}",
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
-            hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
+            hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
             cause=exc,
@@ -3252,11 +3510,16 @@ def ruta_cerca_command(
             cause=exc,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        err_hint = (
+            "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
+            if "Tipo de combustible no soportado" in str(exc)
+            else "Prueba a ampliar --radio-km, relajar filtros o usar --demo."
+        )
         _fail(
             f"Error buscando gasolineras cercanas: {exc}",
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
-            hint="Prueba a ampliar --radio-km, relajar filtros o usar --demo.",
+            hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
             cause=exc,

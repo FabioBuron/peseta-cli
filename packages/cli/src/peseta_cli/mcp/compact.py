@@ -79,8 +79,32 @@ def clean_mcp_texts(items: list[str], *, limit: int | None = None) -> list[str]:
     return dedupe_texts([rewrite_cli_flags_for_mcp(raw) for raw in items], limit=limit)
 
 
-def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Compacta JSON Schema Draft 2020-12 eliminando anyOf redundantes y default:null."""
+_SCALAR_TYPE_PRECEDENCE: tuple[str, ...] = (
+    "array",
+    "object",
+    "boolean",
+    "integer",
+    "number",
+    "string",
+)
+
+
+def _collapse_to_scalar_type(types: list[str]) -> str | list[str]:
+    non_null = [t for t in types if t != "null"]
+    if not non_null:
+        return types[0] if types else "string"
+    for preferred in _SCALAR_TYPE_PRECEDENCE:
+        if preferred in non_null:
+            return preferred
+    return non_null[0]
+
+
+def compact_json_schema(
+    schema: dict[str, Any],
+    *,
+    open_weight_scalar_types: bool = False,
+) -> dict[str, Any]:
+    """Compacta JSON Schema Draft 2020-12 eliminando anyOf redundantes, $defs y default:null."""
     if not isinstance(schema, dict):
         return schema
 
@@ -90,11 +114,19 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "additionalProperties" and value is False:
             continue
+        if open_weight_scalar_types and key == "$defs":
+            continue
         if key == "properties" and isinstance(value, dict):
-            out[key] = {k: compact_json_schema(v) for k, v in value.items()}
+            out[key] = {
+                k: compact_json_schema(v, open_weight_scalar_types=open_weight_scalar_types)
+                for k, v in value.items()
+            }
             continue
         if key == "items" and isinstance(value, dict):
-            out[key] = compact_json_schema(value)
+            out[key] = compact_json_schema(value, open_weight_scalar_types=open_weight_scalar_types)
+            continue
+        if key == "type" and open_weight_scalar_types and isinstance(value, list):
+            out[key] = _collapse_to_scalar_type([str(t) for t in value])
             continue
         if key == "anyOf" and isinstance(value, list):
             types: list[str] = []
@@ -115,7 +147,10 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
                     if extra_k not in branch:
                         continue
                     extra_v = (
-                        compact_json_schema(branch[extra_k])
+                        compact_json_schema(
+                            branch[extra_k],
+                            open_weight_scalar_types=open_weight_scalar_types,
+                        )
                         if isinstance(branch[extra_k], dict)
                         else branch[extra_k]
                     )
@@ -126,12 +161,24 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
                 if not can_collapse:
                     break
             if can_collapse and types:
-                out["type"] = types if len(types) > 1 else types[0]
+                if open_weight_scalar_types:
+                    out["type"] = _collapse_to_scalar_type(types)
+                else:
+                    out["type"] = types if len(types) > 1 else types[0]
                 out.update(merged_extras)
                 continue
-            out[key] = [compact_json_schema(b) if isinstance(b, dict) else b for b in value]
+            out[key] = [
+                compact_json_schema(b, open_weight_scalar_types=open_weight_scalar_types)
+                if isinstance(b, dict)
+                else b
+                for b in value
+            ]
             continue
-        out[key] = compact_json_schema(value) if isinstance(value, dict) else value
+        out[key] = (
+            compact_json_schema(value, open_weight_scalar_types=open_weight_scalar_types)
+            if isinstance(value, dict)
+            else value
+        )
     return out
 
 
@@ -597,10 +644,18 @@ def summarize_telco(out: Any) -> str:
         if out.catalog_source == "curated_fallback" and not out.degraded_mode
         else out.source
     )
+    ca = getattr(out, "commitment_analysis", None)
+    perm_note = ""
+    if ca is not None:
+        be_txt = f"{ca.break_even_months} m" if ca.break_even_months is not None else "n/d"
+        perm_note = (
+            f" Permanencia: {ca.recommendation} (break-even {be_txt}, "
+            f"ventaja neta {ca.net_advantage_switch_now_vs_wait_eur:+.2f} EUR frente a esperar)."
+        )
     return (
         f"Telco{deg}: #1 {best.strategy_label} ({ops}) "
         f"{best.definitive_monthly_eur:.2f} EUR/mes "
-        f"({best.definitive_annual_eur:.2f} EUR/año{sav}). "
+        f"({best.definitive_annual_eur:.2f} EUR/año{sav}).{perm_note} "
         f"Fuente: {src_note}."
     )
 
@@ -654,10 +709,14 @@ def summarize_mortgage_switch(res: Any) -> str:
 def summarize_report(report: Any) -> str:
     """Resumen en español del informe ejecutivo."""
     partial = " (parcial)" if report.is_partial else ""
+    route_sav = getattr(report, "fuel_route_savings_eur", None)
+    route_note = ""
+    if route_sav is not None and route_sav > 0:
+        route_note = f" Ahorro puntual ruta (no anualizado): {route_sav:.2f} EUR/ruta."
     return (
         f"Informe ejecutivo{partial}: ahorro anual recurrente "
         f"{report.total_annual_savings_eur:.2f} EUR/año "
-        f"({len(report.included_verticals)} verticales incluidas)."
+        f"({len(report.included_verticals)} verticales incluidas).{route_note}"
     )
 
 
