@@ -452,7 +452,7 @@ def test_electricity_preagg_zero_cent_parity_8760h() -> None:
 
 
 def test_compare_tariffs_with_simulations_duplicate_and_empty_offer_id() -> None:
-    """No debe colisionar ni sobrescribir simulaciones/permanencia ante offer_id repetido o vacío."""
+    """Sin colisiones ni sobrescrituras de simulación/permanencia con offer_id repetido o vacío."""
     tariffs = [
         ElectricityTariff(
             offer_id="dup-id",
