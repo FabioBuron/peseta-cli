@@ -11,6 +11,7 @@ if TYPE_CHECKING:
         CnmcGasFetchResult,
         CnmcPublicClient,
     )
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.clients.maps_resolver import resolve_short_maps_url
     from peseta_cli.clients.miteco import (
         MITECO_STATIONS_URL,
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
         chunk_date_range_monthly,
         resolve_ree_geo,
     )
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.clients.vps import VpsClient
 
 _EXPORTS: dict[str, str] = {
     "CnmcElectricityFetchResult": "peseta_cli.clients.cnmc",
@@ -48,8 +49,8 @@ _EXPORTS: dict[str, str] = {
     "chunk_date_range_monthly": "peseta_cli.clients.ree",
     "resolve_ree_geo": "peseta_cli.clients.ree",
     "VpsClient": "peseta_cli.clients.vps",
-    "VpsRateLimitedError": "peseta_cli.clients.vps",
-    "VpsUnavailableError": "peseta_cli.clients.vps",
+    "VpsRateLimitedError": "peseta_cli.clients.errors",
+    "VpsUnavailableError": "peseta_cli.clients.errors",
 }
 
 __all__ = [

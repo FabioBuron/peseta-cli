@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter
 
@@ -22,6 +25,9 @@ from peseta_core.telco import (
     TelcoTariffOffer,
     optimize_telco_bundle,
 )
+
+if TYPE_CHECKING:
+    from peseta_cli.clients.vps import VpsClient
 
 
 def parse_mobile_lines_spec(raw: str | None) -> list[MobileLineRequirement]:
@@ -146,14 +152,18 @@ def run_telco_optimization(
     )
 
     database = db or LocalDatabase()
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
 
-    active_vps: VpsClient | None
-    if isinstance(vps_client, VpsClient):
-        active_vps = vps_client
-    elif offline:
-        active_vps = None
-    else:
+    active_vps: VpsClient | None = None
+    if vps_client is not None:
+        from peseta_cli.clients.vps import VpsClient
+
+        active_vps = vps_client if isinstance(vps_client, VpsClient) else None
+    elif not offline and (
+        os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+    ):
+        from peseta_cli.clients.vps import VpsClient
+
         active_vps = VpsClient.from_env()
 
     offers: list[TelcoTariffOffer] = list(curated.offers)

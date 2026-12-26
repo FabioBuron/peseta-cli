@@ -2,6 +2,28 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.7.2] — 2026-12-26
+
+### Cambiado
+- **Rendimiento core y CLI (15 mejoras verificadas en `docs/BENCHMARKS.md`):**
+  - Proyección de corredor con grid espacial 2D (`1.287,85 ms` → `61,62 ms`, `20,9×`; `~22,6 ms` disperso).
+  - Fuel Multi-Stop DP con arrays densos, poda Pareto + branch-and-bound, ranking por coste neto y propagación de `via_points` a URLs individuales (`56,02 ms` → `13,59 ms`, `4,1×`).
+  - EV Multi-Stop DP con curva DC O(1) por prefijos y poda `min_suffix_price` (`318,97 ms` → `38,93 ms`, `8,2×`).
+  - Pre-agregación eléctrica 8.760 h y pasada única en `compare_tariffs_with_simulations` (`107,63 ms` → `14,46 ms`, `7,4×`, `0,00 €` de diferencia).
+  - Optimizador combinatorio Telco en céntimos enteros con deduplicación ligera (`4,35 ms` / `209 ops/s` → `1,46 ms` / `684 ops/s`, `3,3×`).
+  - Eliminación de cascada ansiosa de imports (`clients/errors.py`, `httpx` lazy, `TYPE_CHECKING`), concurrencia de red segura con `ThreadPoolExecutor(max_workers=2)` y fast-path `peseta describe --json` sin Typer (`284,5 ms` → `51,7 ms`, `5,5×`).
+  - Fast-path del redactor PII con resguardo Unicode (`U+0131`, `U+017F`, `U+212A`) (`assert_no_pii` 15 KB: `9,28 ms` → `3,88 ms`, `2,4×`; PII 2-pasos: `+45,8%` `ops/s`).
+- **Precisión solar CTE 12 meses y batería virtual anual:** para CSV de `< 330` días, proyecta el perfil horario observado (laborable/festivo) sobre las 12 curvas mensuales CTE con tope RD 244/2019 mensual y acumulación anual de batería virtual (`jun7`: `-12,3%` → `-0,2%`, `dec7`: `-35,9%` → `+0,3%` frente a año completo; 8.760 h: `38,12 ms` → `16,98 ms`).
+- **UX CLI/TUI y contexto MCP:** ayuda raíz sin truncamientos `...` y opciones en español, errores de validación en español con sugerencias difusas (`¿Quisiste decir ...?`), hints contextuales en `gas calefaccion`, etiquetas territoriales legibles (`Península/Baleares`, `Canarias`, `Ceuta`, `Melilla`), navegación `[`/`]` en TUI y recorte adicional de payloads MCP `compact` (`tools/list`: `18.665 B`, `MCP demo calls`: `-12,2%`, `telco`: `-44,5%`, `heating`: `-42,9%`, `report`: `-51,4%`).
+- **Suite de benchmarks y aciertos (`scripts/bench_core.py --accuracy --strict-accuracy`):** ampliada a 8 cold-starts CLI, 15 motores core y 7 checks deterministas (`7/7 PASS`).
+- **Bump de versión a `0.7.2`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.7.2,<0.8.0`, `__version__`, `uv.lock`, `packages/core/README.md` y `docs/RELEASE_NOTES_v0.7.2.md`.
+
+### Corregido
+- **Colisión ante `offer_id` duplicado o vacío en `compare_tariffs_with_simulations`:** devuelve la lista alineada por índice junto a `report.comparisons` y conserva la permanencia exacta por oferta sin sobrescrituras.
+- **Redacción PII y truncado en errores de validación MCP:** `detail_level` y enums validados en español sin URLs de `errors.pydantic.dev`, con `redact_pii` y tope de 240 caracteres en `message`/`hint`.
+- **Revisión cruzada patch-blind (`0 P0 / 0 P1`):** resguardo Unicode en `redactor.py` y acumulación anual de excedentes en batería virtual solar proyectada.
+- **QA ciego «simulacro Instinct» (`0 P0 / 0 P1` en Ronda 2 Shell + MCP):** el cliente MITECO respeta `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` y `NO_PROXY` del entorno (manteniendo IPv4 directo sin proxy, recuperando vía espejo GitHub o degradando sin inventar precios), y `--no-input` se acepta globalmente en todos los subcomandos y fast-paths (`describe --json`, `--help`) sin dejar de bloquear la TUI raíz (`exit 2`).
+
 ## [0.7.1] — 2026-12-25
 
 ### Añadido

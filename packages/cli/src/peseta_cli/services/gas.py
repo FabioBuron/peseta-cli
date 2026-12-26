@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -203,7 +206,7 @@ def run_gas_simulation(
             "Debes indicar una URL QR CNMC de gas, archivo .txt/.pdf, --kwh, --m3 o --demo."
         )
 
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.profile import factory_profile_snapshot
@@ -345,9 +348,16 @@ def run_gas_simulation(
     catalog_source: GasCatalogSource = "curated_fallback"
     degraded_mode = False
 
-    active_vps = (
-        vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
-    )
+    if vps_client is not None:
+        active_vps: VpsClient | None = vps_client
+    elif not offline and (
+        os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+    ):
+        from peseta_cli.clients.vps import VpsClient
+
+        active_vps = VpsClient.from_env()
+    else:
+        active_vps = None
     if active_vps is not None and not offline:
         load_local_catalog = False
         try:
@@ -567,7 +577,7 @@ def run_heating_comparison(
     use_profile: bool = True,
 ) -> HeatingComparisonOutput:
     """Compara sistemas de calefacción reutilizando catálogos CNMC/VPS/SQLite sin APIs nuevas."""
-    from peseta_cli.clients.vps import VpsClient, VpsRateLimitedError, VpsUnavailableError
+    from peseta_cli.clients.errors import VpsRateLimitedError, VpsUnavailableError
     from peseta_cli.services.profile import load_profile_readonly
     from peseta_cli.storage.db import LocalDatabase
     from peseta_core.data import load_curated_catalog
@@ -645,36 +655,77 @@ def run_heating_comparison(
         eff_switch = switch_cost_eur
         input_mode = "explicit_kwh" if thermal_demand_kwh is not None else "estimated_cte"
 
-        active_vps = (
-            vps_client if vps_client is not None else (None if offline else VpsClient.from_env())
-        )
+        if vps_client is not None:
+            active_vps: VpsClient | None = vps_client
+        elif not offline and (
+            os.environ.get("PESETA_API_URL", "").strip() or "peseta_cli.clients.vps" in sys.modules
+        ):
+            from peseta_cli.clients.vps import VpsClient
+
+            active_vps = VpsClient.from_env()
+        else:
+            active_vps = None
         if active_vps is not None and not offline:
-            try:
-                snap_id, v_src, v_gas, v_fresh, v_warns = active_vps.get_gas_tariffs()
+            vps_gas_outcome: (
+                tuple[str, GasCatalogSource, list[GasTariff], datetime | None, list[str]]
+                | Exception
+            )
+            vps_elec_outcome: (
+                tuple[str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]]
+                | Exception
+            )
+
+            def _fetch_vps_gas() -> tuple[
+                str, GasCatalogSource, list[GasTariff], datetime | None, list[str]
+            ]:
+                return active_vps.get_gas_tariffs()
+
+            def _fetch_vps_elec() -> tuple[
+                str, CatalogSource, list[ElectricityTariff], datetime | None, list[str]
+            ]:
+                return active_vps.get_electricity_tariffs()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                gas_fut = pool.submit(_fetch_vps_gas)
+                elec_fut = pool.submit(_fetch_vps_elec)
+                try:
+                    vps_gas_outcome = gas_fut.result()
+                except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                    vps_gas_outcome = exc
+                try:
+                    vps_elec_outcome = elec_fut.result()
+                except (VpsRateLimitedError, VpsUnavailableError) as exc:
+                    vps_elec_outcome = exc
+
+            if isinstance(vps_gas_outcome, (VpsRateLimitedError, VpsUnavailableError)):
+                degraded_mode = True
+                extra_warnings.append(
+                    f"VPS no disponible para gas ({vps_gas_outcome}); "
+                    "usando caché local o catálogo curado."
+                )
+            else:
+                snap_id, v_src, v_gas, v_fresh, v_warns = vps_gas_outcome
                 if v_gas:
                     gas_tariffs = v_gas
                     gas_src = v_src
                     source_parts = [f"gas:vps:{v_src}:{snap_id}"]
                     freshness = v_fresh or freshness
                 extra_warnings.extend(v_warns)
-            except (VpsRateLimitedError, VpsUnavailableError) as exc:
+
+            if isinstance(vps_elec_outcome, (VpsRateLimitedError, VpsUnavailableError)):
                 degraded_mode = True
                 extra_warnings.append(
-                    f"VPS no disponible para gas ({exc}); usando caché local o catálogo curado."
+                    f"VPS no disponible para luz ({vps_elec_outcome}); "
+                    "usando caché local o catálogo curado."
                 )
-            try:
-                snap_e, e_src, v_elec, e_fresh, e_warns = active_vps.get_electricity_tariffs()
+            else:
+                snap_e, e_src, v_elec, e_fresh, e_warns = vps_elec_outcome
                 if v_elec:
                     elec_tariffs = v_elec
                     elec_src = e_src
                     elec_part = f"elec:vps:{e_src}:{snap_e}"
                     freshness = e_fresh or freshness
                 extra_warnings.extend(e_warns)
-            except (VpsRateLimitedError, VpsUnavailableError) as exc:
-                degraded_mode = True
-                extra_warnings.append(
-                    f"VPS no disponible para luz ({exc}); usando caché local o catálogo curado."
-                )
         elif offline:
             g_cached = database.get_stale_catalog_cache("gas")
             if g_cached is not None:
@@ -693,8 +744,19 @@ def run_heating_comparison(
         else:
             from peseta_cli.clients.cnmc import CnmcPublicClient
 
-            local_cnmc = cnmc_client or CnmcPublicClient(db=database)
-            cg_res, cg_warns, cg_deg = local_cnmc.fetch_gas_tariffs(offline=False)
+            if cnmc_client is not None:
+                # Cliente inyectado: paraleliza ambas consultas y consolida en orden determinista.
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    cg_fut = pool.submit(cnmc_client.fetch_gas_tariffs, offline=False)
+                    ce_fut = pool.submit(cnmc_client.fetch_electricity_tariffs, offline=False)
+                    cg_res, cg_warns, cg_deg = cg_fut.result()
+                    ce_res, ce_warns, ce_deg = ce_fut.result()
+            else:
+                # Cliente CNMC por defecto: descarga única de ambos catálogos sin contención SQLite.
+                local_cnmc = CnmcPublicClient(db=database)
+                cg_res, cg_warns, cg_deg = local_cnmc.fetch_gas_tariffs(offline=False)
+                ce_res, ce_warns, ce_deg = local_cnmc.fetch_electricity_tariffs(offline=False)
+
             extra_warnings.extend(cg_warns)
             degraded_mode = degraded_mode or cg_deg
             if cg_res is not None and cg_res.tariffs:
@@ -703,7 +765,6 @@ def run_heating_comparison(
                 source_parts = [f"gas:{cg_res.source}"]
                 freshness = cg_res.data_freshness or freshness
 
-            ce_res, ce_warns, ce_deg = local_cnmc.fetch_electricity_tariffs(offline=False)
             extra_warnings.extend(ce_warns)
             degraded_mode = degraded_mode or ce_deg
             if ce_res is not None and ce_res.tariffs:

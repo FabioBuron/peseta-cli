@@ -9,13 +9,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, cast
 
 import typer
-from typer._click.exceptions import ClickException
+from typer._click.exceptions import ClickException, NoArgsIsHelpError, NoSuchOption
 from typer.core import TyperCommand, TyperGroup
 
 from peseta_cli import __version__
 
 _NO_COLOR_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "peseta_no_color", default=False
+)
+_NO_INPUT_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "peseta_no_input", default=False
 )
 
 
@@ -42,7 +45,7 @@ if TYPE_CHECKING:
     from typer._click.core import Context as ClickContext
     from typer._click.core import Parameter as ClickParameter
 
-    from peseta_cli.clients.vps import VpsRateLimitedError
+    from peseta_cli.clients.errors import VpsRateLimitedError
     from peseta_cli.services.electricity import ElectricitySimulationBundle
     from peseta_cli.services.ev_route import EvRouteOptimizationBundle
     from peseta_cli.services.fuel import FuelOptimizationBundle
@@ -69,8 +72,222 @@ def _write_raw_epilog(epilog: str | None, formatter: Any) -> None:
         formatter.write(f"{line}\n")
 
 
+_EN_OPTION_HELP_MAP: dict[str, str] = {
+    "Install completion for the current shell.": "Instala el autocompletado para la shell actual.",
+    "Show completion for the current shell, to copy it or customize the installation.": (
+        "Muestra el script de autocompletado de la shell actual para copiarlo o personalizarlo."
+    ),
+    "Show this message and exit.": "Muestra este mensaje de ayuda y sale.",
+}
+
+_DETAIL_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "Input should be a valid integer, unable to parse string as an integer",
+        "no es un número entero válido.",
+    ),
+    (
+        "Input should be a valid decimal, unable to parse string as a decimal",
+        "no es un número decimal válido.",
+    ),
+    (
+        "Input should be a valid number, unable to parse string as a number",
+        "no es un número válido.",
+    ),
+    ("Input should be a valid decimal", "Debe ser un número decimal válido."),
+    ("Input should be a valid integer", "Debe ser un número entero válido."),
+    ("Input should be a valid number", "Debe ser un número válido."),
+    ("is not a valid integer.", "no es un número entero válido."),
+    ("is not a valid integer", "no es un número entero válido"),
+    ("is not a valid float.", "no es un número decimal válido."),
+    ("is not a valid float", "no es un número decimal válido"),
+    ("is not a valid boolean.", "no es un valor booleano válido."),
+    ("is not a valid boolean", "no es un valor booleano válido"),
+    ("is not a valid choice", "no es una opción válida"),
+    ("is not one of ", "no es uno de los valores permitidos: "),
+    ("does not match the formats", "no coincide con los formatos"),
+)
+
+
+def _translate_detail_es(detail: str) -> str:
+    import re
+
+    text = detail.strip()
+    m_range = re.match(
+        r"^(.+?) is not in the range (.+)\.$",
+        text,
+    )
+    if m_range:
+        return f"{m_range.group(1)} está fuera del rango permitido ({m_range.group(2)})."
+    m_small = re.match(
+        r"^(.+?) is smaller than the minimum valid value (.+)\.$",
+        text,
+    )
+    if m_small:
+        return f"{m_small.group(1)} es menor que el mínimo permitido ({m_small.group(2)})."
+    m_big = re.match(
+        r"^(.+?) is bigger than the maximum valid value (.+)\.$",
+        text,
+    )
+    if m_big:
+        return f"{m_big.group(1)} es mayor que el máximo permitido ({m_big.group(2)})."
+    m_path = re.match(r"^(Path|File|Directory) '(.+)' does not exist\.$", text)
+    if m_path:
+        kind = {"Path": "La ruta", "File": "El archivo", "Directory": "El directorio"}[
+            m_path.group(1)
+        ]
+        return f"{kind} '{m_path.group(2)}' no existe."
+    m_isdir = re.match(r"^File '(.+)' is a directory\.$", text)
+    if m_isdir:
+        return f"La ruta '{m_isdir.group(1)}' es un directorio."
+    m_isfile = re.match(r"^Directory '(.+)' is a file\.$", text)
+    if m_isfile:
+        return f"La ruta '{m_isfile.group(1)}' es un archivo."
+    for en, es in _DETAIL_REPLACEMENTS:
+        if en in text:
+            text = text.replace(en, es)
+    return text
+
+
+def _collect_visible_commands(ctx: Any, fallback_group: TyperGroup) -> list[str]:
+    cmd_obj: Any = getattr(ctx, "command", None) if ctx is not None else fallback_group
+    if (
+        cmd_obj is None
+        or not hasattr(cmd_obj, "list_commands")
+        or not hasattr(cmd_obj, "get_command")
+    ):
+        cmd_obj = fallback_group
+        ctx = None
+    visible: list[str] = []
+    for name in cmd_obj.list_commands(ctx):
+        sub = cmd_obj.get_command(ctx, name)
+        if sub is not None and not getattr(sub, "hidden", False):
+            visible.append(name)
+    return visible
+
+
+def _collect_visible_options(ctx: Any) -> list[str]:
+    if ctx is None or not hasattr(ctx, "command"):
+        return []
+    opts: list[str] = []
+    try:
+        params = ctx.command.get_params(ctx)
+    except Exception:
+        return []
+    for param in params:
+        if getattr(param, "hidden", False):
+            continue
+        for flag in getattr(param, "opts", ()):
+            if isinstance(flag, str) and flag.startswith("-"):
+                opts.append(flag)
+        for flag in getattr(param, "secondary_opts", ()):
+            if isinstance(flag, str) and flag.startswith("-"):
+                opts.append(flag)
+    return list(dict.fromkeys(opts))
+
+
+def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tuple[str, str]:
+    """Traduce errores Click/Typer al español con sugerencias difusas."""
+    import difflib
+    import re
+
+    default_hint = "Usa 'peseta --help', 'peseta ayuda COMANDO' o 'peseta describe COMANDO --json'."
+    raw = exc.format_message().strip()
+    ctx = getattr(exc, "ctx", None)
+
+    if isinstance(exc, NoSuchOption):
+        bad_opt = exc.option_name
+        possibilities = list(getattr(exc, "possibilities", None) or [])
+        if not possibilities:
+            candidates = _collect_visible_options(ctx)
+            possibilities = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
+        msg = f"Opción desconocida: {bad_opt}."
+        if possibilities:
+            return msg, f"¿Quisiste decir '{possibilities[0]}'?"
+        return msg, default_hint
+
+    m_cmd = re.match(
+        r"^No such command ['\"]([^'\"]+)['\"]\.?(?:\s+Did you mean ['\"]([^'\"]+)['\"]\?)?",
+        raw,
+    )
+    if m_cmd:
+        bad_cmd = m_cmd.group(1)
+        sug_cmd = m_cmd.group(2)
+        if not sug_cmd:
+            candidates = _collect_visible_commands(ctx, root_group)
+            matches = difflib.get_close_matches(bad_cmd, candidates, n=1, cutoff=0.5)
+            sug_cmd = matches[0] if matches else None
+        msg = f"Comando desconocido: '{bad_cmd}'."
+        if sug_cmd:
+            return msg, f"¿Quisiste decir '{sug_cmd}'?"
+        return msg, default_hint
+
+    m_miss_arg = re.match(r"^Missing argument ['\"]([^'\"]+)['\"]\.?$", raw)
+    if m_miss_arg:
+        return f"Falta el argumento obligatorio '{m_miss_arg.group(1)}'.", default_hint
+
+    m_miss_opt = re.match(r"^Missing option (.+?)\.?$", raw)
+    if m_miss_opt:
+        return f"Falta la opción obligatoria {m_miss_opt.group(1)}.", default_hint
+
+    m_req_n = re.match(r"^Option '([^']+)' requires (\d+) arguments?\.?$", raw)
+    if m_req_n:
+        count = int(m_req_n.group(2))
+        noun = "argumento" if count == 1 else "argumentos"
+        return f"La opción '{m_req_n.group(1)}' requiere {count} {noun}.", default_hint
+
+    m_req_1 = re.match(r"^Option '([^']+)' requires an argument\.?$", raw)
+    if m_req_1:
+        return f"La opción '{m_req_1.group(1)}' requiere un argumento.", default_hint
+
+    m_notake = re.match(r"^Option '([^']+)' does not take a value\.?$", raw)
+    if m_notake:
+        return f"La opción '{m_notake.group(1)}' no admite ningún valor.", default_hint
+
+    m_inv_for = re.match(r"^Invalid value for ([^:]+):\s*(.+)$", raw)
+    if m_inv_for:
+        param_lbl = m_inv_for.group(1).strip()
+        detail_es = _translate_detail_es(m_inv_for.group(2))
+        return f"Valor no válido para {param_lbl}: {detail_es}", default_hint
+
+    m_inv = re.match(r"^Invalid value:\s*(.+)$", raw)
+    if m_inv:
+        detail_es = _translate_detail_es(m_inv.group(1))
+        return f"Valor no válido: {detail_es}", default_hint
+
+    m_extra = re.match(r"^Got unexpected extra arguments? \((.+)\)$", raw)
+    if m_extra:
+        extra_args = m_extra.group(1).strip()
+        label = (
+            "Argumentos extra inesperados" if " " in extra_args else "Argumento extra inesperado"
+        )
+        return f"{label}: {extra_args}.", default_hint
+
+    m_opt_ctx = re.match(r"^No such option:\s*(\S+)(?:\s+Did you mean\s+(.+)\?)?$", raw)
+    if m_opt_ctx:
+        bad_opt = m_opt_ctx.group(1)
+        sug = m_opt_ctx.group(2)
+        if not sug:
+            candidates = _collect_visible_options(ctx)
+            matches = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
+            sug = matches[0] if matches else None
+        msg = f"Opción desconocida: {bad_opt}."
+        if sug:
+            return msg, f"¿Quisiste decir '{sug.strip()}'?"
+        return msg, default_hint
+
+    return _translate_detail_es(raw), default_hint
+
+
 class _PesetaRootGroup(TyperGroup):
     """Grupo raíz ligero (sin Rich) con paneles ordenados e interceptación JSON."""
+
+    def get_params(self, ctx: "ClickContext") -> list["ClickParameter"]:
+        params = super().get_params(ctx)
+        for param in params:
+            current_help = getattr(param, "help", None)
+            if isinstance(current_help, str) and current_help in _EN_OPTION_HELP_MAP:
+                cast("Any", param).help = _EN_OPTION_HELP_MAP[current_help]
+        return params
 
     def get_help(self, ctx: "ClickContext") -> str:
         from peseta_cli._root_help import ROOT_HELP_EPILOG
@@ -85,7 +302,7 @@ class _PesetaRootGroup(TyperGroup):
             cmd = self.get_command(ctx, subcommand)
             if cmd is None or cmd.hidden:
                 continue
-            help_text = cmd.get_short_help_str(limit=formatter.width)
+            help_text = cmd.get_short_help_str(limit=max(formatter.width, 120))
             panel = getattr(cmd, "rich_help_panel", None)
             if panel in grouped:
                 grouped[panel].append((subcommand, help_text))
@@ -114,15 +331,20 @@ class _PesetaRootGroup(TyperGroup):
         **extra: Any,
     ) -> Any:
         argv = list(args) if args is not None else sys.argv[1:]
-        no_color_flag = "--no-color" in argv
-        if no_color_flag:
-            argv = [item for item in argv if item != "--no-color"]
+        sep_idx = argv.index("--") if "--" in argv else len(argv)
+        head_argv = argv[:sep_idx]
+        tail_argv = argv[sep_idx:]
+        no_color_flag = "--no-color" in head_argv
+        no_input_flag = "--no-input" in head_argv
+        if no_color_flag or no_input_flag:
+            head_argv = [item for item in head_argv if item not in {"--no-color", "--no-input"}]
+            argv = [*head_argv, *tail_argv]
             args = argv
-        token = _NO_COLOR_CTX.set(True) if no_color_flag else None
+        has_json = "--json" in head_argv
+        color_token = _NO_COLOR_CTX.set(True) if no_color_flag else None
+        input_token = _NO_INPUT_CTX.set(True) if no_input_flag else None
         try:
-            if "--json" in argv and standalone_mode:
-                import json
-
+            if standalone_mode:
                 try:
                     rv = super().main(
                         args=args,
@@ -133,26 +355,43 @@ class _PesetaRootGroup(TyperGroup):
                         **extra,
                     )
                     sys.exit(rv if isinstance(rv, int) else 0)
+                except typer.Exit as exc:
+                    sys.exit(exc.exit_code)
                 except typer.Abort:
-                    err_payload = {
-                        "error": {
-                            "code": "ABORTED",
-                            "message": "Ejecución cancelada antes de completar el comando.",
-                            "hint": "Proporciona los argumentos necesarios o usa '--no-input'.",
+                    if has_json:
+                        import json
+
+                        err_payload = {
+                            "error": {
+                                "code": "ABORTED",
+                                "message": "Ejecución cancelada antes de completar el comando.",
+                                "hint": "Proporciona los argumentos necesarios o usa '--no-input'.",
+                            }
                         }
-                    }
-                    sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                        sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                    else:
+                        sys.stderr.write("Error: Ejecución cancelada.\n")
                     sys.exit(1)
+                except NoArgsIsHelpError as exc:
+                    exc.show()
+                    sys.exit(exc.exit_code)
                 except ClickException as exc:
-                    err_payload = {
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "message": exc.format_message(),
-                            "hint": "Usa 'peseta --help', 'peseta ayuda COMANDO' o "
-                            "'peseta describe COMANDO --json'.",
+                    msg_es, hint_es = _localize_click_error(exc, root_group=self)
+                    if has_json:
+                        import json
+
+                        err_payload = {
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": msg_es,
+                                "hint": hint_es,
+                            }
                         }
-                    }
-                    sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                        sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
+                    else:
+                        sys.stderr.write(f"Error: {msg_es}\n")
+                        if hint_es:
+                            sys.stderr.write(f"Sugerencia: {hint_es}\n")
                     sys.exit(exc.exit_code)
             return super().main(
                 args=args,
@@ -163,8 +402,10 @@ class _PesetaRootGroup(TyperGroup):
                 **extra,
             )
         finally:
-            if token is not None:
-                _NO_COLOR_CTX.reset(token)
+            if color_token is not None:
+                _NO_COLOR_CTX.reset(color_token)
+            if input_token is not None:
+                _NO_INPUT_CTX.reset(input_token)
 
 
 class _PesetaHelpCommand(TyperCommand):
@@ -368,7 +609,7 @@ def _stdin_is_tty() -> bool:
 
 def _is_non_interactive(no_input: bool) -> bool:
     """Devuelve True cuando --no-input está activo o stdin no es una terminal TTY."""
-    return no_input or not _stdin_is_tty()
+    return no_input or _NO_INPUT_CTX.get() or not _stdin_is_tty()
 
 
 def _fail(
@@ -653,8 +894,15 @@ def _print_rich_summary(bundle: "ElectricitySimulationBundle") -> None:
     console.print(f"[bold cyan]{bundle.profile_label}[/bold cyan]")
     fresh = out.catalog_updated_at.strftime("%Y-%m-%d") if out.catalog_updated_at else "N/D"
     geo_txt = f" · REE geo_id={out.ree_geo_id}" if out.ree_geo_id is not None else ""
+    _terr_labels = {
+        "PENINSULA_BALEARES": "Baleares" if out.ree_geo_id == 8743 else "Península/Baleares",
+        "CANARIAS": "Canarias",
+        "CEUTA": "Ceuta",
+        "MELILLA": "Melilla",
+    }
+    terr_txt = _terr_labels.get(out.territory, out.territory)
     console.print(
-        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {out.territory}"
+        f"Periodo: {out.start_date} .. {out.end_date} ({out.billing_days} días · {terr_txt}"
         f"{geo_txt}) · Catálogo: [bold]{out.catalog_source}[/bold] ({fresh})"
     )
     console.print(
@@ -1037,7 +1285,7 @@ def _execute_electricity(
             )
 
     from peseta_cli.ai.errors import AiPipelineError
-    from peseta_cli.clients.vps import VpsRateLimitedError
+    from peseta_cli.clients.errors import VpsRateLimitedError
     from peseta_cli.services.electricity import run_electricity_simulation
     from peseta_core.electricity import ElectricityError
     from peseta_core.privacy import PiiLeakError
@@ -1913,7 +2161,7 @@ def _execute_fuel(
             json_output=json_output,
         )
 
-    from peseta_cli.clients.vps import VpsRateLimitedError
+    from peseta_cli.clients.errors import VpsRateLimitedError
     from peseta_cli.services.fuel import run_fuel_optimization
     from peseta_core.fuel import FuelBrandConflictError, FuelError, MapUrlParseError
     from peseta_core.privacy import PiiLeakError
@@ -3384,7 +3632,7 @@ def _execute_gas(
         )
 
     from peseta_cli.ai.errors import AiPipelineError
-    from peseta_cli.clients.vps import VpsRateLimitedError
+    from peseta_cli.clients.errors import VpsRateLimitedError
     from peseta_cli.services.gas import run_gas_simulation
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -3636,11 +3884,25 @@ def gas_calefaccion_command(
             offline=offline,
         )
     except (GasError, InvalidOperation) as exc:
+        msg = str(exc) if isinstance(exc, GasError) else "Valor numérico inválido o fuera de rango."
+        msg_low = msg.lower()
+        if "zona climática" in msg_low or "zona climatica" in msg_low:
+            hint = "Valores permitidos: A, B, C, D o E."
+        elif "aislamiento" in msg_low:
+            hint = "Valores permitidos: bajo, medio o alto (también malo o bueno)."
+        elif "sistema" in msg_low:
+            hint = "Valores permitidos: gas, gasoleo, electrico o aerotermia."
+        elif "territorio" in msg_low:
+            hint = "Valores permitidos: peninsula, baleares, canarias, ceuta o melilla."
+        elif "código postal" in msg_low or "codigo postal" in msg_low:
+            hint = "Indica un código postal español de 5 dígitos (ej. 28013)."
+        else:
+            hint = "Indica '--demanda-kwh-termicos', '--m2' o '--demo'."
         _fail(
-            str(exc) if isinstance(exc, GasError) else "Valor numérico inválido o fuera de rango.",
+            msg,
             code=2,
             error_code="INVALID_HEATING_INPUT",
-            hint="Indica '--demanda-kwh-termicos', '--m2' o '--demo'.",
+            hint=hint,
             json_output=json_output,
             cause=exc,
         )
@@ -4311,7 +4573,7 @@ def telco_command(
 
     from pydantic import ValidationError
 
-    from peseta_cli.clients.vps import VpsRateLimitedError
+    from peseta_cli.clients.errors import VpsRateLimitedError
     from peseta_cli.services.telco import parse_mobile_lines_spec, run_telco_optimization
     from peseta_core.privacy import PiiLeakError
     from peseta_core.telco import (
