@@ -308,7 +308,7 @@ def _collect_visible_commands(ctx: Any, fallback_group: TyperGroup) -> list[str]
     return visible
 
 
-def _collect_visible_options(ctx: Any) -> list[str]:
+def _collect_visible_options(ctx: Any, *, exclude_bool_flags: bool = False) -> list[str]:
     if ctx is None or not hasattr(ctx, "command"):
         return []
     opts: list[str] = []
@@ -319,6 +319,10 @@ def _collect_visible_options(ctx: Any) -> list[str]:
     for param in params:
         if getattr(param, "hidden", False):
             continue
+        if exclude_bool_flags:
+            td = getattr(param, "type_descriptor", None)
+            if getattr(param, "is_flag", False) or getattr(td, "annotation", None) is bool:
+                continue
         for flag in getattr(param, "opts", ()):
             if isinstance(flag, str) and flag.startswith("-"):
                 opts.append(flag)
@@ -335,6 +339,7 @@ _SEMANTIC_FLAG_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "--plazo-anos": ("--plazo-meses",),
     "--p1": ("--potencia-p1",),
     "--p2": ("--potencia-p2",),
+    "--consumo-mensual": ("--kwh",),
     "--combustible": ("--carburante",),
     "--fuel": ("--carburante",),
     "--deposito": ("--deposito-litros", "--litros"),
@@ -349,6 +354,7 @@ _SEMANTIC_FLAG_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "--cuota-actual": ("--importe-actual",),
     "--gasto-actual": ("--importe-actual",),
     "--permanencia": ("--meses-permanencia",),
+    "--permanencia-meses": ("--meses-permanencia",),
     "--multa": ("--penalizacion-baja",),
     "--penalizacion": ("--penalizacion-baja",),
 }
@@ -377,10 +383,21 @@ def _build_suggested_command(
     convert_years_to_months = (
         bad_token.lower() in {"--anos", "--años", "--plazo-anos"} and replacement == "--plazo-meses"
     )
+    import re
+
+    maps_url_re = re.compile(
+        r"(?:maps\.app\.goo\.gl|goo\.gl/maps|(?:www\.|maps\.)?google\.(?:com|es)/maps|"
+        r"maps\.apple\.com|consent\.google\.com)",
+        re.IGNORECASE,
+    )
     replaced = False
     convert_next_year = False
     out_tokens: list[str] = []
     for tok in raw_argv:
+        if maps_url_re.search(tok):
+            out_tokens.append('"<MAPS_URL>"')
+            convert_next_year = False
+            continue
         if convert_next_year:
             convert_next_year = False
             if tok.isdigit() and 1 <= int(tok) <= 60:
@@ -418,13 +435,28 @@ def _localize_click_error(
     raw = exc.format_message().strip()
     ctx = getattr(exc, "ctx", None)
 
+    def _takes_value_in_argv(bad_opt: str) -> bool:
+        if not raw_argv:
+            return False
+        for i, tok in enumerate(raw_argv):
+            if tok.startswith(f"{bad_opt}="):
+                return True
+            if tok == bad_opt and i + 1 < len(raw_argv) and not raw_argv[i + 1].startswith("-"):
+                return True
+        return False
+
     def _suggest_option(bad_opt: str) -> str | None:
-        visible = _collect_visible_options(ctx)
+        all_visible = _collect_visible_options(ctx)
         for candidate in _SEMANTIC_FLAG_SUGGESTIONS.get(bad_opt.lower(), ()):
-            if candidate in visible:
+            if candidate in all_visible:
                 return candidate
         if len(bad_opt) >= 5:
-            matches = difflib.get_close_matches(bad_opt, visible, n=1, cutoff=0.65)
+            candidates = (
+                _collect_visible_options(ctx, exclude_bool_flags=True)
+                if _takes_value_in_argv(bad_opt)
+                else all_visible
+            )
+            matches = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.65)
             if matches:
                 return matches[0]
         return None
@@ -1717,11 +1749,11 @@ def luz_command(
     ] = None,
     potencia_p1: Annotated[
         Decimal | None,
-        typer.Option("--potencia-p1", "--power-p1", help="Potencia contratada P1 (kW)."),
+        typer.Option("--potencia-p1", "--power-p1", "--p1", help="Potencia contratada P1 (kW)."),
     ] = None,
     potencia_p2: Annotated[
         Decimal | None,
-        typer.Option("--potencia-p2", "--power-p2", help="Potencia contratada P2 (kW)."),
+        typer.Option("--potencia-p2", "--power-p2", "--p2", help="Potencia contratada P2 (kW)."),
     ] = None,
     margen_potencia_pct: Annotated[
         Decimal | None,
@@ -2355,6 +2387,8 @@ def _execute_fuel(
             hint="Ejemplo: 'peseta ruta \"Palencia\" \"Madrid\" --json' o 'peseta ayuda ruta'.",
             json_output=json_output,
         )
+    if initial_fuel_pct is not None and tank_liters is None and liters is not None:
+        tank_liters = liters
     if (liters is not None and liters <= Decimal("0")) or (
         consumption is not None and consumption <= Decimal("0")
     ):
@@ -3132,6 +3166,7 @@ def ruta_command(
         bool,
         typer.Option(
             "--sin-peajes",
+            "--evitar-peajes",
             help="Evita autopistas de peaje (Valhalla use_tolls=0) en combustión y --ev.",
         ),
     ] = False,
@@ -4795,6 +4830,8 @@ def telco_command(
         int | None,
         typer.Option(
             "--meses-permanencia",
+            "--permanencia-meses",
+            "--permanencia",
             help="Meses restantes de permanencia (0..60, art. 67 LGTel).",
         ),
     ] = None,
@@ -5191,7 +5228,11 @@ def _print_deductible_summary(res: Any) -> None:
 def seguros_franquicia_command(
     prima_todo_riesgo: Annotated[
         Decimal | None,
-        typer.Option("--prima-todo-riesgo", help="Prima anual todo riesgo sin franquicia (EUR)."),
+        typer.Option(
+            "--prima-todo-riesgo",
+            "--todo-riesgo",
+            help="Prima anual todo riesgo sin franquicia (EUR).",
+        ),
     ] = None,
     prima_franquicia: Annotated[
         Decimal | None,
@@ -5203,7 +5244,11 @@ def seguros_franquicia_command(
     ] = None,
     prima_terceros: Annotated[
         Decimal | None,
-        typer.Option("--prima-terceros", help="Prima anual terceros ampliado opcional (EUR)."),
+        typer.Option(
+            "--prima-terceros",
+            "--terceros",
+            help="Prima anual terceros ampliado opcional (EUR).",
+        ),
     ] = None,
     valor_venal: Annotated[
         Decimal | None,
@@ -6290,6 +6335,7 @@ def configurar_perfil_command(
         bool,
         typer.Option(
             "--sin-peajes",
+            "--evitar-peajes",
             help="Evita peajes por defecto en peseta ruta (combustión y --ev).",
         ),
     ] = False,
@@ -6498,7 +6544,11 @@ def hipoteca_bonificaciones_command(
     ] = None,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses (ej. 300 = 25 años)."),
+        typer.Option(
+            "--plazo-meses",
+            "--meses",
+            help="Plazo restante en meses (ej. 300 = 25 años).",
+        ),
     ] = None,
     tin_sin_bonificar: Annotated[
         Decimal | None,
@@ -6643,7 +6693,7 @@ def hipoteca_amortizar_command(
     ] = None,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+        typer.Option("--plazo-meses", "--meses", help="Plazo restante en meses."),
     ] = None,
     importe: Annotated[
         Decimal | None,
@@ -6785,7 +6835,7 @@ def hipoteca_cambiar_command(
     ] = None,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+        typer.Option("--plazo-meses", "--meses", help="Plazo restante en meses."),
     ] = None,
     modalidad_actual: Annotated[
         str,

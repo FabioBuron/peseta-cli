@@ -200,10 +200,10 @@ def test_cli_error_suggestions_and_ready_retry_command(
     assert "--tin" not in err_anos["hint"]
     assert "--plazo-meses" in err_anos["suggested_command"]
 
-    r_p1 = runner.invoke(app, ["luz", "--p1", "4,6", "--json"])
+    r_p1 = runner.invoke(app, ["luz", "--pot-p1", "4,6", "--json"])
     assert r_p1.exit_code == 2
     err_p1 = json.loads(r_p1.output)["error"]
-    assert "--potencia-p1" in err_p1["hint"]
+    assert "--potencia-p1" in err_p1["hint"] or "--power-p1" in err_p1["hint"]
     assert "--cp" not in err_p1["hint"]
 
     r_sub = runner.invoke(app, ["hipoteca", "amortizacion", "--json"])
@@ -413,5 +413,130 @@ def test_round2_describe_unquoted_subcommands_years_hint_and_fuel_exit2(
         body = json.loads(r_demo.content[0].text)
         assert any("Modo demo activo" in w for w in body["warnings"])
         assert body["facts"].get("per_trip_savings_eur") != "None"
+
+    asyncio.run(_run_mcp())
+
+
+def test_round3_maps_url_scrubbed_in_stderr_aliases_and_tank_inference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    # URL Maps cruda con calle nunca debe rebotar en stderr / suggested_command.
+    r_url_err = runner.invoke(
+        app,
+        [
+            "ruta",
+            "https://www.google.com/maps/dir/Calle+Mayor+12,+Palencia/M%C3%A1laga/",
+            "--combustible",
+            "G95E5",
+            "--json",
+        ],
+    )
+    assert r_url_err.exit_code == 2
+    assert "Calle+Mayor+12" not in r_url_err.output
+    assert "Calle Mayor 12" not in r_url_err.output
+    err_url = json.loads(r_url_err.output)["error"]
+    assert "<MAPS_URL>" in err_url["suggested_command"]
+    assert "--carburante" in err_url["suggested_command"]
+
+    # Alias naturales aceptados a la primera.
+    r_seg = runner.invoke(
+        app,
+        [
+            "seguros",
+            "franquicia",
+            "--todo-riesgo",
+            "820",
+            "--prima-franquicia",
+            "490",
+            "--franquicia",
+            "300",
+            "--terceros",
+            "260",
+            "--json",
+        ],
+    )
+    assert r_seg.exit_code == 0, r_seg.output
+
+    r_tel = runner.invoke(
+        app,
+        [
+            "telco",
+            "--fibra",
+            "600",
+            "--moviles",
+            "50,25",
+            "--sin-fijo",
+            "--importe-actual",
+            "78",
+            "--permanencia-meses",
+            "5",
+            "--penalizacion-baja",
+            "120",
+            "--offline",
+            "--json",
+        ],
+    )
+    assert r_tel.exit_code == 0, r_tel.output
+
+    r_hip = runner.invoke(
+        app,
+        [
+            "hipoteca",
+            "amortizar",
+            "--capital",
+            "150000",
+            "--meses",
+            "240",
+            "--tin",
+            "3,2",
+            "--importe",
+            "15000",
+            "--json",
+        ],
+    )
+    assert r_hip.exit_code == 0, r_hip.output
+
+    # Typo numérico en telco nunca sugiere un flag booleano (--sin-permanencia).
+    r_fuzz = runner.invoke(
+        app,
+        ["telco", "--fibra", "600", "--permanencia-x", "5", "--json"],
+    )
+    assert r_fuzz.exit_code == 2
+    err_fuzz = json.loads(r_fuzz.output)["error"]
+    assert "--sin-permanencia" not in err_fuzz.get("hint", "")
+
+    # MCP: needs_input limpio sin --deposito-litros cuando falta tank_capacity_l y liters.
+    # MCP: find_nearby_fuel(demo=True) avisa override y no mete warning de Apple Maps.
+    async def _run_mcp() -> None:
+        server = create_mcp_server()
+        r_need = await server.call_tool(
+            "optimize_fuel_route",
+            {
+                "origin": "Palencia",
+                "destination": "Madrid",
+                "fuel_type": "G95E5",
+                "initial_fuel_pct": 100,
+                "consumption_l_per_100km": 7,
+            },
+        )
+        assert not r_need.is_error
+        need_txt = r_need.content[0].text
+        assert "--deposito-litros" not in need_txt
+        need_body = json.loads(need_txt)
+        assert need_body["status"] == "needs_input"
+        assert need_body["data"]["missing_fields"][0]["field"] == "tank_capacity_l"
+
+        r_nb = await server.call_tool(
+            "find_nearby_fuel",
+            {"demo": True, "fuel_type": "gasoil"},
+        )
+        assert not r_nb.is_error
+        nb_body = json.loads(r_nb.content[0].text)
+        assert any("Modo demo activo" in w for w in nb_body["warnings"])
+        assert not any("múltiples paradas" in w.lower() for w in nb_body["warnings"])
 
     asyncio.run(_run_mcp())
