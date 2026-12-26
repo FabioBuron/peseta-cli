@@ -16,7 +16,7 @@ def _is_fast_describe_index_argv(argv: list[str]) -> tuple[bool, bool]:
     rest = argv[1:]
     if "--json" not in rest:
         return False, False
-    allowed = {"--json", "--compact", "--no-color"}
+    allowed = {"--json", "--compact", "--no-color", "--no-input"}
     if not all(arg in allowed for arg in rest):
         return False, False
     return True, "--compact" in rest
@@ -28,7 +28,7 @@ def main() -> None:
     if argv == ["--version"]:
         sys.stdout.write(f"peseta {__version__}\n")
         return
-    if argv and all(a in {"--help", "-h", "--no-color"} for a in argv):
+    if argv and all(a in {"--help", "-h", "--no-color", "--no-input"} for a in argv):
         from peseta_cli._root_help import is_fast_root_help_argv, render_root_help
 
         if is_fast_root_help_argv(argv):

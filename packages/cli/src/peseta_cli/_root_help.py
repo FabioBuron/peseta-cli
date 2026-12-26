@@ -104,7 +104,7 @@ def is_fast_root_help_argv(argv: list[str]) -> bool:
     """Devuelve True solo para invocaciones puras de ayuda raíz sin subcomandos."""
     if not argv:
         return False
-    remaining = [arg for arg in argv if arg != "--no-color"]
+    remaining = [arg for arg in argv if arg not in {"--no-color", "--no-input"}]
     return len(remaining) == 1 and remaining[0] in _FAST_HELP_FLAGS
 
 
