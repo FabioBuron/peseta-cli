@@ -9,6 +9,13 @@ DetailLevel = Literal["compact", "full"]
 
 _CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("'peseta ruta --ev --demo'", "'optimize_ev_route(demo=True)'"),
+    (
+        "peseta perfil configurar --deposito-litros",
+        "save_user_profile(deposito_litros=...)",
+    ),
+    ("--deposito-litros", "tank_capacity_l"),
+    ("--nivel-inicial", "initial_fuel_pct"),
+    ("--consumo", "consumption_l_per_100km"),
     ("usa --demo", "usa demo=True"),
     ("o '--demo'", "o demo=True"),
     ("o --demo", "o demo=True"),
@@ -351,7 +358,11 @@ def compact_fuel_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, lis
 def compact_nearby_fuel(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
     """Recorta gasolineras cercanas en compact evitando duplicar best_stop en stops."""
     assumptions = clean_mcp_texts(list(res.assumptions))
-    warnings = clean_mcp_texts(list(res.warnings))
+    warnings = [
+        w
+        for w in clean_mcp_texts(list(res.warnings))
+        if "múltiples paradas" not in w.lower() and "+to:" not in w.lower()
+    ]
     if detail_level == "full":
         full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
         return full_res, assumptions, warnings

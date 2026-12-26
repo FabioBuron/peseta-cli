@@ -1116,6 +1116,58 @@ def optimize_fuel_route(
                     next_call_hint=NextCallHint(tool="optimize_fuel_route", arguments=hint_v),
                 )
 
+    inferred_tank_from_liters = False
+    if not demo and int_init_pct is not None and dec_tank is None:
+        if dec_liters is not None:
+            dec_tank = dec_liters
+            inferred_tank_from_liters = True
+        else:
+            from peseta_cli.services.profile import show_profile
+
+            saved_tank = show_profile().profile.deposito_litros if use_profile else None
+            if saved_tank is None:
+                hint_tank: dict[str, Any] = {
+                    "fuel_type": normalized_fuel,
+                    "initial_fuel_pct": int_init_pct,
+                    "tank_capacity_l": "<litros_deposito>",
+                }
+                if eff_url is not None:
+                    hint_tank["maps_url"] = "<enlace_maps_recibido>"
+                else:
+                    if eff_origin:
+                        hint_tank["origin"] = eff_origin
+                    if eff_dest:
+                        hint_tank["destination"] = eff_dest
+                if dec_cons is not None:
+                    hint_tank["consumption_l_per_100km"] = float(dec_cons)
+                if avoid_tolls is not None:
+                    hint_tank["avoid_tolls"] = avoid_tolls
+                return build_guidance_response(
+                    status="needs_input",
+                    agent_summary=(
+                        "Falta tank_capacity_l para calcular los litros exactos a partir de "
+                        "initial_fuel_pct."
+                    ),
+                    already_known={
+                        k: v
+                        for k, v in hint_tank.items()
+                        if k != "tank_capacity_l" and v is not None
+                    },
+                    missing_fields=[
+                        MissingFieldSpec(
+                            field="tank_capacity_l",
+                            label="Capacidad del depósito (L)",
+                            required=True,
+                            suggested_default=50,
+                        )
+                    ],
+                    questions_for_user=[
+                        "¿Cuántos litros tiene el depósito de tu coche? (por ejemplo, 45 o 50 L)."
+                    ],
+                    never_ask_for=["dirección exacta", "DNI/NIF", "matrícula"],
+                    next_call_hint=NextCallHint(tool="optimize_fuel_route", arguments=hint_tank),
+                )
+
     try:
         bundle = run_fuel_optimization(
             demo=demo,
@@ -1158,6 +1210,10 @@ def optimize_fuel_route(
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_fuel_route(res, detail_level=dl)
+    if inferred_tank_from_liters:
+        assumptions.append(
+            "Capacidad del depósito inferida desde liters al indicar initial_fuel_pct."
+        )
     if demo and any(
         val is not None
         for val in (origin, destination, maps_url, fuel_type, liters, consumption_l_per_100km)
@@ -1344,6 +1400,20 @@ def find_nearby_fuel(
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_nearby_fuel(res, detail_level=dl)
+    if demo and any(
+        val is not None
+        for val in (
+            location,
+            maps_url,
+            fuel_type,
+            liters,
+            consumption_l_per_100km,
+            brand_discounts,
+        )
+    ):
+        warnings.append(
+            "Modo demo activo: se usan datos de ejemplo; omite demo=True para usar tus cifras."
+        )
     status: Literal["ok", "degraded"] = "degraded" if res.degraded_mode else "ok"
     nearby_facts: dict[str, Any] = {
         "fuel_type": res.fuel_type,
