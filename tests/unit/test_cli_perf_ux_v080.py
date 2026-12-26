@@ -640,3 +640,70 @@ def test_heating_comparison_concurrent_vps_and_cnmc_preserve_order(
         use_profile=False,
     )
     assert out_cnmc.warnings.index("WARN_C_GAS") < out_cnmc.warnings.index("WARN_C_ELEC")
+
+
+@pytest.mark.unit
+def test_miteco_client_honors_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Si hay proxy de entorno configurado, no monta local_address='0.0.0.0' y sí usa proxy."""
+    from peseta_cli.clients.miteco import _create_miteco_http_client
+
+    for name in (
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    direct = _create_miteco_http_client(5.0, ipv4_only=True)
+    try:
+        assert not direct._mounts
+    finally:
+        direct.close()
+
+    import httpx
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "example.invalid")
+    proxied = _create_miteco_http_client(5.0, ipv4_only=True)
+    try:
+        assert bool(proxied._mounts)
+        with pytest.raises((httpx.ConnectError, httpx.ProxyError)):
+            proxied.get("https://sedeaplicaciones.minetur.gob.es/robots.txt")
+    finally:
+        proxied.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["seguros", "franquicia", "--demo", "--json", "--no-input"],
+        ["gas", "calefaccion", "--demo", "--json", "--no-input"],
+        ["ruta", "cerca", "--demo", "--json", "--no-input"],
+        ["telco", "--demo", "--json", "--no-input"],
+        ["describe", "--json", "--no-input"],
+    ],
+)
+def test_no_input_accepted_globally_on_subcommands(args: list[str]) -> None:
+    """--no-input debe aceptarse sin error en todos los subcomandos citados por README.md."""
+    runner = CliRunner()
+    res = runner.invoke(app, args)
+    assert res.exit_code == 0, f"{args} falló: {res.output}"
+    json.loads(res.stdout)
+
+
+@pytest.mark.unit
+def test_no_input_blocks_root_tui_and_fast_paths() -> None:
+    """En raíz --no-input sigue bloqueando la TUI (exit 2) y no rompe los fast-paths."""
+    from peseta_cli import _is_fast_describe_index_argv
+    from peseta_cli._root_help import is_fast_root_help_argv
+
+    assert _is_fast_describe_index_argv(["describe", "--json", "--no-input"]) == (True, False)
+    assert is_fast_root_help_argv(["--help", "--no-input"]) is True
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["--no-input", "--json"])
+    assert res.exit_code == 2

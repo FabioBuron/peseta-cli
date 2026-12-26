@@ -17,6 +17,9 @@ from peseta_cli import __version__
 _NO_COLOR_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "peseta_no_color", default=False
 )
+_NO_INPUT_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "peseta_no_input", default=False
+)
 
 
 def no_color_enabled() -> bool:
@@ -328,12 +331,18 @@ class _PesetaRootGroup(TyperGroup):
         **extra: Any,
     ) -> Any:
         argv = list(args) if args is not None else sys.argv[1:]
-        no_color_flag = "--no-color" in argv
-        if no_color_flag:
-            argv = [item for item in argv if item != "--no-color"]
+        sep_idx = argv.index("--") if "--" in argv else len(argv)
+        head_argv = argv[:sep_idx]
+        tail_argv = argv[sep_idx:]
+        no_color_flag = "--no-color" in head_argv
+        no_input_flag = "--no-input" in head_argv
+        if no_color_flag or no_input_flag:
+            head_argv = [item for item in head_argv if item not in {"--no-color", "--no-input"}]
+            argv = [*head_argv, *tail_argv]
             args = argv
-        has_json = "--json" in argv
-        token = _NO_COLOR_CTX.set(True) if no_color_flag else None
+        has_json = "--json" in head_argv
+        color_token = _NO_COLOR_CTX.set(True) if no_color_flag else None
+        input_token = _NO_INPUT_CTX.set(True) if no_input_flag else None
         try:
             if standalone_mode:
                 try:
@@ -393,8 +402,10 @@ class _PesetaRootGroup(TyperGroup):
                 **extra,
             )
         finally:
-            if token is not None:
-                _NO_COLOR_CTX.reset(token)
+            if color_token is not None:
+                _NO_COLOR_CTX.reset(color_token)
+            if input_token is not None:
+                _NO_INPUT_CTX.reset(input_token)
 
 
 class _PesetaHelpCommand(TyperCommand):
@@ -598,7 +609,7 @@ def _stdin_is_tty() -> bool:
 
 def _is_non_interactive(no_input: bool) -> bool:
     """Devuelve True cuando --no-input está activo o stdin no es una terminal TTY."""
-    return no_input or not _stdin_is_tty()
+    return no_input or _NO_INPUT_CTX.get() or not _stdin_is_tty()
 
 
 def _fail(

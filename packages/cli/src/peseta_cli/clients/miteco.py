@@ -322,9 +322,24 @@ def _is_ipv4_bind_unavailable(exc: Exception) -> bool:
     return False
 
 
+_ENV_PROXY_VARS: tuple[str, ...] = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+def _has_env_proxy() -> bool:
+    """True si hay alguna variable de proxy HTTP/HTTPS/ALL configurada en el entorno."""
+    return any(os.environ.get(name, "").strip() for name in _ENV_PROXY_VARS)
+
+
 def _create_miteco_http_client(timeout_seconds: float, *, ipv4_only: bool = True) -> httpx.Client:
-    """Crea un cliente HTTP priorizando IPv4 para evitar cuelgues IPv6 en sandboxes cloud."""
-    if ipv4_only:
+    """Crea un cliente HTTP priorizando IPv4 salvo cuando hay proxy de entorno configurado."""
+    if ipv4_only and not _has_env_proxy():
         try:
             transport = httpx.HTTPTransport(local_address="0.0.0.0")  # nosec B104
             return httpx.Client(timeout=timeout_seconds, transport=transport)
