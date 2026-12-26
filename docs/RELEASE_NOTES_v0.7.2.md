@@ -22,6 +22,9 @@ Fecha: `2026-12-26`
   - Payloads MCP `compact` más ligeros (`tools/list`: **`18.665 B`**, `19/19` anotadas; `MCP demo calls`: **`-12,2%`**; `telco`: **`-44,5%`**; `heating`: **`-42,9%`**; `report`: **`-51,4%`**) y errores de validación en español con `redact_pii` + tope de 240 caracteres (sin URLs de `errors.pydantic.dev`).
 - **Corrección `offer_id` duplicado/vacío:**
   - `compare_tariffs_with_simulations` devuelve las simulaciones alineadas por índice junto a `report.comparisons`, eliminando colisiones de `offer_id` y de permanencia.
+- **Proxies de entorno en MITECO y `--no-input` global (QA ciego «simulacro Instinct» `0 P0 / 0 P1`):**
+  - El cliente MITECO respeta `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` y `NO_PROXY` del entorno (manteniendo IPv4 directo cuando no hay proxy), permitiendo recuperación automática vía espejo GitHub o modo degradado limpio sin precios inventados.
+  - `--no-input` se acepta globalmente en todos los subcomandos (`seguros franquicia`, `gas calefaccion`, etc.) y en los fast-paths (`describe --json`, `--help`), manteniendo el bloqueo de la TUI raíz (`exit 2`).
 - **Benchmarks y verificación determinista:**
   - `scripts/bench_core.py --accuracy --strict-accuracy` cubre 8 cold-starts CLI, 15 motores core y 7 checks deterministas (`7/7 PASS`), sin *drift* en los 16 JSON Schemas y `0` PII.
 

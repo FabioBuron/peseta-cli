@@ -22,6 +22,7 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
 - **Colisión ante `offer_id` duplicado o vacío en `compare_tariffs_with_simulations`:** devuelve la lista alineada por índice junto a `report.comparisons` y conserva la permanencia exacta por oferta sin sobrescrituras.
 - **Redacción PII y truncado en errores de validación MCP:** `detail_level` y enums validados en español sin URLs de `errors.pydantic.dev`, con `redact_pii` y tope de 240 caracteres en `message`/`hint`.
 - **Revisión cruzada patch-blind (`0 P0 / 0 P1`):** resguardo Unicode en `redactor.py` y acumulación anual de excedentes en batería virtual solar proyectada.
+- **QA ciego «simulacro Instinct» (`0 P0 / 0 P1` en Ronda 2 Shell + MCP):** el cliente MITECO respeta `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` y `NO_PROXY` del entorno (manteniendo IPv4 directo sin proxy, recuperando vía espejo GitHub o degradando sin inventar precios), y `--no-input` se acepta globalmente en todos los subcomandos y fast-paths (`describe --json`, `--help`) sin dejar de bloquear la TUI raíz (`exit 2`).
 
 ## [0.7.1] — 2026-12-25
 
