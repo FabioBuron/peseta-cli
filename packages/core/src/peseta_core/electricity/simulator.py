@@ -984,8 +984,8 @@ def compare_tariffs_with_simulations(
     surplus_kwh: Decimal = _DECIMAL_ZERO,
     virtual_battery: bool = False,
     virtual_battery_fee_eur_month: Decimal = _DECIMAL_ZERO,
-) -> tuple[SimulationReport, dict[str, BillSimulationResult]]:
-    """Simula todas las tarifas en una sola pasada y devuelve `(report, sims_by_offer_id)`."""
+) -> tuple[SimulationReport, list[BillSimulationResult]]:
+    """Simula todas las tarifas en una pasada y devuelve `(report, sims_ordenadas)`."""
     billing_days = (end_date - start_date).days + 1
     baseline_annualized = round_eur(baseline_total_eur * _DAYS_365 / Decimal(billing_days))
 
@@ -1009,11 +1009,10 @@ def compare_tariffs_with_simulations(
         if track_peaks and hourly_consumption:
             precomputed_peaks = (obs_p1, obs_p2)
 
-    simulated: list[BillSimulationResult] = []
-    sims_by_id: dict[str, BillSimulationResult] = {}
+    simulated_entries: list[tuple[BillSimulationResult, int, int]] = []
     warnings: list[str] = []
 
-    for tariff in tariffs:
+    for orig_idx, tariff in enumerate(tariffs):
         try:
             res = _simulate_bill_impl(
                 tariff=tariff,
@@ -1038,17 +1037,16 @@ def compare_tariffs_with_simulations(
                 price_map_pre=price_map_pre,
                 hourly_aggs_pre=hourly_aggs_pre,
             )
-            simulated.append(res)
-            sims_by_id[res.tariff_id] = res
+            simulated_entries.append((res, tariff.permanence_months, orig_idx))
             for msg in res.warnings:
                 if msg not in warnings:
                     warnings.append(msg)
         except ElectricityError as exc:
             warnings.append(f"Tarifa '{tariff.offer_id}' omitida en comparativa: {exc}")
 
-    simulated.sort(key=lambda item: (item.total_eur, item.tariff_id))
+    simulated_entries.sort(key=lambda entry: (entry[0].total_eur, entry[0].tariff_id, entry[2]))
+    ordered_simulations = [entry[0] for entry in simulated_entries]
 
-    perm_by_id = {t.offer_id: t.permanence_months for t in tariffs}
     comparisons = [
         TariffComparisonItem(
             rank=idx,
@@ -1060,9 +1058,9 @@ def compare_tariffs_with_simulations(
             annualized_eur=res.annualized_eur,
             savings_period_eur=round_eur(baseline_total_eur - res.total_eur),
             savings_annual_eur=round_eur(baseline_annualized - res.annualized_eur),
-            permanence_months=perm_by_id.get(res.tariff_id, 0),
+            permanence_months=perm_months,
         )
-        for idx, res in enumerate(simulated, start=1)
+        for idx, (res, perm_months, _) in enumerate(simulated_entries, start=1)
     ]
 
     ref_tariff = tariffs[0] if tariffs else None
@@ -1098,7 +1096,7 @@ def compare_tariffs_with_simulations(
         power_recommendation=power_rec,
         warnings=warnings,
     )
-    return report, sims_by_id
+    return report, ordered_simulations
 
 
 def compare_tariffs(
