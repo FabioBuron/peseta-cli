@@ -969,6 +969,83 @@ def generate_dataset(
     }
 
 
+def build_v2_hard_mining_records(
+    *,
+    base_train_path: Path,
+    extra_samples: int = 1200,
+    seed: int = 2026,
+    out_train_path: Path,
+) -> dict[str, Any]:
+    """Combina train.jsonl con ejemplos difíciles estrictamente sobre TRAIN_TEMPLATES (0..5)."""
+    rng = random.Random(seed)
+    base_lines = [
+        line for line in base_train_path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    base_records = [json.loads(line) for line in base_lines]
+
+    hard_records: list[dict[str, Any]] = []
+    # Pesos guiados exclusivamente por error analysis en val.jsonl (sin tocar test_unseen_layouts)
+    weighted_verticals: tuple[Vertical, ...] = (
+        "gas",
+        "gas",
+        "gas",
+        "luz",
+        "luz",
+        "telco",
+        "telco",
+        "seguros",
+        "seguros",
+    )
+    next_id = 100000
+    for i in range(extra_samples):
+        next_id += 1
+        vertical = weighted_verticals[i % len(weighted_verticals)]
+        # Plantillas impares/difíciles solo dentro de TRAIN_TEMPLATES (0..5)
+        if vertical in {"gas", "luz"}:
+            template_idx = rng.choice((1, 3, 5))
+        else:
+            template_idx = rng.choice(TRAIN_TEMPLATES)
+        # 80% extract_invoice (foco en fechas, modalidad, operador, missing_fields) y 20% mask_pii
+        task: Literal["extract_invoice", "mask_pii"] = (
+            "extract_invoice" if rng.random() < 0.80 else "mask_pii"
+        )
+        # Evita falsos positivos raros en máscaras con fechas aleatorias (reintento determinista)
+        rec: dict[str, Any] | None = None
+        for _attempt in range(5):
+            try:
+                rec = _generate_one_record(
+                    rng,
+                    sample_id=next_id,
+                    vertical=vertical,
+                    split="train",
+                    template_idx=template_idx,
+                    task=task,
+                    hard_mode=True,
+                )
+                break
+            except Exception:
+                continue
+        if rec is None:
+            continue
+        assert rec["layout_id"].endswith(tuple(f"_t{t}" for t in TRAIN_TEMPLATES))
+        hard_records.append(rec)
+
+    combined = base_records + hard_records
+    rng.shuffle(combined)
+    out_train_path.parent.mkdir(parents=True, exist_ok=True)
+    out_train_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in combined) + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "base_train_count": len(base_records),
+        "hard_examples_added": len(hard_records),
+        "total_train_v2": len(combined),
+        "train_templates_only": sorted({r["layout_id"] for r in combined}),
+        "out_train_path": str(out_train_path),
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Genera dataset sintético español (0 PII real) en formato ChatML JSONL."
