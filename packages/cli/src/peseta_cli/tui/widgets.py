@@ -194,16 +194,17 @@ class KpiCard(Static):
         if not self._label:
             return
         pal = palette_for_theme(self._theme_name)
-        inner_w = max(14, (self.size.width or 28) - 4)
+        inner_w = max(12, (self.size.width or 28) - 4)
         color = _role_color(self._role, pal)
-        badge_raw = f" {self._source} " if self._source else ""
+        show_source: SourceBadge = self._source if (self._source and inner_w >= 22) else ""
+        badge_raw = f" {show_source} " if show_source else ""
         label_max = max(6, inner_w - len(badge_raw) - (1 if badge_raw else 0))
         lbl_fit = _fit_no_ellipsis(self._label, label_max)
         if badge_raw:
             gap = max(1, inner_w - len(lbl_fit) - len(badge_raw))
             top = (
                 f"[{pal.text_muted}]{_escape(lbl_fit)}[/{pal.text_muted}]"
-                f"{' ' * gap}{_badge_markup(self._source, pal)}"
+                f"{' ' * gap}{_badge_markup(show_source, pal)}"
             )
         else:
             top = f"[{pal.text_muted}]{_escape(lbl_fit)}[/{pal.text_muted}]"

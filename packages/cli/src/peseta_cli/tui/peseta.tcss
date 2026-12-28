@@ -224,24 +224,32 @@ DataTable:focus {
 #gas-details-row,
 #telco-details-row,
 #mortgage-details-row {
-    height: 1fr;
-    min-height: 6;
+    height: auto;
+    min-height: 8;
     margin-top: 1;
 }
 
 #fuel-details-row {
     margin-top: 0;
+    min-height: 11;
 }
 
 .detail-box {
     width: 1fr;
-    height: 100%;
+    height: auto;
+    min-height: 7;
+    max-height: 16;
     border: round $border-subtle;
     background: $surface-card;
     color: $foreground;
     padding: 0 1;
     margin-right: 1;
     overflow-y: auto;
+}
+
+#fuel-qr-panel {
+    min-height: 11;
+    max-height: 24;
 }
 
 .detail-box:last-child {
@@ -327,6 +335,27 @@ DataTable:focus {
     height: 1fr;
     overflow-y: auto;
     background: $background;
+}
+
+#report-priorities-table {
+    height: 8;
+    min-height: 6;
+}
+
+#heat-table,
+#ded-table {
+    height: 8;
+    min-height: 6;
+}
+
+#report-actions-row {
+    height: 3;
+    align: left middle;
+    margin: 0;
+}
+
+#report-actions-row Button {
+    margin-right: 1;
 }
 
 .hidden {
