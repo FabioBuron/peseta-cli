@@ -93,6 +93,7 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
                 "Muestra ayuda progresiva de peseta o detalle extendido de un comando concreto.",
             ),
             ("mcp", "Servidor MCP stdio e instalador seguro de configuración."),
+            ("skill", "Skill portable (SKILL.md) e instalador para agentes."),
         ),
     ),
 )

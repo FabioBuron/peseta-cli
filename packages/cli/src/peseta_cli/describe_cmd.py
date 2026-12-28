@@ -80,6 +80,19 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.describe import DescribeDocument
 
         model = DescribeDocument
+    elif canonical == "skill":
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "SkillCommandOutput",
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "skill_dir": {"type": "string"},
+                "install_dir": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean"},
+            },
+        }
 
     if model is not None:
         return _json_schema_for(model)
@@ -151,6 +164,7 @@ _COMMAND_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
     "hipoteca": ("bonificaciones", "amortizar", "cambiar"),
     "perfil": ("mostrar", "configurar", "reset"),
     "mcp": ("serve", "config"),
+    "skill": ("show", "path", "install"),
 }
 
 

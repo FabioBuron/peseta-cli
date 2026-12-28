@@ -876,6 +876,13 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode=None,
 )
+skill_app = typer.Typer(
+    cls=_PesetaHelpGroup,
+    name="skill",
+    help="Skill portable (SKILL.md) e instalador para agentes.",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
 hipoteca_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="hipoteca",
@@ -897,6 +904,7 @@ app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
 app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
+app.add_typer(skill_app, name="skill", rich_help_panel=_PANEL_AGENTS)
 
 # Alias legacy ocultos (100% compatibles con v0.2.0)
 app.add_typer(electricity_app, name="electricity", hidden=True)
@@ -6051,6 +6059,118 @@ def config_mcp_command(
     typer.echo(f"Configuración MCP actualizada para {res.target}: {res.config_path}")
     if res.backup_path is not None:
         typer.echo(f"Copia de seguridad creada en: {res.backup_path}")
+
+
+@skill_app.command("show")
+def show_skill_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el contenido y metadatos de la skill en JSON."),
+    ] = False,
+) -> None:
+    """Muestra la Agent Skill oficial (SKILL.md) empaquetada con peseta."""
+    from peseta_cli.skill_cmd import load_skill_bundle
+
+    use_json = _json_enabled(json_output)
+    bundle = load_skill_bundle()
+    if use_json:
+        import json
+
+        typer.echo(json.dumps(bundle, ensure_ascii=False, indent=2))
+        return
+    typer.echo(bundle["skill_md"].rstrip())
+
+
+@skill_app.command("path")
+def path_skill_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite la ruta y lista de archivos en JSON."),
+    ] = False,
+) -> None:
+    """Muestra la ruta local de la Agent Skill empaquetada."""
+    from peseta_cli.skill_cmd import SKILL_FILES, get_skill_dir
+
+    use_json = _json_enabled(json_output)
+    skill_dir = get_skill_dir()
+    if use_json:
+        import json
+
+        typer.echo(
+            json.dumps(
+                {"name": "peseta", "skill_dir": str(skill_dir), "files": list(SKILL_FILES)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    typer.echo(str(skill_dir))
+
+
+@skill_app.command("install")
+def install_skill_command(
+    target: Annotated[
+        str,
+        typer.Option(
+            "--target",
+            help="Destino: agents, claude, codex, opencode, gemini o una ruta personalizada.",
+        ),
+    ] = "agents",
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Muestra qué archivos se crearían sin escribir en disco."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Sobrescribe archivos existentes de la skill en destino."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el resultado estructurado en JSON."),
+    ] = False,
+) -> None:
+    """Instala SKILL.md y references/cheatsheet.md de forma segura (anti path-traversal)."""
+    from peseta_cli.skill_cmd import install_skill
+
+    use_json = _json_enabled(json_output)
+    try:
+        res = install_skill(target=target, dry_run=dry_run, force=force)
+    except FileExistsError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="SKILL_ALREADY_EXISTS",
+            hint="Añade --force si deseas sobrescribir la instalación existente.",
+            json_output=use_json,
+            cause=exc,
+        )
+    except (ValueError, OSError) as exc:
+        _fail(
+            f"Destino inválido para instalar la skill: {exc}",
+            code=2,
+            error_code="INVALID_SKILL_TARGET",
+            hint="Usa agents, claude, codex, opencode, gemini o una ruta segura sin '..'.",
+            json_output=use_json,
+            cause=exc,
+        )
+
+    if use_json:
+        import json
+
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if dry_run:
+        typer.echo(f"[dry-run] Destino skill ({res['target']}): {res['install_dir']}")
+        for path_str in res["files"]:
+            typer.echo(f"  - {path_str}")
+        if res["conflicts"]:
+            typer.echo("  Conflictos detectados (requiere --force):")
+            for path_str in res["conflicts"]:
+                typer.echo(f"    * {path_str}")
+        return
+    typer.echo(f"Skill peseta instalada en: {res['install_dir']}")
+    for path_str in res["written"]:
+        typer.echo(f"  - {path_str}")
 
 
 def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:

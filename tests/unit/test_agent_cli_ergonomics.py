@@ -129,7 +129,7 @@ def test_describe_index_and_per_command_schemas_and_profile_sources(
     assert len(idx_model.commands) == len(VALID_COMMAND_NAMES)
     assert idx_model.profile_persisted is False
     assert idx_model.recommended_inspect_command == "peseta describe COMANDO --json"
-    assert len(idx_res.stdout) < 4600
+    assert len(idx_res.stdout) < 5000
 
     # 2. Detalle por cada comando canónico + esquemas embebidos
     for cmd_name in VALID_COMMAND_NAMES:

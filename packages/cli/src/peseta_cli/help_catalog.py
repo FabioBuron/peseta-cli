@@ -22,6 +22,7 @@ VALID_COMMAND_NAMES: tuple[str, ...] = (
     "perfil",
     "informe",
     "mcp",
+    "skill",
     "describe",
     "ayuda",
 )
@@ -2784,6 +2785,88 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ),
         ),
     ),
+    "skill": CommandHelpSpec(
+        name="skill",
+        panel="Integraciones y Agentes",
+        summary="Muestra o instala la Agent Skill oficial (SKILL.md) sin red.",
+        description=(
+            "Gestiona la Agent Skill portable empaquetada dentro del paquete peseta "
+            "(SKILL.md y references/cheatsheet.md) para agentes con acceso a terminal "
+            "como Claude Code, Codex, OpenCode, Gemini CLI o ~/.agents/skills."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Subcomandos: show, path e install.",
+            "Targets nombrados: agents, claude, codex, opencode, gemini o ruta personalizada.",
+        ),
+        profile_integration=(
+            "No lee ni modifica SQLite ni el perfil local; la skill enseña al agente "
+            "a consultar `peseta perfil` y respetar `needs_input`."
+        ),
+        privacy_and_fallback=(
+            "100% offline (stdlib); cero PII y cero peticiones de red.",
+            "Anti path-traversal estricto: rechaza '..', bytes nulos y enlaces simbólicos.",
+            "Respeta archivos existentes salvo que se indique explícitamente --force.",
+        ),
+        examples=(
+            ("Mostrar el contenido de SKILL.md", "peseta skill show"),
+            ("Obtener la ruta empaquetada en JSON", "peseta skill path --json"),
+            (
+                "Previsualizar instalación en ~/.claude/skills/peseta",
+                "peseta skill install --target claude --dry-run",
+            ),
+        ),
+        exit_codes=(
+            (0, "Operación completada correctamente."),
+            (2, "Destino inválido, path traversal bloqueado o archivo existente sin --force."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="target",
+                kind="option",
+                flags=("--target",),
+                type="string",
+                required=False,
+                allowed_values=("agents", "claude", "codex", "opencode", "gemini"),
+                factory_default="agents",
+                profile_field=None,
+                description="Cliente destino o ruta personalizada sin '..' ni symlinks.",
+            ),
+            ParamHelpSpec(
+                name="dry_run",
+                kind="option",
+                flags=("--dry-run",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Previsualiza los archivos destino sin escribir en disco.",
+            ),
+            ParamHelpSpec(
+                name="force",
+                kind="option",
+                flags=("--force",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Permite sobrescribir archivos existentes en destino.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite salida estructurada en JSON por stdout.",
+            ),
+        ),
+    ),
 }
 
 
@@ -2794,6 +2877,7 @@ _KNOWN_NESTED_PARENTS: dict[str, frozenset[str]] = {
     "gas": frozenset({"calefaccion"}),
     "ruta": frozenset({"cerca"}),
     "mcp": frozenset({"serve", "config"}),
+    "skill": frozenset({"show", "path", "install"}),
 }
 
 
