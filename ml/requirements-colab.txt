@@ -1,0 +1,11 @@
+# Dependencias exclusivas de Google Colab / GPU para entrenar `peseta-extract`.
+# NUNCA añadir estas librerías a packages/{core,cli,server}/pyproject.toml.
+unsloth>=2025.3
+trl>=0.15
+peft>=0.14
+accelerate>=1.3
+bitsandbytes>=0.45
+datasets>=3.2
+huggingface_hub>=0.28
+pillow>=11.0
+pydantic>=2.10
