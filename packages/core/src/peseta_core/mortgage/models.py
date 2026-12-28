@@ -12,6 +12,7 @@ EuriborSource = Literal[
     "bde_live",
     "bde_live:cache",
     "bde_live:stale_cache",
+    "bde_mirror",
     "bde_curated",
     "user_override",
 ]

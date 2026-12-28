@@ -666,7 +666,7 @@ def compact_heating(
     *,
     detail_level: DetailLevel = "compact",
 ) -> tuple[Any, list[str], list[str]]:
-    """Compacta comparativa de calefacción preservando los 4 sistemas y payback."""
+    """Compacta comparativa de calefacción preservando los 5 sistemas y payback."""
     if detail_level == "full":
         return out, clean_mcp_texts(out.assumptions), clean_mcp_texts(out.warnings)
     return (
