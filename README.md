@@ -1,6 +1,6 @@
 # peseta
 
-CLI y servidor MCP local para comparar tarifas y gastos en España (luz, gas, rutas, telco, seguros e hipoteca). Sin cuentas, sin API keys y sin subir datos.
+CLI, TUI y servidor MCP local para comparar tarifas y gastos en España (luz, gas, rutas, telco, seguros e hipoteca). Sin cuentas, sin API keys y sin subir datos.
 
 [![CI](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/ci.yml)
 [![Security Audit](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml/badge.svg)](https://github.com/FabioBuron/peseta-cli/actions/workflows/security.yml)
@@ -8,13 +8,27 @@ CLI y servidor MCP local para comparar tarifas y gastos en España (luz, gas, ru
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui_dashboard_dark.svg">
+  <img alt="Interfaz TUI de peseta (panel Informe)" src="docs/assets/tui_dashboard_light.svg" width="100%">
+</picture>
+
+<details>
+<summary>Ver más vistas TUI (Calefacción y Ruta)</summary>
+
+![Comparador de calefacción en peseta TUI](docs/assets/tui_calefaccion_dark.svg)
+
+![Optimizador de ruta en peseta TUI](docs/assets/tui_ruta_dark.svg)
+
+</details>
+
 ## Uso rápido
 
 Requiere Python 3.11+ y [`uv`](https://docs.astral.sh/uv/) (o instalación fija con `uv tool install peseta`).
 
 ```bash
-# Interfaz de terminal interactiva (TUI)
-uvx peseta
+# Interfaz de terminal interactiva (TUI, tecla 't' cambia tema, Ctrl+K comandos)
+uvx peseta --demo
 
 # Gasolineras cercanas con desvío real y descuento
 uvx peseta ruta cerca "Valladolid" --carburante G95E5 --descuento waylet:0.10
@@ -43,12 +57,15 @@ Usa `--demo` para probar con datos sintéticos sin red y `--json` para obtener s
 | `peseta hipoteca` | Analiza bonificaciones, amortización anticipada y cambio de hipoteca con Euríbor BdE. |
 | `peseta informe` | Consolida en Markdown o JSON los últimos análisis guardados en local. |
 | `peseta perfil` | Gestiona preferencias locales de hogar, vehículo y política MCP. |
+| `peseta skill` | Muestra o instala la Agent Skill oficial (`SKILL.md`) para agentes locales. |
 
 Ejecuta `peseta <comando> --help` para ver todas las opciones o `peseta describe <comando> --json` para consultar su esquema.
 
-## Agentes de IA y MCP
+## Agentes de IA, Skill y MCP
 
-Copia y pega este prompt en cualquier agente con acceso a terminal:
+Instala la Agent Skill portable (`SKILL.md`) en un paso: `uvx peseta skill install --target <agents|claude|codex|opencode|gemini>`.
+
+O copia y pega este prompt en cualquier agente con acceso a terminal:
 
 ```text
 Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España en local.
