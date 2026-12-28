@@ -337,6 +337,15 @@ DataTable:focus {
     background: $background;
 }
 
+#elec-tariffs-view,
+#elec-evsolar-view,
+#gas-tariff-view,
+#gas-heating-view,
+#ins-audit-view,
+#ins-deductible-view {
+    height: auto;
+}
+
 #report-priorities-table {
     height: 8;
     min-height: 6;

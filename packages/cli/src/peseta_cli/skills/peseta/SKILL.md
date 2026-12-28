@@ -23,13 +23,13 @@ Usa `peseta` para todos los cálculos y datos públicos españoles. Prefiere el 
 | :--- | :--- | :--- |
 | Luz 2.0TD / PVPC / CSV / EV / Solar | `simulate_electricity_20td`, `analyze_electricity_csv` | `peseta luz [--csv F] [--km-mensuales-ev N] [--placas-kwp X]` |
 | Gas TUR / factura QR / kWh / m³ | `simulate_gas_tur` | `peseta gas [--kwh N \| --m3 N] [--peaje RL1\|RL2\|RL3]` |
-| Comparar calefacción (4 sistemas) | `compare_heating_systems` | `peseta gas calefaccion --m2 N --zona D --aislamiento medio` |
+| Comparar calefacción (4 sistemas) | `compare_heating_systems` | `peseta gas calefaccion --m2 N --zona-climatica D --aislamiento medio --sistema-actual gasoleo --coste-cambio-eur X` |
 | Ruta combustión / Maps / peajes | `optimize_fuel_route` | `peseta ruta "<url>" \| "O" "D" [--pasando-por X] [--sin-peajes]` |
 | Gasolineras cercanas + tendencia | `find_nearby_fuel` | `peseta ruta cerca "<ciudad>" --carburante G95E5 [--descuento k:v]` |
 | Ruta vehículo eléctrico (EV) | `optimize_ev_route` | `peseta ruta --ev --bateria N --consumo-ev X "O" "D"` |
 | Fibra / móvil / permanencia | `optimize_telco_bundle` | `peseta telco --fibra N --moviles 50,25 [--actual X --penalizacion Y --meses-permanencia M]` |
 | Auditoría o renovación seguros | `audit_insurance_policies`, `compare_insurance_renewals` | `peseta seguros comparar ...` / `peseta seguros baja ...` |
-| Franquicia vs Todo Riesgo / venal | `analyze_insurance_deductible` | `peseta seguros franquicia --todo-riesgo TR --con-franquicia CF --franquicia F [--terceros T --valor-venal V]` |
+| Franquicia vs Todo Riesgo / venal | `analyze_insurance_deductible` | `peseta seguros franquicia --prima-todo-riesgo TR --prima-franquicia CF --franquicia F [--prima-terceros T --valor-venal V]` |
 | Hipoteca (bonif. / amortizar / cambio) | `analyze_mortgage_bonuses`, `simulate_mortgage_prepayment`, `compare_mortgage_switch` | `peseta hipoteca bonificaciones\|amortizar\|cambiar ...` |
 | Perfil local sin PII | `get_user_profile`, `save_user_profile` | `peseta perfil mostrar` / `peseta perfil configurar ...` |
 | Resumen consolidado SQLite | `generate_executive_report` | `peseta informe` |

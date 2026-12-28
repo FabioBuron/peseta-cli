@@ -357,6 +357,7 @@ _SEMANTIC_FLAG_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "--permanencia-meses": ("--meses-permanencia",),
     "--multa": ("--penalizacion-baja",),
     "--penalizacion": ("--penalizacion-baja",),
+    "--con-franquicia": ("--prima-franquicia",),
 }
 
 _SEMANTIC_SUBCOMMAND_SUGGESTIONS: dict[str, tuple[str, ...]] = {
@@ -4107,7 +4108,11 @@ def gas_calefaccion_command(
     ] = None,
     zona_climatica: Annotated[
         str,
-        typer.Option("--zona-climatica", help="Zona climática invernal CTE: A, B, C, D o E."),
+        typer.Option(
+            "--zona-climatica",
+            "--zona",
+            help="Zona climática invernal CTE: A, B, C, D o E.",
+        ),
     ] = "D",
     aislamiento: Annotated[
         str,
@@ -4117,6 +4122,7 @@ def gas_calefaccion_command(
         str | None,
         typer.Option(
             "--sistema-actual",
+            "--actual",
             help="Sistema actual: gas, gasoleo, electrico o aerotermia.",
         ),
     ] = None,
@@ -4184,8 +4190,14 @@ def gas_calefaccion_command(
         bool,
         typer.Option("--json", help="Devuelve JSON estricto validado en stdout."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Compara coste anual y amortización: gas TUR, aerotermia, eléctrico y gasóleo C."""
+    _ = no_input
+    use_json = _json_enabled(json_output)
     from peseta_cli.services.gas import run_heating_comparison
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -4229,7 +4241,7 @@ def gas_calefaccion_command(
             code=2,
             error_code="INVALID_HEATING_INPUT",
             hint=hint,
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
     except PiiLeakError as exc:
@@ -4238,11 +4250,11 @@ def gas_calefaccion_command(
             code=1,
             error_code="PII_LEAK_BLOCKED",
             hint="Salida bloqueada por seguridad.",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
 
-    if json_output:
+    if use_json:
         sys.stdout.write(out.model_dump_json(indent=2) + "\n")
         return
     _print_heating_summary(out)
@@ -5245,7 +5257,11 @@ def seguros_franquicia_command(
     ] = None,
     prima_franquicia: Annotated[
         Decimal | None,
-        typer.Option("--prima-franquicia", help="Prima anual todo riesgo con franquicia (EUR)."),
+        typer.Option(
+            "--prima-franquicia",
+            "--con-franquicia",
+            help="Prima anual todo riesgo con franquicia (EUR).",
+        ),
     ] = None,
     franquicia: Annotated[
         Decimal | None,
@@ -5271,8 +5287,14 @@ def seguros_franquicia_command(
         bool,
         typer.Option("--json", help="Emite JSON estricto validado en stdout."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Calcula punto de equilibrio entre todo riesgo, franquicia y terceros ampliado."""
+    _ = no_input
+    use_json = _json_enabled(json_output)
     from peseta_cli.services.insurance import run_insurance_deductible_analysis
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
@@ -5294,7 +5316,7 @@ def seguros_franquicia_command(
             code=2,
             error_code="INVALID_DEDUCTIBLE_INPUT",
             hint="Indica --prima-todo-riesgo, --prima-franquicia y --franquicia (o --demo).",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
     except PiiLeakError as exc:
@@ -5303,11 +5325,11 @@ def seguros_franquicia_command(
             code=1,
             error_code="PII_LEAK_BLOCKED",
             hint="Salida bloqueada por seguridad.",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
 
-    if json_output:
+    if use_json:
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
     _print_deductible_summary(res)

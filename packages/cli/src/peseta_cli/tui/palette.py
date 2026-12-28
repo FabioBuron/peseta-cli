@@ -35,13 +35,17 @@ PALETTE_COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("tab:tab-electricity", "3 · Ir a Luz (2.0TD y potencia)", "electricidad pvpc"),
     PaletteCommand("mode:elec:tariffs", "Luz → Tarifas 2.0TD y potencia", "tarifa factura"),
     PaletteCommand("mode:elec:evsolar", "Luz → Carga EV P3 y Solar CTE", "placas solar bateria"),
-    PaletteCommand("tab:tab-gas", "4 · Ir a Gas Natural y Calefacción", "tur rl2 gas"),
+    PaletteCommand("tab:tab-gas", "4 · Ir a Gas Natural (TUR / libre)", "tur rl2 gas"),
     PaletteCommand("mode:gas:tariff", "Gas → Tarifa Gas (TUR / libre)", "tur boe ieh"),
-    PaletteCommand("mode:gas:heating", "Gas → Comparador de Calefacción", "aerotermia gasoleo"),
+    PaletteCommand(
+        "mode:gas:heating", "Gas → Comparador de Calefacción", "aerotermia gasoleo calefaccion"
+    ),
     PaletteCommand("tab:tab-telco", "5 · Ir a Telco (fibra, móvil y permanencia)", "fibra movil"),
-    PaletteCommand("tab:tab-insurance", "6 · Ir a Seguros (auditoría / franquicia)", "poliza lcs"),
+    PaletteCommand("tab:tab-insurance", "6 · Ir a Seguros (auditoría / escrit.)", "poliza lcs"),
     PaletteCommand("mode:ins:audit", "Seguros → Auditoría y escritos art. 22", "pdf baja dgsfp"),
-    PaletteCommand("mode:ins:deductible", "Seguros → Franquicia vs Todo Riesgo", "venal terceros"),
+    PaletteCommand(
+        "mode:ins:deductible", "Seguros → Franquicia vs Todo Riesgo", "venal terceros franquicia"
+    ),
     PaletteCommand("tab:tab-mortgage", "7 · Ir a Hipoteca (BdE)", "euribor tin tae"),
     PaletteCommand("mode:mortgage:bonuses", "Hipoteca → Bonificaciones", "vinculacion seguro"),
     PaletteCommand("mode:mortgage:prepayment", "Hipoteca → Amortización parcial", "cuota plazo"),
