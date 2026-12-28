@@ -60,7 +60,7 @@ _BARE_SEPA_MANDATE_RE = re.compile(
 
 # Líneas de titular / cliente / tomador / asegurado (preserva etiqueta, corta ante otro campo)
 _INLINE_STOP_TAIL = (
-    r"(?=\s*(?:\||;|\r?\n|$)"
+    r"(?=\s*(?:\||;|(?:\\r)?\\n|\r?\n|$)"
     r"|\s{2,}(?:DNI|NIF|NIE|CIF|CUPS|IBAN|Tel[eé]f?\.?|Email|Correo|"
     r"Domicilio|Direcci[oó]n|C\.?P\.?|N[º°.]?\s*(?:de\s+)?(?:contrato|p[oó]liza)|"
     r"Mandato|Fecha|Periodo|Per[ií]odo|Factura)\b"
@@ -76,8 +76,8 @@ _LABELED_HOLDER_RE = re.compile(
     r"|raz[oó]n\s+social\s+del\s+cliente"
     r"|destinatario"
     r"|cliente"
-    r")\s*:\s*)"
-    r"(?P<val>[^\r\n|;]{2,90}?)" + _INLINE_STOP_TAIL
+    r")\s*:(?:\s|(?:\\r)?\\n)*)"
+    r"(?P<val>(?:(?!(?:\\r)?\\n)[^\r\n|;]){2,90}?)" + _INLINE_STOP_TAIL
 )
 
 # Direcciones postales con etiqueta
@@ -87,8 +87,8 @@ _LABELED_ADDRESS_RE = re.compile(
     r"|direcci[oó]n(?:\s+de\s+suministro|\s+postal|\s+de\s+env[ií]o|\s+del\s+riesgo)?"
     r"|punto\s+de\s+suministro"
     r"|inmueble\s+asegurado"
-    r")\s*:\s*)"
-    r"(?P<val>[^\r\n|;]{4,140}?)" + _INLINE_STOP_TAIL
+    r")\s*:(?:\s|(?:\\r)?\\n)*)"
+    r"(?P<val>(?:(?!(?:\\r)?\\n)[^\r\n|;]){4,140}?)" + _INLINE_STOP_TAIL
 )
 
 # Direcciones postales españolas sin etiqueta (conservadoras para evitar falsos positivos)
@@ -612,6 +612,7 @@ class PiiShield:
         *,
         preserve_postal_code: bool = True,
         fail_closed: bool = True,
+        apply_semantic_maskers: bool = True,
     ) -> ShieldResult:
         """Ejecuta Capa 1 + Capa 2 opcional y verifica 0 residuos en modo fail-closed."""
         if not text:
@@ -645,26 +646,27 @@ class PiiShield:
         findings.extend(extra_findings)
         layers_applied = ["layer1_regex"]
 
-        for masker in self._semantic_maskers:
-            if not masker.is_available():
-                continue
-            masked_candidate = masker.mask(current)
-            if not _placeholders_preserved(current, masked_candidate):
-                raise PiiRedactionFailedError(
-                    f"La capa {masker.layer_name} alteró placeholders previos de Capa 1."
-                )
-            if masked_candidate != current:
-                findings.append(
-                    ShieldFinding(
-                        entity_type="PERSONA",
-                        placeholder=f"[{masker.layer_name}]",
-                        layer=masker.layer_name,
-                        count=1,
+        if apply_semantic_maskers:
+            for masker in self._semantic_maskers:
+                if not masker.is_available():
+                    continue
+                masked_candidate = masker.mask(current)
+                if not _placeholders_preserved(current, masked_candidate):
+                    raise PiiRedactionFailedError(
+                        f"La capa {masker.layer_name} alteró placeholders previos de Capa 1."
                     )
-                )
-            current = masked_candidate
-            if masker.layer_name not in layers_applied:
-                layers_applied.append(masker.layer_name)
+                if masked_candidate != current:
+                    findings.append(
+                        ShieldFinding(
+                            entity_type="PERSONA",
+                            placeholder=f"[{masker.layer_name}]",
+                            layer=masker.layer_name,
+                            count=1,
+                        )
+                    )
+                current = masked_candidate
+                if masker.layer_name not in layers_applied:
+                    layers_applied.append(masker.layer_name)
 
         total_masked = sum(f.count for f in findings)
         verified = False
@@ -708,7 +710,13 @@ class PiiShield:
             if isinstance(node, list):
                 return [_walk(item, field_name) for item in node]
             if isinstance(node, str):
-                res = self.redact_text(node, preserve_postal_code=False, fail_closed=True)
+                # Usa Capa 1 determinista + assert_shield_clean sin invocar recursivamente el SLM
+                res = self.redact_text(
+                    node,
+                    preserve_postal_code=False,
+                    fail_closed=True,
+                    apply_semantic_maskers=False,
+                )
                 if res.pii_masked_count > 0:
                     removed_or_masked += res.pii_masked_count
                     if drop_tainted_values and field_name not in text_fields:

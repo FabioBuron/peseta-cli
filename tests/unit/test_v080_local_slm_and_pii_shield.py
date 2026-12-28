@@ -671,3 +671,154 @@ def test_ml_kit_dataset_notebooks_and_offline_benchmark_smoke(tmp_path: Path) ->
     for row in results:
         assert row["pii_leak_rate"] == 0.0
         assert row["json_valid_rate"] == 1.0
+
+
+def test_ollama_client_openai_compatible_loopback_and_no_recursive_slm_on_enums() -> None:
+    """Verifica /v1/chat/completions loopback y que sanitize_structured_dict no nulifique enums."""
+    from peseta_cli.ai.hybrid_extractor import OllamaLocalSlmClient
+
+    calls: list[tuple[str, str]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._body = body
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class _FakeHttp:
+        def get(self, url: str, timeout: float = 2.0) -> _FakeResp:
+            _ = timeout
+            calls.append(("GET", url))
+            if url.endswith("/api/tags"):
+                return _FakeResp(404, {})
+            if url.endswith("/v1/models"):
+                return _FakeResp(200, {"data": [{"id": "peseta-extract-0.5b-v2-q4_k_m.gguf"}]})
+            return _FakeResp(404, {})
+
+        def post(self, url: str, json: dict[str, Any], timeout: float = 20.0) -> _FakeResp:
+            _ = (timeout, json)
+            calls.append(("POST", url))
+            return _FakeResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"tarifa":"2.0TD","missing_fields":[]}',
+                            }
+                        }
+                    ]
+                },
+            )
+
+    client = OllamaLocalSlmClient(
+        base_url="http://127.0.0.1:11434",
+        model="peseta-extract",
+        http_client=_FakeHttp(),
+    )
+    assert client.is_available() is True
+    parsed = client.extract_invoice("Tarifa 2.0TD", "luz")
+    assert parsed["tarifa"] == "2.0TD"
+    assert any(method == "POST" and url.endswith("/v1/chat/completions") for method, url in calls)
+
+    # sanitize_structured_dict no debe llamar a layer2_slm en enums cortos como '2.0TD'/'auto'
+    mask_calls = 0
+
+    def _noisy_mask(text: str) -> str:
+        nonlocal mask_calls
+        mask_calls += 1
+        return f"[MASKED:{text}]"
+
+    noisy_slm = _FakeLocalSlm(
+        extract_payload={
+            "tarifa": "2.0TD",
+            "dias_facturados": 30,
+            "potencia_p1_kw": 4.6,
+            "potencia_p2_kw": 4.6,
+            "kwh_p1": 100.0,
+            "kwh_p2": 100.0,
+            "kwh_p3": 100.0,
+            "importe_total_eur": 60.0,
+        },
+        mask_fn=_noisy_mask,
+    )
+    res = HybridInvoiceExtractor(local_slm=noisy_slm).extract(
+        "Factura 2.0TD", vertical="luz", solo_local=True
+    )
+    assert res.extracted_local["tarifa"] == "2.0TD"
+    assert res.status == "local_complete"
+    assert mask_calls == 0
+
+
+def test_eval_harness_reports_vertical_missing_f1_and_mask_recall(tmp_path: Path) -> None:
+    """Verifica nuevas métricas de ml/eval_slm_vs_llm.py (`by_vertical`, `missing_fields_f1`)."""
+    data_dir = tmp_path / "ml_eval_metrics"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "ml" / "dataset_gen.py"),
+            "--samples",
+            "40",
+            "--seed",
+            "77",
+            "--out",
+            str(data_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "ml" / "eval_slm_vs_llm.py"),
+            "--dataset",
+            str(data_dir / "test_unseen_layouts.jsonl"),
+            "--modes",
+            "deterministic",
+            "--include-mask",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    metrics = json.loads(out.stdout)[0]
+    assert "by_vertical" in metrics and isinstance(metrics["by_vertical"], dict)
+    assert 0.0 <= metrics["missing_fields_f1"] <= 1.0
+    assert metrics["mask_samples"] >= 0
+    assert metrics["pii_leak_rate"] == 0.0
+
+
+def test_shield_handles_json_escaped_newlines_safely() -> None:
+    """No confunde placeholders tras \\n escapado en JSON, pero sí caza PII real."""
+    from peseta_core.privacy import find_shield_residuals
+
+    clean_json = json.dumps(
+        {
+            "redacted_text": (
+                "Datos del titular:\n[TITULAR_1]\nDirección:\n[DIRECCION_1] (CP 48009)\n"
+                "Contrato: [CONTRATO_1]"
+            )
+        },
+        ensure_ascii=False,
+    )
+    assert find_shield_residuals(clean_json) == []
+
+    dirty_holder_json = json.dumps(
+        {"redacted_text": "Datos del titular:\nElena Ficticia Prueba\nContrato: [CONTRATO_1]"},
+        ensure_ascii=False,
+    )
+    assert "TITULAR" in find_shield_residuals(dirty_holder_json)
+
+    dirty_addr_json = json.dumps(
+        {"redacted_text": "Dirección:\nCalle Ejemplo Ficticia 42, 3B\nContrato: [CONTRATO_1]"},
+        ensure_ascii=False,
+    )
+    assert "DIRECCION_ETIQUETADA" in find_shield_residuals(dirty_addr_json)

@@ -112,7 +112,7 @@ Generado con `ml/dataset_gen.py --samples 500 --seed 123` y evaluado con `ml/eva
 
 | Verificación | Resultado |
 |---|---|
-| `uv run ruff format --check .` | OK (`276` archivos formateados) |
+| `uv run ruff format --check .` | OK (`278` archivos formateados) |
 | `uv run ruff check --no-cache .` | OK (`0` errores) |
 | `uv run mypy packages/core/src packages/cli/src packages/server/src ml/*.py` | OK (`128` archivos, `0` errores) |
 | `uv run pytest -m "not evals and not integration" --cov` | OK (`748` passed, `36` deselected, `91%` cobertura global; `1` fallo de orden de `except` en `cli.py` corregido y re-verificado) |
