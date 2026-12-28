@@ -3791,7 +3791,7 @@ def gas_calefaccion_command(
         str | None,
         typer.Option(
             "--sistema-actual",
-            help="Sistema actual: gas, gasoleo, electrico o aerotermia.",
+            help="Sistema actual: gas, gasoleo, electrico, aerotermia o aire_aire.",
         ),
     ] = None,
     coste_cambio_eur: Annotated[
@@ -3809,6 +3809,13 @@ def gas_calefaccion_command(
     scop: Annotated[
         Decimal | None,
         typer.Option("--scop", help="SCOP estacional de aerotermia (override por zona)."),
+    ] = None,
+    scop_aire_aire: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--scop-aire-aire",
+            help="SCOP estacional de bomba aire-aire / splits (override por zona).",
+        ),
     ] = None,
     rendimiento_gasoleo: Annotated[
         Decimal,
@@ -3859,7 +3866,7 @@ def gas_calefaccion_command(
         typer.Option("--json", help="Devuelve JSON estricto validado en stdout."),
     ] = False,
 ) -> None:
-    """Compara coste anual y amortización: gas TUR, aerotermia, eléctrico y gasóleo C."""
+    """Compara coste anual y amortización: gas TUR, aerotermia, aire-aire, eléctrico y gasóleo."""
     from peseta_cli.services.gas import run_heating_comparison
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -3875,6 +3882,7 @@ def gas_calefaccion_command(
             switch_cost_eur=coste_cambio_eur,
             gas_efficiency=rendimiento_gas,
             scop=scop,
+            scop_aire_aire=scop_aire_aire,
             oil_efficiency=rendimiento_gasoleo,
             heating_oil_price_eur_l=precio_gasoleo_c,
             electric_offpeak_storage=acumuladores_valle,
@@ -6355,6 +6363,27 @@ def hipoteca_amortizar_command(
         Decimal | None,
         typer.Option("--tin", help="TIN anual actual (%)."),
     ] = None,
+    diferencial: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--diferencial",
+            help="Diferencial sobre Euríbor 12M (%) para hipoteca variable (si no pasas --tin).",
+        ),
+    ] = None,
+    euribor: Annotated[
+        Decimal | None,
+        typer.Option(
+            "--euribor",
+            help="Override manual de Euríbor 12M (%) al usar --diferencial.",
+        ),
+    ] = None,
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help="No consulta bde.es al usar --diferencial; usa caché o referencia verificada.",
+        ),
+    ] = False,
     plazo_meses: Annotated[
         int | None,
         typer.Option("--plazo-meses", help="Plazo restante en meses."),
@@ -6418,12 +6447,15 @@ def hipoteca_amortizar_command(
             demo=demo,
             capital_pendiente_eur=capital,
             tin_pct=tin,
+            diferencial_pct=diferencial,
+            euribor_override_pct=euribor,
             plazo_meses=plazo_meses,
             importe_amortizar_eur=importe,
             tipo_hipoteca="variable" if tipo == "variable" else "fija",
             anios_transcurridos=anios_transcurridos,
             comision_pct=comision_pct,
             rendimiento_alternativo_pct=rendimiento_alternativo,
+            offline=offline,
         )
     except MortgageError as exc:
         code = 2 if exc.code in {"MISSING_MORTGAGE_PARAMS", "INVALID_MORTGAGE_PARAMS"} else 1

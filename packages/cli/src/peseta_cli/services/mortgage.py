@@ -160,13 +160,17 @@ def run_mortgage_prepayment(
     demo: bool = False,
     capital_pendiente_eur: Decimal | None = None,
     tin_pct: Decimal | None = None,
+    diferencial_pct: Decimal | None = None,
+    euribor_override_pct: Decimal | None = None,
     plazo_meses: int | None = None,
     importe_amortizar_eur: Decimal | None = None,
     tipo_hipoteca: MortgageModality = "variable",
     anios_transcurridos: int = 3,
     comision_pct: Decimal | None = None,
     rendimiento_alternativo_pct: Decimal | None = None,
+    offline: bool = False,
     db: LocalDatabase | None = None,
+    bde_client: BdeEuriborClient | None = None,
 ) -> MortgagePrepaymentResult:
     """Ejecuta simulación de amortización parcial anticipada (cuota vs plazo + IRPF)."""
     if demo:
@@ -186,36 +190,84 @@ def run_mortgage_prepayment(
         assert_no_pii(res.model_dump_json(), context="mortgage amortizar demo")
         return res
 
-    if (
-        capital_pendiente_eur is None
-        or tin_pct is None
-        or plazo_meses is None
-        or importe_amortizar_eur is None
-    ):
+    if capital_pendiente_eur is None or plazo_meses is None or importe_amortizar_eur is None:
         raise MortgageError(
-            "Faltan --capital, --tin, --plazo-meses o --importe.",
+            "Faltan --capital, --plazo-meses o --importe.",
             code="MISSING_MORTGAGE_PARAMS",
             hint=(
                 "Ejemplo: 'peseta hipoteca amortizar --capital 150000 --tin 3.4 "
-                "--plazo-meses 240 --importe 10000' o '--demo'."
+                "--plazo-meses 240 --importe 10000' o '--diferencial 0.80' o '--demo'."
             ),
         )
+    if tin_pct is None and diferencial_pct is None:
+        raise MortgageError(
+            "Debes indicar --tin o, para hipotecas variables, --diferencial.",
+            code="MISSING_MORTGAGE_PARAMS",
+            hint=(
+                "Ejemplo: 'peseta hipoteca amortizar --capital 150000 --diferencial 0.80 "
+                "--plazo-meses 240 --importe 10000' (usa Euríbor 12M BdE/espejo/referencia)."
+            ),
+        )
+
+    from peseta_cli.storage.db import LocalDatabase
+
+    database = db or LocalDatabase()
+    data_fresh: datetime | None = datetime.now(UTC)
+    src = "local:decimal_engine"
+    degraded = False
+    extra_assumptions: list[str] = []
+    extra_warnings: list[str] = []
+
+    if tin_pct is not None:
+        eff_tin = tin_pct
+    else:
+        assert diferencial_pct is not None
+        if tipo_hipoteca != "variable":
+            raise MortgageError(
+                "--diferencial solo aplica a hipotecas variables (--tipo variable).",
+                code="INVALID_MORTGAGE_PARAMS",
+                hint="Usa '--tipo variable' junto con '--diferencial', o indica '--tin'.",
+            )
+        if euribor_override_pct is not None:
+            now_dt = datetime.now(UTC)
+            eur_rate = euribor_override_pct
+            data_fresh = now_dt
+            src = "local:decimal_engine+user_euribor"
+            eff_tin = (eur_rate + diferencial_pct).quantize(Decimal("0.001"))
+            extra_assumptions.append(
+                f"TIN calculado: Euríbor indicado ({eur_rate:.3f} %) + diferencial "
+                f"({diferencial_pct:.3f} %) = {eff_tin:.3f} %."
+            )
+        else:
+            client = bde_client or BdeEuriborClient(db=database)
+            eur_snap, data_fresh, degraded, bde_warns = client.fetch_euribor_12m(offline=offline)
+            eur_rate = eur_snap.rate_pct
+            src = f"local:{eur_snap.source}"
+            extra_warnings.extend(bde_warns)
+            eff_tin = (eur_rate + diferencial_pct).quantize(Decimal("0.001"))
+            extra_assumptions.append(
+                f"TIN calculado: Euríbor 12M ({eur_rate:.3f} %, {eur_snap.reference_period}, "
+                f"fuente {eur_snap.source}) + diferencial ({diferencial_pct:.3f} %) = "
+                f"{eff_tin:.3f} %."
+            )
+
     res = simulate_mortgage_prepayment(
         capital_pendiente_eur=capital_pendiente_eur,
-        tin_pct=tin_pct,
+        tin_pct=eff_tin,
         plazo_meses=plazo_meses,
         importe_amortizar_eur=importe_amortizar_eur,
         tipo_hipoteca=tipo_hipoteca,
         anios_transcurridos=anios_transcurridos,
         comision_pct=comision_pct,
         rendimiento_alternativo_pct=rendimiento_alternativo_pct,
-        data_freshness=datetime.now(UTC),
+        data_freshness=data_fresh,
+        source=src,
+        degraded_mode=degraded,
+        extra_assumptions=extra_assumptions,
+        extra_warnings=extra_warnings,
     )
     assert_no_pii(res.model_dump_json(), context="mortgage amortizar output")
 
-    from peseta_cli.storage.db import LocalDatabase
-
-    database = db or LocalDatabase()
     _persist_recent_mortgage_analysis(
         database,
         analysis_type="amortizar",

@@ -6,19 +6,30 @@ import os
 import socket
 import ssl
 import time
-import zlib
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
-from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import BaseModel, Field
 
 from peseta_cli import __version__
+from peseta_cli.clients.mirror import (
+    MIRROR_ALLOWED_HOSTS as MITECO_MIRROR_ALLOWED_HOSTS,
+)
+from peseta_cli.clients.mirror import (
+    MITECO_MIRROR_URL as MITECO_MIRROR_URL,
+)
+from peseta_cli.clients.mirror import (
+    download_mirror_json,
+    validate_mirror_url,
+)
+from peseta_cli.clients.mirror import (
+    is_mirror_disabled as is_mirror_disabled,
+)
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.fuel.models import FuelType
 
@@ -34,46 +45,19 @@ MITECO_STATIONS_URLS: tuple[str, ...] = (
     "PreciosCarburantes/EstacionesTerrestres/",
 )
 MITECO_STATIONS_URL = MITECO_STATIONS_URLS[0]
-MITECO_MIRROR_URL = (
-    "https://github.com/FabioBuron/peseta-cli/releases/download/"
-    "data-miteco-latest/miteco_snapshot.json.gz"
-)
-MITECO_MIRROR_ALLOWED_HOSTS: frozenset[str] = frozenset(
-    {
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    }
-)
 MITECO_MIRROR_MAX_COMPRESSED_BYTES = 2 * 1024 * 1024
 MITECO_MIRROR_MAX_DECOMPRESSED_BYTES = 15 * 1024 * 1024
 MITECO_MIRROR_MAX_REDIRECTS = 5
 MITECO_MIRROR_TIMEOUT_SECONDS = 10.0
 MITECO_MIRROR_CACHE_KEY = "mirror_snapshot"
 MITECO_MIRROR_CACHE_TTL_MINUTES = 360
-_FALSY_OR_TRUTHY_DISABLE = frozenset({"1", "true", "yes", "si", "sí"})
-
-
-def is_mirror_disabled(*, disable_mirror: bool = False) -> bool:
-    """True si el espejo GitHub de MITECO está desactivado por flag o PESETA_DISABLE_MIRROR."""
-    if disable_mirror:
-        return True
-    return os.environ.get("PESETA_DISABLE_MIRROR", "").strip().lower() in _FALSY_OR_TRUTHY_DISABLE
+# Re-exportado para compatibilidad con callers/tests existentes.
+_MITECO_MIRROR_ALLOWED_HOSTS_EXPORT = MITECO_MIRROR_ALLOWED_HOSTS
 
 
 def _validate_mirror_url(url: str) -> str:
     """Allowlist estricta HTTPS para la descarga del espejo diario en GitHub Releases."""
-    parsed = urlparse(url.strip())
-    if parsed.scheme.lower() != "https":
-        raise ValueError(f"URL de espejo MITECO rechazada (solo https://): {parsed.scheme!r}")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("URL de espejo MITECO rechazada: no se permiten credenciales userinfo.")
-    if parsed.port is not None and parsed.port != 443:
-        raise ValueError(f"URL de espejo MITECO rechazada (puerto no permitido): {parsed.port}.")
-    host = (parsed.hostname or "").strip().lower()
-    if host not in MITECO_MIRROR_ALLOWED_HOSTS:
-        raise ValueError(f"Host de espejo MITECO no permitido: {host!r}.")
-    return url.strip()
+    return validate_mirror_url(url)
 
 
 def _parse_mirror_fetched_at(payload: dict[str, Any], fallback: datetime) -> datetime:
@@ -605,87 +589,23 @@ class MitecoClient:
         """Descarga el snapshot diario desde GitHub Releases con límites anti zip-bomb y SSRF."""
         if not self._mirror_enabled():
             return None
-        try:
-            current_url = _validate_mirror_url(self.mirror_url)
-        except ValueError:
-            return None
-
         # Aislamiento estricto en tests: si el caller inyecta http_client para mockear MITECO
         # sin mirror_http_client explícito, no se dispara una llamada extra al espejo GitHub.
         if self._mirror_http_client is None and self._http_client is not None:
             return None
-        owns_client = self._mirror_http_client is None
-        client = (
-            self._mirror_http_client
-            if self._mirror_http_client is not None
-            else httpx.Client(timeout=MITECO_MIRROR_TIMEOUT_SECONDS, follow_redirects=False)
+        payload = download_mirror_json(
+            self.mirror_url,
+            gzipped=True,
+            max_compressed_bytes=MITECO_MIRROR_MAX_COMPRESSED_BYTES,
+            max_decompressed_bytes=MITECO_MIRROR_MAX_DECOMPRESSED_BYTES,
+            timeout_seconds=MITECO_MIRROR_TIMEOUT_SECONDS,
+            max_redirects=MITECO_MIRROR_MAX_REDIRECTS,
+            user_agent=_miteco_user_agent(),
+            http_client=self._mirror_http_client,
         )
+        if payload is None:
+            return None
         try:
-            headers = {
-                "Accept": "application/octet-stream, application/gzip, */*",
-                "User-Agent": _miteco_user_agent(),
-            }
-            payload: dict[str, Any] | None = None
-            for hop in range(MITECO_MIRROR_MAX_REDIRECTS + 1):
-                with client.stream(
-                    "GET",
-                    current_url,
-                    headers=headers,
-                    follow_redirects=False,
-                    timeout=MITECO_MIRROR_TIMEOUT_SECONDS,
-                ) as resp:
-                    if resp.status_code in {301, 302, 303, 307, 308}:
-                        if hop >= MITECO_MIRROR_MAX_REDIRECTS:
-                            return None
-                        location = resp.headers.get("Location")
-                        if not location:
-                            return None
-                        next_url = urljoin(current_url, location.strip())
-                        current_url = _validate_mirror_url(next_url)
-                        continue
-                    resp.raise_for_status()
-                    content_length = resp.headers.get("Content-Length")
-                    if content_length:
-                        try:
-                            if int(content_length) > MITECO_MIRROR_MAX_COMPRESSED_BYTES:
-                                return None
-                        except ValueError:
-                            pass
-
-                    total_compressed = 0
-                    total_decompressed = 0
-                    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    out_chunks: list[bytes] = []
-                    for chunk in resp.iter_bytes(chunk_size=65536):
-                        if not chunk:
-                            continue
-                        total_compressed += len(chunk)
-                        if total_compressed > MITECO_MIRROR_MAX_COMPRESSED_BYTES:
-                            return None
-                        rem_budget = MITECO_MIRROR_MAX_DECOMPRESSED_BYTES - total_decompressed + 1
-                        decoded = decompressor.decompress(chunk, max_length=rem_budget)
-                        total_decompressed += len(decoded)
-                        if (
-                            total_decompressed > MITECO_MIRROR_MAX_DECOMPRESSED_BYTES
-                            or decompressor.unconsumed_tail
-                        ):
-                            return None
-                        out_chunks.append(decoded)
-                    tail = decompressor.flush(
-                        MITECO_MIRROR_MAX_DECOMPRESSED_BYTES - total_decompressed + 1
-                    )
-                    total_decompressed += len(tail)
-                    if total_decompressed > MITECO_MIRROR_MAX_DECOMPRESSED_BYTES:
-                        return None
-                    out_chunks.append(tail)
-                    raw_text = b"".join(out_chunks).decode("utf-8")
-                    loaded = json.loads(raw_text)
-                    if not isinstance(loaded, dict):
-                        return None
-                    payload = loaded
-                    break
-            if payload is None:
-                return None
             stations = parse_miteco_stations(payload)
             snapshot_dt = _parse_mirror_fetched_at(payload, now_utc)
             if self.db is not None:
@@ -712,11 +632,8 @@ class MitecoClient:
                     f"antigüedad {age_txt}) en modo degradado."
                 ],
             )
-        except (httpx.HTTPError, ValueError, TypeError, zlib.error, UnicodeDecodeError):
+        except (ValueError, TypeError):
             return None
-        finally:
-            if owns_client:
-                client.close()
 
     def _get_with_ipv4_fallback(
         self,

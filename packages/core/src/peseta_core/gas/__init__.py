@@ -3,6 +3,7 @@
 from peseta_core.fiscal.gas_rules import GasToll
 from peseta_core.gas.heating import (
     CTE_HEATING_INTENSITY_KWH_M2_YEAR,
+    DEFAULT_AIR_TO_AIR_SCOP_BY_ZONE,
     DEFAULT_GAS_EFFICIENCY,
     DEFAULT_HEATING_OIL_EUR_LITER,
     DEFAULT_OIL_EFFICIENCY,
@@ -43,6 +44,7 @@ from peseta_core.gas.simulator import compare_gas_tariffs, simulate_gas_bill
 
 __all__ = [
     "CTE_HEATING_INTENSITY_KWH_M2_YEAR",
+    "DEFAULT_AIR_TO_AIR_SCOP_BY_ZONE",
     "DEFAULT_GAS_EFFICIENCY",
     "DEFAULT_HEATING_OIL_EUR_LITER",
     "DEFAULT_OIL_EFFICIENCY",
