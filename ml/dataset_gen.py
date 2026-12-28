@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -229,7 +230,9 @@ def _apply_ocr_noise(text: str, rng: random.Random, *, strong: bool = False) -> 
         if rng.random() < 0.2:
             noisy = noisy.replace("kWh", "k W h")
         if rng.random() < 0.2:
-            noisy = noisy.replace("P1", "P 1").replace("P2", "P 2").replace("P3", "P 3")
+            noisy = re.sub(r"\bP1\b", "P 1", noisy)
+            noisy = re.sub(r"\bP2\b", "P 2", noisy)
+            noisy = re.sub(r"\bP3\b", "P 3", noisy)
         if rng.random() < 0.15:
             noisy = noisy.replace(": ", ":  ")
         if strong and rng.random() < 0.15:
