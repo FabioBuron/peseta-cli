@@ -71,7 +71,7 @@ _LABELED_HOLDER_RE = re.compile(
     r"titular(?:\s+del\s+(?:contrato|suministro|servicio|recibo))?"
     r"|nombre\s+y\s+apellidos"
     r"|tomador(?:\s+del\s+seguro)?"
-    r"|asegurado(?:\s+principal)?"
+    r"|(?<!inmueble )(?<!bien )asegurado(?:\s+principal)?"
     r"|pagador"
     r"|raz[oó]n\s+social\s+del\s+cliente"
     r"|destinatario"
