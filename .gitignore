@@ -27,3 +27,7 @@ htmlcov/
 ml/data/
 ml/outputs/
 *.gguf
+*.safetensors
+*.bin
+*.pt
+*.ckpt
