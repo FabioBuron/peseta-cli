@@ -7227,21 +7227,21 @@ def redactar_command(
             json_output=effective_json,
             cause=exc,
         )
-    except ValueError as exc:
-        _fail(
-            str(exc),
-            code=2,
-            error_code="INVALID_PARAMETER",
-            hint="Usa --tipo auto, luz, gas, telco o seguros.",
-            json_output=effective_json,
-            cause=exc,
-        )
     except (PiiRedactionFailedError, PiiLeakError) as exc:
         _fail(
             str(exc),
             code=1,
             error_code="PII_REDACTION_FAILED",
             hint="Escudo PII fail-closed activado: no se ha enviado nada al exterior.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except ValueError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa --tipo auto, luz, gas, telco o seguros.",
             json_output=effective_json,
             cause=exc,
         )
