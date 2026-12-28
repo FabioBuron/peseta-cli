@@ -21,6 +21,7 @@ VALID_COMMAND_NAMES: tuple[str, ...] = (
     "hipoteca",
     "perfil",
     "informe",
+    "redactar",
     "mcp",
     "skill",
     "describe",
@@ -37,6 +38,7 @@ LEGACY_COMMAND_ALIASES: dict[str, str] = {
     "insurance audit": "seguros",
     "mortgage": "hipoteca",
     "report": "informe",
+    "privacizar": "redactar",
 }
 
 
@@ -2864,6 +2866,130 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=False,
                 profile_field=None,
                 description="Emite salida estructurada en JSON por stdout.",
+            ),
+        ),
+    ),
+    "redactar": CommandHelpSpec(
+        name="redactar",
+        panel="Perfil e Informes",
+        summary="Enmascara PII (fail-closed) y extrae campos en local.",
+        description=(
+            "Aplica el Escudo PII fail-closed en local (CUPS, DNI/NIE/CIF, IBAN, tarjetas "
+            "Luhn, contratos/mandatos SEPA, titular, dirección postal con CP opcional y cajas "
+            "negras en imágenes con OCR local) y extrae campos de factura sin enviar datos "
+            "privados a ningún LLM externo."
+        ),
+        legacy_aliases=("privacizar",),
+        autodetected_formats=(
+            "Texto plano (.txt, .md, .csv) con facturas de luz, gas, telco o seguros.",
+            "PDF con capa de texto (.pdf) si peseta[ai] / pypdfium2 está disponible.",
+            "Imágenes (.png, .jpg, .webp) únicamente con OCR + Pillow local (fail-closed).",
+        ),
+        profile_integration=(
+            "No escribe datos privados en SQLite; usa PESETA_LOCAL_SLM_URL solo en loopback "
+            "(127.0.0.1, localhost o ::1) cuando está configurado."
+        ),
+        privacy_and_fallback=(
+            "Escudo fail-closed: si persiste PII o falta OCR para una imagen, aborta (exit 1).",
+            "Devuelve extracted_local, missing_fields y redacted_text verificado sin PII.",
+            "Cero llamadas a LLMs externos.",
+        ),
+        examples=(
+            (
+                "Redactar una factura de luz y extraer campos en JSON",
+                "peseta redactar factura.txt --tipo luz --json --no-input",
+            ),
+            (
+                "Solo enmascarar PII sin extracción local",
+                "peseta redactar factura.txt --no-extraer-local --salida limpia.txt",
+            ),
+            (
+                "Autodetectar vertical y guardar copia saneada (0600)",
+                "peseta redactar factura.pdf --salida saneada.txt --json --no-input",
+            ),
+        ),
+        exit_codes=(
+            (0, "Redacción verificada (0 PII); resultado emitido en stdout o --salida."),
+            (1, "Bloqueo fail-closed del Escudo PII o falta OCR/Pillow para imagen/PDF escaneado."),
+            (2, "Archivo no encontrado o parámetro --tipo inválido."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="archivo",
+                kind="argument",
+                flags=("ARCHIVO",),
+                type="path",
+                required=True,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Ruta al archivo de factura (.txt, .pdf o imagen).",
+            ),
+            ParamHelpSpec(
+                name="tipo",
+                kind="option",
+                flags=("--tipo",),
+                type="string",
+                required=False,
+                allowed_values=("auto", "luz", "gas", "telco", "seguros"),
+                factory_default="auto",
+                profile_field=None,
+                description="Vertical de la factura (auto lo detecta por contenido).",
+            ),
+            ParamHelpSpec(
+                name="extraer_local",
+                kind="option",
+                flags=("--extraer-local", "--no-extraer-local"),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=True,
+                profile_field=None,
+                description="Intenta extraer campos en local antes de enmascarar.",
+            ),
+            ParamHelpSpec(
+                name="solo_local",
+                kind="option",
+                flags=("--solo-local",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=True,
+                profile_field=None,
+                description="Garantiza 0 llamadas a cualquier LLM externo.",
+            ),
+            ParamHelpSpec(
+                name="salida",
+                kind="option",
+                flags=("--salida",),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Guarda el texto saneado o PNG redactado con permisos 0600.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout.",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Fuerza modo no interactivo.",
             ),
         ),
     ),
