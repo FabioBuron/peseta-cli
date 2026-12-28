@@ -21,7 +21,7 @@ ROOT_HELP_EPILOG = (
     "  • 1           Error operativo, de red/APIs públicas o fuga de PII.\n"
     "  • 2           Error de validación, uso incorrecto o modo no-TTY.\n"
     "\n"
-    "Para detalle completo de un comando usa 'peseta COMANDO --help', "
+    "Para detalle completo de un comando usa 'peseta COMANDO --help',\n"
     "'peseta ayuda COMANDO' o 'peseta describe COMANDO --json'."
 )
 
@@ -78,6 +78,10 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             (
                 "perfil",
                 "Gestiona tus preferencias locales (territorio, bono social, vehículo y potencia).",
+            ),
+            (
+                "redactar",
+                "Enmascara PII en facturas (fail-closed) y extrae campos en local.",
             ),
         ),
     ),

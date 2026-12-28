@@ -93,6 +93,31 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
                 "dry_run": {"type": "boolean"},
             },
         }
+    elif canonical == "redactar":
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "RedactCommandOutput",
+            "type": "object",
+            "properties": {
+                "source_kind": {"type": "string"},
+                "vertical": {"type": "string"},
+                "status": {"type": "string"},
+                "extractor_stage": {"type": "string"},
+                "llm_fallback_used": {"type": "boolean"},
+                "extracted_local": {"type": "object"},
+                "missing_fields": {"type": "array", "items": {"type": "string"}},
+                "coherence_issues": {"type": "array", "items": {"type": "string"}},
+                "confidence": {"type": "number"},
+                "redacted_text": {"type": ["string", "null"]},
+                "pii_masked_count": {"type": "integer"},
+                "pii_verified_clean": {"type": "boolean"},
+                "preserved_postal_codes": {"type": "array", "items": {"type": "string"}},
+                "layers_applied": {"type": "array", "items": {"type": "string"}},
+                "warnings": {"type": "array", "items": {"type": "string"}},
+                "output_file": {"type": ["string", "null"]},
+            },
+            "required": ["source_kind", "status", "pii_verified_clean"],
+        }
 
     if model is not None:
         return _json_schema_for(model)

@@ -7166,6 +7166,159 @@ def hipoteca_cambiar_command(
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
+@app.command("redactar", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_PROFILE)
+def redactar_command(
+    archivo: Annotated[
+        Path,
+        typer.Argument(help="Ruta al archivo de factura (.txt, .pdf o imagen)."),
+    ],
+    tipo: Annotated[
+        str,
+        typer.Option("--tipo", help="Vertical: auto, luz, gas, telco o seguros."),
+    ] = "auto",
+    extraer_local: Annotated[
+        bool,
+        typer.Option(
+            "--extraer-local/--no-extraer-local",
+            help="Intenta extraer campos en local antes de enmascarar.",
+        ),
+    ] = True,
+    solo_local: Annotated[
+        bool,
+        typer.Option("--solo-local", help="Garantiza 0 llamadas a cualquier LLM externo."),
+    ] = True,
+    salida: Annotated[
+        Path | None,
+        typer.Option("--salida", help="Guarda el texto saneado o PNG redactado (0600)."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
+) -> None:
+    """Enmascara PII en facturas (fail-closed) y extrae campos en local."""
+    _ = no_input
+    import json as _json
+
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.redact_cmd import run_redact_file
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.privacy.shield import PiiRedactionFailedError
+
+    effective_json = _json_enabled(json_output)
+    try:
+        payload = run_redact_file(
+            archivo,
+            tipo=tipo,
+            extraer_local=extraer_local,
+            solo_local=solo_local,
+            salida=salida,
+        )
+    except FileNotFoundError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="FILE_NOT_FOUND",
+            hint="Verifica la ruta del archivo e inténtalo de nuevo.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except ValueError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa --tipo auto, luz, gas, telco o seguros.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except (PiiRedactionFailedError, PiiLeakError) as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_REDACTION_FAILED",
+            hint="Escudo PII fail-closed activado: no se ha enviado nada al exterior.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except AiPipelineError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="AI_PIPELINE_ERROR",
+            hint="Verifica el endpoint local o los requisitos opcionales de peseta[ai].",
+            json_output=effective_json,
+            cause=exc,
+        )
+
+    if effective_json:
+        sys.stdout.write(_json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return
+
+    console = make_console()
+    if payload.get("source_kind") == "image":
+        console.print(
+            f"[bold green]Imagen redactada[/bold green] · "
+            f"Regiones ocultadas: {payload['regions_masked']} · "
+            f"Verificada limpia: {payload['pii_verified_clean']}"
+        )
+        if payload.get("output_file"):
+            console.print(f"Guardado en: {payload['output_file']}")
+        return
+
+    console.print(
+        f"[bold cyan]Escudo PII fail-closed[/bold cyan] · "
+        f"Vertical: {payload['vertical']} · Estado: {payload['status']}"
+    )
+    console.print(
+        f"PII enmascarada: {payload['pii_masked_count']} · "
+        f"Verificada limpia: {payload['pii_verified_clean']} · "
+        f"Confianza local: {payload['confidence']:.2f}"
+    )
+    extracted = payload.get("extracted_local") or {}
+    if extracted:
+        console.print(f"Extraido local: {', '.join(sorted(extracted.keys()))}")
+    missing = payload.get("missing_fields") or []
+    if missing:
+        console.print(f"Campos faltantes: {', '.join(missing)}")
+    if payload.get("output_file"):
+        console.print(f"Texto saneado guardado en: {payload['output_file']}")
+    else:
+        console.print("--- Texto saneado ---")
+        typer.echo(str(payload.get("redacted_text") or ""))
+    for warn in payload.get("warnings") or ():
+        console.print(f"[yellow]Aviso: {warn}[/yellow]")
+
+
+@app.command("privacizar", hidden=True)
+def privacizar_alias_command(
+    archivo: Annotated[
+        Path,
+        typer.Argument(help="Alias de 'peseta redactar'."),
+    ],
+    tipo: Annotated[str, typer.Option("--tipo")] = "auto",
+    extraer_local: Annotated[bool, typer.Option("--extraer-local/--no-extraer-local")] = True,
+    solo_local: Annotated[bool, typer.Option("--solo-local")] = True,
+    salida: Annotated[Path | None, typer.Option("--salida")] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    no_input: Annotated[bool, typer.Option("--no-input")] = False,
+) -> None:
+    """Alias oculto de 'peseta redactar'."""
+    redactar_command(
+        archivo=archivo,
+        tipo=tipo,
+        extraer_local=extraer_local,
+        solo_local=solo_local,
+        salida=salida,
+        json_output=json_output,
+        no_input=no_input,
+    )
+
+
 @app.command("ayuda", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def ayuda_command(
     ctx: typer.Context,
