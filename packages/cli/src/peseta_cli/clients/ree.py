@@ -9,10 +9,18 @@ import httpx
 from pydantic import BaseModel, Field
 
 from peseta_cli import __version__
+from peseta_cli.clients.mirror import (
+    PVPC_MIRROR_URL,
+    download_mirror_json,
+    is_mirror_disabled,
+)
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
 from peseta_core.electricity.simulator import HourlyPricePoint
 from peseta_core.fiscal.rules import Territory
+
+PVPC_MIRROR_MAX_COMPRESSED_BYTES = 2 * 1024 * 1024
+PVPC_MIRROR_MAX_DECOMPRESSED_BYTES = 12 * 1024 * 1024
 
 
 def _ree_user_agent() -> str:
@@ -154,10 +162,95 @@ class ReePvpcClient:
         db: LocalDatabase | None = None,
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 15.0,
+        allow_mirror: bool = True,
+        mirror_url: str = PVPC_MIRROR_URL,
+        mirror_http_client: httpx.Client | None = None,
     ) -> None:
         self.db = db
         self._http_client = http_client
         self.timeout_seconds = timeout_seconds
+        self.allow_mirror = allow_mirror
+        self.mirror_url = mirror_url
+        self._mirror_http_client = mirror_http_client
+
+    def _mirror_enabled(self) -> bool:
+        return self.allow_mirror and not is_mirror_disabled()
+
+    def _download_pvpc_mirror(
+        self,
+        *,
+        geo_id: int,
+        geo_limit: str,
+        expected_hours: set[datetime],
+        now_utc: datetime,
+        live_reason: str,
+    ) -> PvpcFetchResult | None:
+        # Aislamiento estricto en tests que inyectan http_client sin mirror_http_client.
+        if not self._mirror_enabled():
+            return None
+        if self._mirror_http_client is None and self._http_client is not None:
+            return None
+        payload = download_mirror_json(
+            self.mirror_url,
+            gzipped=True,
+            max_compressed_bytes=PVPC_MIRROR_MAX_COMPRESSED_BYTES,
+            max_decompressed_bytes=PVPC_MIRROR_MAX_DECOMPRESSED_BYTES,
+            timeout_seconds=10.0,
+            user_agent=_ree_user_agent(),
+            http_client=self._mirror_http_client,
+        )
+        if payload is None:
+            return None
+        geos = payload.get("geos")
+        if not isinstance(geos, dict):
+            return None
+        raw_rows = geos.get(str(geo_id))
+        if not isinstance(raw_rows, list) or not raw_rows:
+            return None
+        all_points: list[HourlyPricePoint] = []
+        matched: dict[datetime, HourlyPricePoint] = {}
+        for row in raw_rows:
+            if not isinstance(row, (list, tuple)) or len(row) < 2:
+                continue
+            try:
+                ts_utc = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00")).astimezone(UTC)
+                price_kwh = Decimal(str(row[1])) / Decimal("1000")
+            except (ValueError, TypeError, ArithmeticError):
+                continue
+            pt = HourlyPricePoint(ts_utc=ts_utc, price_eur_kwh=price_kwh)
+            all_points.append(pt)
+            if ts_utc in expected_hours:
+                matched[ts_utc] = pt
+        if not matched:
+            return None
+        raw_fetched = payload.get("fetched_at_utc")
+        snapshot_dt = now_utc
+        if isinstance(raw_fetched, str) and raw_fetched.strip():
+            try:
+                parsed_dt = datetime.fromisoformat(raw_fetched.strip().replace("Z", "+00:00"))
+                snapshot_dt = (
+                    parsed_dt.astimezone(UTC)
+                    if parsed_dt.tzinfo is not None
+                    else parsed_dt.replace(tzinfo=UTC)
+                )
+            except ValueError:
+                snapshot_dt = now_utc
+        if self.db is not None and all_points:
+            self.db.upsert_pvpc_prices(geo_id, all_points, fetched_at=snapshot_dt)
+        ordered = [matched[ts] for ts in sorted(matched)]
+        return PvpcFetchResult(
+            prices=ordered,
+            source="mirror:github_pvpc_snapshot",
+            degraded_mode=True,
+            data_freshness=snapshot_dt,
+            geo_id=geo_id,
+            geo_limit=geo_limit,
+            warnings=[
+                f"{live_reason} Usando snapshot espejo diario PVPC de GitHub "
+                f"({snapshot_dt.strftime('%Y-%m-%d %H:%M UTC')}, {len(ordered)}/"
+                f"{len(expected_hours)} h) en modo degradado."
+            ],
+        )
 
     def _fetch_chunk_http(
         self,
@@ -261,13 +354,23 @@ class ReePvpcClient:
                 client.close()
 
         if errors:
+            live_reason = f"Error al consultar apidatos.ree.es ({'; '.join(errors)})."
+            mirror_res = self._download_pvpc_mirror(
+                geo_id=geo_id,
+                geo_limit=geo_limit,
+                expected_hours=expected_hours,
+                now_utc=current_now,
+                live_reason=live_reason,
+            )
+            if mirror_res is not None:
+                return mirror_res
             return self._fallback_from_stale(
                 geo_id=geo_id,
                 geo_limit=geo_limit,
                 start_date=start_date,
                 end_date=end_date,
                 cached_map=fetched_map,
-                reason=f"Error al consultar apidatos.ree.es ({'; '.join(errors)}).",
+                reason=live_reason,
             )
 
         ordered_prices = [fetched_map[ts] for ts in sorted(fetched_map) if ts in expected_hours]

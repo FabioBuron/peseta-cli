@@ -63,6 +63,7 @@ from peseta_core.fuel.optimizer import (
     optimize_fuel_stops,
     optimize_nearby_fuel,
 )
+from peseta_core.fuel.places import resolve_spain_place_offline
 
 __all__ = [
     "APPLE_MAPS_MULTISTOP_WARNING",
@@ -115,6 +116,7 @@ __all__ = [
     "parse_brand_inputs",
     "parse_google_maps_url",
     "parse_maps_url",
+    "resolve_spain_place_offline",
     "sanitize_maps_location_label",
     "unwrap_google_consent_url",
     "validate_brand_filter",

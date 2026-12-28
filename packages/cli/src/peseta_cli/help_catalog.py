@@ -2400,7 +2400,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         legacy_aliases=("mortgage",),
         autodetected_formats=(
             "Subcomando `bonificaciones` con --producto 'nombre:coste_banco:coste_mercado:dto'.",
-            "Subcomando `amortizar` con capital, TIN, plazo e importe a amortizar.",
+            "Subcomando `amortizar` con capital, --tin (o --diferencial + Euríbor BdE), "
+            "plazo e importe.",
             "Subcomando `cambiar` con Euríbor 12M en vivo de BdE o --euribor manual.",
         ),
         profile_integration=(
@@ -2409,8 +2410,9 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         ),
         privacy_and_fallback=(
             "Cero datos personales (sin nombres, IBAN, DNI ni direcciones).",
-            "Consulta `bde.es` solo cuando se requiere Euríbor 12M en `cambiar` (caché SQLite "
-            "24 h); cae a caché caducada o referencia verificada con `--offline`.",
+            "Consulta `bde.es` solo cuando se requiere Euríbor 12M en `cambiar` o `amortizar "
+            "--diferencial` (caché SQLite 24 h, espejo GitHub o referencia verificada con "
+            "`--offline`).",
         ),
         examples=(
             ("Analizar bonificaciones en demo", "peseta hipoteca bonificaciones --demo --json"),
@@ -2463,7 +2465,8 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
         panel="Comandos principales",
         summary=(
             "Compara coste anual y amortización entre gas natural (TUR/libre), "
-            "aerotermia, radiadores eléctricos (o acumuladores valle P3) y gasóleo C."
+            "aerotermia, bomba aire-aire (splits), radiadores eléctricos (o acumuladores "
+            "valle P3) y gasóleo C."
         ),
         description=(
             "Estima el coste anual total (energía, término fijo e impuestos/IVA/IGIC) "
@@ -2540,7 +2543,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 flags=("--sistema-actual",),
                 type="string | null",
                 required=False,
-                allowed_values=("gas", "gasoleo", "electrico", "aerotermia"),
+                allowed_values=("gas", "gasoleo", "electrico", "aerotermia", "aire_aire"),
                 factory_default=None,
                 profile_field=None,
                 description="Sistema actual para calcular ahorro anual y payback.",
@@ -2577,6 +2580,17 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
                 factory_default=None,
                 profile_field=None,
                 description="SCOP estacional de aerotermia (override por zona).",
+            ),
+            ParamHelpSpec(
+                name="scop_aire_aire",
+                kind="option",
+                flags=("--scop-aire-aire",),
+                type="decimal | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="SCOP estacional de bomba aire-aire / splits (override por zona).",
             ),
             ParamHelpSpec(
                 name="rendimiento_gasoleo",

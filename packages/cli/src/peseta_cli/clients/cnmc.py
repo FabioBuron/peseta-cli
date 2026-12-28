@@ -10,6 +10,11 @@ import httpx
 from pydantic import BaseModel, Field, TypeAdapter
 
 from peseta_cli import __version__
+from peseta_cli.clients.mirror import (
+    CNMC_MIRROR_URL,
+    download_mirror_json,
+    is_mirror_disabled,
+)
 from peseta_cli.storage.db import LocalDatabase
 from peseta_core.cnmc import (
     CNMC_ATTRIBUTION,
@@ -21,6 +26,9 @@ from peseta_core.cnmc import (
 from peseta_core.electricity.calendar import MADRID_TZ
 from peseta_core.electricity.simulator import ElectricityTariff
 from peseta_core.gas.models import GasTariff
+
+CNMC_MIRROR_MAX_COMPRESSED_BYTES = 2 * 1024 * 1024
+CNMC_MIRROR_MAX_DECOMPRESSED_BYTES = 12 * 1024 * 1024
 
 _CNMC_DISABLED_VALUES = {"off", "0", "false", "disabled", "none"}
 _ELEC_ADAPTER = TypeAdapter(list[ElectricityTariff])
@@ -69,12 +77,94 @@ class CnmcPublicClient:
         timeout_seconds: float = 15.0,
         offers_url: str = CNMC_PUBLIC_OFFERS_URL,
         params_url: str = CNMC_PUBLIC_PARAMS_URL,
+        allow_mirror: bool = True,
+        mirror_url: str = CNMC_MIRROR_URL,
+        mirror_http_client: httpx.Client | None = None,
     ) -> None:
         self.db = db
         self._http_client = http_client
         self.timeout_seconds = timeout_seconds
         self.offers_url = offers_url
         self.params_url = params_url
+        self.allow_mirror = allow_mirror
+        self.mirror_url = mirror_url
+        self._mirror_http_client = mirror_http_client
+
+    def _mirror_enabled(self) -> bool:
+        return self.allow_mirror and not is_mirror_disabled()
+
+    def _download_cnmc_mirror(
+        self,
+        now_utc: datetime,
+    ) -> tuple[list[ElectricityTariff], list[GasTariff], str, datetime] | None:
+        # Aislamiento estricto en tests que inyectan http_client sin mirror_http_client.
+        if not self._mirror_enabled():
+            return None
+        if self._mirror_http_client is None and self._http_client is not None:
+            return None
+        payload = download_mirror_json(
+            self.mirror_url,
+            gzipped=True,
+            max_compressed_bytes=CNMC_MIRROR_MAX_COMPRESSED_BYTES,
+            max_decompressed_bytes=CNMC_MIRROR_MAX_DECOMPRESSED_BYTES,
+            timeout_seconds=10.0,
+            user_agent=_public_user_agent(),
+            http_client=self._mirror_http_client,
+        )
+        if payload is None:
+            return None
+        try:
+            elec_raw = payload.get("electricity")
+            gas_raw = payload.get("gas")
+            elec_tariffs = (
+                _ELEC_ADAPTER.validate_python(elec_raw) if isinstance(elec_raw, list) else []
+            )
+            gas_tariffs = _GAS_ADAPTER.validate_python(gas_raw) if isinstance(gas_raw, list) else []
+        except ValueError:
+            return None
+        if not elec_tariffs and not gas_tariffs:
+            return None
+
+        snapshot_dt = now_utc
+        raw_fetched = payload.get("fetched_at_utc")
+        if isinstance(raw_fetched, str) and raw_fetched.strip():
+            try:
+                parsed_dt = datetime.fromisoformat(raw_fetched.strip().replace("Z", "+00:00"))
+                snapshot_dt = (
+                    parsed_dt.astimezone(UTC)
+                    if parsed_dt.tzinfo is not None
+                    else parsed_dt.replace(tzinfo=UTC)
+                )
+            except ValueError:
+                snapshot_dt = now_utc
+        snap_id = str(
+            payload.get("snapshot_id") or f"cnmc-{snapshot_dt.date().isoformat()}"
+        ).strip()
+
+        if self.db is not None:
+            if len(elec_tariffs) >= 5:
+                elec_json = _ELEC_ADAPTER.dump_json(
+                    elec_tariffs, exclude_none=True, exclude_defaults=True
+                ).decode("utf-8")
+                self.db.save_catalog_cache(
+                    "electricity",
+                    snapshot_id=snap_id,
+                    catalog_source="cnmc_live",
+                    payload_json=elec_json,
+                    fetched_at=snapshot_dt,
+                )
+            if len(gas_tariffs) >= 5:
+                gas_json = _GAS_ADAPTER.dump_json(
+                    gas_tariffs, exclude_none=True, exclude_defaults=True
+                ).decode("utf-8")
+                self.db.save_catalog_cache(
+                    "gas",
+                    snapshot_id=snap_id,
+                    catalog_source="cnmc_live",
+                    payload_json=gas_json,
+                    fetched_at=snapshot_dt,
+                )
+        return elec_tariffs, gas_tariffs, snap_id, snapshot_dt
 
     def _load_fresh_electricity(self, now_utc: datetime) -> CnmcElectricityFetchResult | None:
         if self.db is None:
@@ -253,6 +343,26 @@ class CnmcPublicClient:
         try:
             elec_tariffs, _, snap_id, dl_warnings = self._download_and_store_both(current_now)
         except (httpx.HTTPError, ValueError, TypeError) as exc:
+            mirror_data = self._download_cnmc_mirror(current_now)
+            if mirror_data is not None and len(mirror_data[0]) >= 5:
+                m_elec, _, m_snap_id, m_dt = mirror_data
+                m_warn = (
+                    f"API pública CNMC no disponible ({type(exc).__name__}); usando snapshot "
+                    f"espejo diario de GitHub ({m_dt.strftime('%Y-%m-%d %H:%M UTC')}) "
+                    "en modo degradado."
+                )
+                return (
+                    CnmcElectricityFetchResult(
+                        tariffs=m_elec,
+                        catalog_source="cnmc_live",
+                        source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
+                        degraded_mode=True,
+                        data_freshness=m_dt,
+                        warnings=[m_warn],
+                    ),
+                    [m_warn],
+                    True,
+                )
             warn = (
                 f"API pública CNMC no disponible ({type(exc).__name__}); "
                 "usando caché local o catálogo curado."
@@ -263,6 +373,26 @@ class CnmcPublicClient:
             return None, [warn], True
 
         if len(elec_tariffs) < 5:
+            mirror_data = self._download_cnmc_mirror(current_now)
+            if mirror_data is not None and len(mirror_data[0]) >= 5:
+                m_elec, _, m_snap_id, m_dt = mirror_data
+                m_warn = (
+                    f"API pública CNMC devolvió pocas ofertas eléctricas ({len(elec_tariffs)}); "
+                    f"usando snapshot espejo diario de GitHub "
+                    f"({m_dt.strftime('%Y-%m-%d %H:%M UTC')}) en modo degradado."
+                )
+                return (
+                    CnmcElectricityFetchResult(
+                        tariffs=m_elec,
+                        catalog_source="cnmc_live",
+                        source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
+                        degraded_mode=True,
+                        data_freshness=m_dt,
+                        warnings=[m_warn],
+                    ),
+                    [m_warn],
+                    True,
+                )
             warn = (
                 f"API pública CNMC devolvió pocas ofertas eléctricas ({len(elec_tariffs)}); "
                 "usando caché local o catálogo curado."
@@ -307,6 +437,26 @@ class CnmcPublicClient:
         try:
             _, gas_tariffs, snap_id, dl_warnings = self._download_and_store_both(current_now)
         except (httpx.HTTPError, ValueError, TypeError) as exc:
+            mirror_data = self._download_cnmc_mirror(current_now)
+            if mirror_data is not None and len(mirror_data[1]) >= 5:
+                _, m_gas, m_snap_id, m_dt = mirror_data
+                m_warn = (
+                    f"API pública CNMC no disponible ({type(exc).__name__}); usando snapshot "
+                    f"espejo diario de GitHub ({m_dt.strftime('%Y-%m-%d %H:%M UTC')}) "
+                    "en modo degradado."
+                )
+                return (
+                    CnmcGasFetchResult(
+                        tariffs=m_gas,
+                        catalog_source="cnmc_live",
+                        source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
+                        degraded_mode=True,
+                        data_freshness=m_dt,
+                        warnings=[m_warn],
+                    ),
+                    [m_warn],
+                    True,
+                )
             warn = (
                 f"API pública CNMC no disponible ({type(exc).__name__}); "
                 "usando caché local o catálogo curado."
@@ -317,6 +467,26 @@ class CnmcPublicClient:
             return None, [warn], True
 
         if len(gas_tariffs) < 5:
+            mirror_data = self._download_cnmc_mirror(current_now)
+            if mirror_data is not None and len(mirror_data[1]) >= 5:
+                _, m_gas, m_snap_id, m_dt = mirror_data
+                m_warn = (
+                    f"API pública CNMC devolvió pocas ofertas de gas ({len(gas_tariffs)}); "
+                    f"usando snapshot espejo diario de GitHub "
+                    f"({m_dt.strftime('%Y-%m-%d %H:%M UTC')}) en modo degradado."
+                )
+                return (
+                    CnmcGasFetchResult(
+                        tariffs=m_gas,
+                        catalog_source="cnmc_live",
+                        source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
+                        degraded_mode=True,
+                        data_freshness=m_dt,
+                        warnings=[m_warn],
+                    ),
+                    [m_warn],
+                    True,
+                )
             warn = (
                 f"API pública CNMC devolvió pocas ofertas de gas ({len(gas_tariffs)}); "
                 "usando caché local o catálogo curado."
