@@ -87,7 +87,18 @@ def run_redact_file(
     if os.environ.get("PESETA_LOCAL_SLM_URL") or os.environ.get("PESETA_LOCAL_SLM_MODEL"):
         local_slm = OllamaLocalSlmClient()
 
-    extractor = HybridInvoiceExtractor(local_slm=local_slm)
+    semantic_maskers: list[Any] = []
+    from peseta_cli.ai.onnx_pii_masker import OnnxPiiMasker, resolve_onnx_pii_model_dir
+
+    if resolve_onnx_pii_model_dir() is not None:
+        onnx_masker = OnnxPiiMasker()
+        if onnx_masker.is_available():
+            semantic_maskers.append(onnx_masker)
+
+    extractor = HybridInvoiceExtractor(
+        local_slm=local_slm,
+        semantic_maskers=semantic_maskers or None,
+    )
     result = extractor.extract(
         raw_text,
         vertical=vertical,
