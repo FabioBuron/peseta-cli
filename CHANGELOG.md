@@ -2,6 +2,21 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.7.3] — 2026-12-28
+
+### Añadido
+- **Resiliencia en sandboxes cloud sin URLs ni allowlists manuales:**
+  - Nomenclátor offline curado de España (`spain_places.json`: 235 municipios, capitales, nudos de autovía y 52 prefijos postales, 15,2 KB, cero PII) como fallback automático cuando Photon/ORS no resuelve DNS en `peseta ruta` y `peseta ruta cerca`, sin contaminar la caché SQLite.
+  - Fallback de corredor geodésico (`x1,22`, exceso triangular por tramo, soporte `--ida-y-vuelta`, bloqueo de cruces marítimos, `has_toll=None`, enlaces Google/Apple Maps) cuando Valhalla no responde por red o DNS.
+  - Cliente compartido seguro de espejos en GitHub Releases (`clients/mirror.py`: allowlist HTTPS, redirecciones acotadas y tope anti zip-bomb) extendido a **REE PVPC**, **CNMC (luz + gas)** y **Banco de España (Euríbor 12M)**, además de MITECO.
+  - Generador unificado `scripts/build_data_snapshots.py` (`--feeds`, `--allow-partial`, `assert_no_pii`, topes `< 1 MB` gz / `< 64 KB` json) y workflow `miteco-snapshot.yml` actualizando la pre-release fija `data-miteco-latest` (`--prerelease --latest=false`).
+- **`peseta hipoteca amortizar --diferencial`:** permite simular amortización parcial en hipotecas variables sin inventar ofertas en `cambiar`, consultando Euríbor 12M (BdE live / espejo GitHub / caché / referencia curada o `--euribor` / `--offline`).
+- **5.º sistema en `peseta gas calefaccion` (`aire_aire`):** añade bomba de calor aire-aire / splits inverter con `--scop-aire-aire` y alias (`splits`, `aire-aire`, `air_to_air`, `ac`) en motor, CLI, MCP, ayuda y esquemas (`heating.schema.json`, `mortgage.schema.json`).
+
+### Corregido
+- **Preservación del espejo PVPC en `services/electricity.py`:** persiste y no sobrescribe `mirror:github_pvpc_snapshot` con caché caducada.
+- **Corte HTTP 429 en Valhalla:** `_ValhallaRateLimitedError` hereda de `_ValhallaUnavailableError` para conservar la parada temprana en verificaciones de desvío.
+
 ## [0.7.2] — 2026-12-26
 
 ### Cambiado
