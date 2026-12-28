@@ -31,7 +31,7 @@ from peseta_core.cnmc import (
 from peseta_core.electricity.calendar import MADRID_TZ, hours_in_local_day
 from peseta_core.electricity.simulator import ElectricityTariff
 from peseta_core.gas.models import GasTariff
-from peseta_core.privacy import assert_no_pii
+from peseta_core.privacy import PiiLeakError, assert_no_pii
 
 ALL_FEEDS: tuple[str, ...] = ("miteco", "pvpc", "cnmc", "bde")
 REE_GEO_IDS: tuple[tuple[int, str], ...] = (
@@ -138,6 +138,19 @@ def _fetch_pvpc_geos_live(
     return geos_out
 
 
+def _sanitize_cnmc_offer_ids(rows: list[dict[str, Any]], *, section: str) -> list[dict[str, Any]]:
+    """Sustituye offer_id que coincidan por azar con un patrón CIF/DNI/matrícula."""
+    cleaned: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows, start=1):
+        offer_id = str(row.get("offer_id") or "")
+        try:
+            assert_no_pii(offer_id, context=f"cnmc.{section}.offer_id")
+            cleaned.append(row)
+        except PiiLeakError:
+            cleaned.append({**row, "offer_id": f"cnmc-{section}-id-{idx:04d}"})
+    return cleaned
+
+
 def build_cnmc_snapshot_payload(
     raw_offers: Any,
     raw_params: Any,
@@ -153,17 +166,25 @@ def build_cnmc_snapshot_payload(
         raise ValueError(
             f"Snapshot CNMC insuficiente (elec={len(elec_tariffs)}, gas={len(gas_tariffs)})."
         )
+    elec_rows = _sanitize_cnmc_offer_ids(
+        _ELEC_ADAPTER.dump_python(
+            elec_tariffs, mode="json", exclude_none=True, exclude_defaults=True
+        ),
+        section="elec",
+    )
+    gas_rows = _sanitize_cnmc_offer_ids(
+        _GAS_ADAPTER.dump_python(
+            gas_tariffs, mode="json", exclude_none=True, exclude_defaults=True
+        ),
+        section="gas",
+    )
     return {
         "schema_version": 1,
         "source": "cnmc_official_snapshot",
         "snapshot_id": f"cnmc-{madrid_day.isoformat()}",
         "fetched_at_utc": now_utc.isoformat(),
-        "electricity": _ELEC_ADAPTER.dump_python(
-            elec_tariffs, mode="json", exclude_none=True, exclude_defaults=True
-        ),
-        "gas": _GAS_ADAPTER.dump_python(
-            gas_tariffs, mode="json", exclude_none=True, exclude_defaults=True
-        ),
+        "electricity": elec_rows,
+        "gas": gas_rows,
     }
 
 
