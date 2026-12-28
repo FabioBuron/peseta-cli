@@ -1,13 +1,14 @@
 """Generador determinista de dataset sintético español (0 PII real) para SLM/VLM.
 
-Produce splits estrictamente disjuntos por plantilla de layout:
-- train.jsonl (80%): plantillas *_t0..*_t3
-- val.jsonl (10%): plantilla *_t4
-- test_unseen_layouts.jsonl (10%): plantillas *_t5, *_t6
+Produce splits estrictamente disjuntos por plantilla de layout (10 plantillas/vertical):
+- train.jsonl (80%): plantillas *_t0..*_t5
+- val.jsonl (10%): plantillas *_t6..*_t7
+- test_unseen_layouts.jsonl (10%): plantillas *_t8..*_t9 (CONGELADO tras generar v1)
 
 Incluye dos tareas multitarea en formato ChatML JSONL (Unsloth/TRL):
-- extract_invoice (~65%, con ~20% de casos negativos / missing_fields)
-- mask_pii (~35%, sustituyendo PII sintética por placeholders canónicos)
+- extract_invoice (~68%, con ~23% de ejemplos negativos/parciales con missing_fields)
+- mask_pii (~32%, incluyendo trampas adversarias sin etiqueta, IBAN con guiones,
+  CUPS con ruido OCR, DNI/NIE/CIF, tarjetas Luhn y referencias SEPA)
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import argparse
 import json
 import random
 import re
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +26,34 @@ from peseta_core.privacy.validators import DNI_LETTERS
 
 Vertical = Literal["luz", "gas", "telco", "seguros"]
 SplitName = Literal["train", "val", "test_unseen_layouts"]
+
+EXTRACT_SYSTEM_PROMPT = (
+    "Eres un extractor estructurado de facturas españolas sin PII. "
+    "Devuelve únicamente JSON válido con los campos solicitados y 'missing_fields'. "
+    "Si un campo falta o está corrupto, pon null y añádelo a 'missing_fields'. "
+    "Nunca inventes cifras ni incluyas datos personales."
+)
+MASK_SYSTEM_PROMPT = (
+    "Eres un escudo de privacidad para facturas españolas. "
+    "Sustituye todos los datos personales por placeholders exactos "
+    "([CUPS], [DNI], [CIF], [IBAN], [TARJETA], [TITULAR], [DIRECCION], "
+    "[TELEFONO], [EMAIL], [CONTRATO]) manteniendo intactos el resto del texto "
+    "y las cifras de facturación."
+)
+
+
+def build_extract_user_prompt(raw_text: str, vertical: str) -> str:
+    """Construye el prompt de usuario canónico compartido entre training, eval y CLI."""
+    return (
+        f"Vertical: {vertical}\n"
+        f"Extrae el JSON estructurado (sin PII) de esta factura:\n\n{raw_text}"
+    )
+
+
+def build_mask_user_prompt(raw_text: str) -> str:
+    """Construye el prompt de usuario canónico para la tarea `mask_pii`."""
+    return f"Enmascara toda la PII del siguiente fragmento:\n\n{raw_text}"
+
 
 _FIRST_NAMES = (
     "Lucía",
@@ -42,6 +72,10 @@ _FIRST_NAMES = (
     "Adrián",
     "Irene",
     "Javier",
+    "María del Carmen",
+    "José Luis",
+    "Ana Isabel",
+    "Francisco Javier",
 )
 _SURNAMES = (
     "Navarro",
@@ -60,6 +94,8 @@ _SURNAMES = (
     "Herrero",
     "Cortés",
     "Núñez",
+    "López-Herrero",
+    "García-Pardo",
 )
 _STREETS = (
     ("C/", "Roble"),
@@ -70,6 +106,8 @@ _STREETS = (
     ("Plaza", "del Olmo"),
     ("Paseo", "del Río"),
     ("Ronda", "de los Pinos"),
+    ("Travesía", "del Mirador"),
+    ("Camino", "de la Vega"),
 )
 _CITIES = (
     ("28013", "Madrid"),
@@ -81,49 +119,39 @@ _CITIES = (
     ("29005", "Málaga"),
     ("07001", "Palma"),
     ("35002", "Las Palmas"),
+    ("15001", "A Coruña"),
 )
 _LUZ_COMPANIES = (
     "ElectroEjemplo Ibérica S.A.",
     "Energía del Norte Demo S.L.",
     "Soluciones Voltio Ficticias",
     "Luz Clara Sintética S.A.",
+    "Red Vatios Ejemplo S.L.",
 )
 _GAS_COMPANIES = (
     "Gas Ejemplo Peninsular S.A.",
     "Térmica del Valle Demo S.L.",
     "Energía Calórica Sintética",
+    "Llama Azul Demo S.A.",
 )
 _TELCO_COMPANIES = (
     "FibraNorte Demo",
     "TeleCom Ejemplo",
     "RedSur Sintética",
     "ConectaPlus Test",
+    "OndaFibra Demo",
 )
 _INS_COMPANIES = (
     "Seguros Horizonte Demo",
     "Aseguradora Roble Test",
     "Mutua Ejemplo Ibérica",
     "Protección Sur Sintética",
+    "Cobertura Norte Demo",
 )
-_CIF_CONTROL = "JABCDEFGHI"
 
-_TRAIN_TEMPLATES = (0, 1, 2, 3)
-_VAL_TEMPLATES = (4,)
-_TEST_TEMPLATES = (5, 6)
-
-_EXTRACT_SYSTEM_PROMPT = (
-    "Eres un extractor estructurado de facturas españolas sin PII. "
-    "Devuelve únicamente JSON válido con los campos solicitados y 'missing_fields'. "
-    "Si un campo falta o está corrupto, pon null y añádelo a 'missing_fields'. "
-    "Nunca inventes cifras ni incluyas datos personales."
-)
-_MASK_SYSTEM_PROMPT = (
-    "Eres un escudo de privacidad para facturas españolas. "
-    "Sustituye todos los datos personales por placeholders exactos "
-    "([CUPS], [DNI], [CIF], [IBAN], [TARJETA], [TITULAR], [DIRECCION], "
-    "[TELEFONO], [EMAIL], [CONTRATO]) manteniendo intactos el resto del texto "
-    "y las cifras de facturación."
-)
+TRAIN_TEMPLATES = (0, 1, 2, 3, 4, 5)
+VAL_TEMPLATES = (6, 7)
+TEST_TEMPLATES = (8, 9)
 
 
 def _fmt_eu(value: float, decimals: int = 2) -> str:
@@ -154,31 +182,36 @@ def _gen_cif(rng: random.Random) -> str:
     return f"{entity}{body}{ctrl_digit}"
 
 
-def _gen_cups(rng: random.Random) -> str:
+def _gen_cups(rng: random.Random, *, noisy: bool = False) -> tuple[str, str]:
     dist = rng.choice(("0021", "0022", "0031"))
     body12 = f"{rng.randint(1, 999999999999):012d}"
     digits16 = f"{dist}{body12}"
     rem = int(digits16) % 529
     ctrl = f"{DNI_LETTERS[rem // 23]}{DNI_LETTERS[rem % 23]}"
     suffix = rng.choice(("", "0F", "1P"))
-    return f"ES{digits16}{ctrl}{suffix}"
+    canonical = f"ES{digits16}{ctrl}{suffix}"
+    if noisy:
+        sep = rng.choice((" ", "-"))
+        groups = [canonical[i : i + 4] for i in range(0, len(canonical), 4)]
+        return sep.join(groups), canonical
+    return canonical, canonical
 
 
-def _gen_iban(rng: random.Random) -> str:
+def _gen_iban(rng: random.Random, *, hyphenated: bool = False) -> str:
     bank = f"{rng.choice((2100, 182, 49, 1465, 2080)):04d}"
     rest = f"{rng.randint(0, 9999999999999999):016d}"
     bban = f"{bank}{rest}"
     numeric = int(f"{bban}142800")
     check = 98 - (numeric % 97)
     raw = f"ES{check:02d}{bban}"
-    return " ".join(raw[i : i + 4] for i in range(0, len(raw), 4))
+    sep = "-" if hyphenated else " "
+    return sep.join(raw[i : i + 4] for i in range(0, len(raw), 4))
 
 
 def _gen_luhn_card(rng: random.Random) -> str:
     prefix = rng.choice(("411111", "550000", "400000"))
     body = prefix + "".join(str(rng.randint(0, 9)) for _ in range(9))
     digits = [int(ch) for ch in body]
-    # Calcula el dígito de control Luhn para completar 16 dígitos
     rev = digits[::-1]
     total = 0
     for idx, num in enumerate(rev):
@@ -189,7 +222,8 @@ def _gen_luhn_card(rng: random.Random) -> str:
             total += num
     check = (10 - (total % 10)) % 10
     full = f"{body}{check}"
-    return f"{full[0:4]} {full[4:8]} {full[8:12]} {full[12:16]}"
+    sep = rng.choice((" ", "-"))
+    return sep.join((full[0:4], full[4:8], full[8:12], full[12:16]))
 
 
 def _gen_pii_bundle(rng: random.Random, idx: int) -> dict[str, str]:
@@ -197,22 +231,30 @@ def _gen_pii_bundle(rng: random.Random, idx: int) -> dict[str, str]:
     last1 = rng.choice(_SURNAMES)
     last2 = rng.choice(_SURNAMES)
     street_kind, street_name = rng.choice(_STREETS)
-    street_num = rng.randint(1, 120)
-    floor = rng.randint(1, 7)
-    door = rng.choice(("A", "B", "Izq", "Dcha"))
+    street_num = rng.randint(1, 160)
+    floor = rng.randint(1, 9)
+    door = rng.choice(("A", "B", "Izq", "Dcha", "Ext."))
+    esc = f", Esc. {rng.randint(1, 3)}" if rng.random() < 0.35 else ""
+    portal = f", Portal {rng.randint(1, 6)}" if rng.random() < 0.25 else ""
     cp, city = rng.choice(_CITIES)
-    phone_prefix = rng.choice(("600", "611", "910", "930"))
+    phone_prefix = rng.choice(("600", "611", "622", "910", "930"))
     phone = f"{phone_prefix} {rng.randint(100, 999)} {rng.randint(100, 999)}"
-    doc_id = _gen_dni(rng) if rng.random() < 0.7 else _gen_nie(rng)
+    doc_id = _gen_dni(rng) if rng.random() < 0.65 else _gen_nie(rng)
+    cups_display, _ = _gen_cups(rng, noisy=(rng.random() < 0.35))
+    iban_display = _gen_iban(rng, hyphenated=(rng.random() < 0.35))
     return {
         "titular": f"{first} {last1} {last2}",
         "doc_id": doc_id,
         "cif": _gen_cif(rng),
-        "cups": _gen_cups(rng),
-        "iban": _gen_iban(rng),
+        "cups": cups_display,
+        "iban": iban_display,
         "tarjeta": _gen_luhn_card(rng),
-        "direccion": f"{street_kind} {street_name} {street_num}, Piso {floor}º {door}, {cp} {city}",
+        "direccion": (
+            f"{street_kind} {street_name} {street_num}{portal}{esc}, "
+            f"Piso {floor}º {door}, {cp} {city}"
+        ),
         "cp": cp,
+        "city": city,
         "telefono": phone,
         "email": f"usuario.{idx}@dominio-sintetico.example",
         "contrato": f"CTR-2026-{rng.randint(100000, 999999)}",
@@ -227,22 +269,51 @@ def _apply_ocr_noise(text: str, rng: random.Random, *, strong: bool = False) -> 
         noisy = line
         if rng.random() < 0.25:
             noisy = noisy.replace("€", "EUR")
-        if rng.random() < 0.2:
-            noisy = noisy.replace("kWh", "k W h")
-        if rng.random() < 0.2:
+        if rng.random() < 0.22:
+            noisy = re.sub(r"\bkWh\b", "k W h", noisy)
+        if rng.random() < 0.22:
             noisy = re.sub(r"\bP1\b", "P 1", noisy)
             noisy = re.sub(r"\bP2\b", "P 2", noisy)
             noisy = re.sub(r"\bP3\b", "P 3", noisy)
-        if rng.random() < 0.15:
+        if rng.random() < 0.18:
             noisy = noisy.replace(": ", ":  ")
-        if strong and rng.random() < 0.15:
-            noisy = noisy.replace("Potencia", "P0tencia").replace("Consumo", "C0nsumo")
+        if rng.random() < 0.15:
+            noisy = re.sub(r"\s+\|\s+", "   |   ", noisy)
+        if strong and rng.random() < 0.18:
+            noisy = re.sub(r"\bPotencia\b", "P0tencia", noisy)
+            noisy = re.sub(r"\bConsumo\b", "C0nsumo", noisy)
         out_lines.append(noisy)
     return "\n".join(out_lines)
 
 
-def _replace_all_pii_for_target(raw_text: str, pii: dict[str, str]) -> str:
-    """Construye el texto objetivo de `mask_pii` reemplazando exactamente PII sintética."""
+def _format_pii_header(pii: dict[str, str], style_idx: int) -> list[str]:
+    """Alterna cabeceras etiquetadas y trampas adversarias sin etiqueta explícita."""
+    if style_idx % 3 == 0:
+        return [
+            pii["titular"],
+            pii["direccion"],
+            f"NIF {pii['doc_id']}   CUPS {pii['cups']}",
+            f"Ref. mandato {pii['mandato']}   IBAN {pii['iban']}",
+            f"Contacto: {pii['telefono']} / {pii['email']}",
+        ]
+    if style_idx % 3 == 1:
+        return [
+            f"Cliente: {pii['titular']}  |  DNI/NIE: {pii['doc_id']}  |  CIF: {pii['cif']}",
+            f"Domicilio de suministro: {pii['direccion']}",
+            f"CUPS: {pii['cups']}  |  Nº de contrato: {pii['contrato']}",
+            f"IBAN domiciliación: {pii['iban']}  |  Mandato SEPA: {pii['mandato']}",
+            f"Tel.: {pii['telefono']}  |  Email: {pii['email']}",
+        ]
+    return [
+        f"Datos del titular:\n{pii['titular']} ({pii['doc_id']})\n{pii['direccion']}",
+        f"Contrato: {pii['contrato']}  |  CUPS: {pii['cups']}",
+        f"Tarjeta/IBAN: {pii['tarjeta']} / {pii['iban']}",
+        f"Teléfono: {pii['telefono']}  |  Correo: {pii['email']}  |  SEPA: {pii['mandato']}",
+    ]
+
+
+def _replace_all_pii_for_target(raw_text: str, pii: dict[str, str]) -> tuple[str, int]:
+    """Reemplaza exactamente cada secreto sintético y devuelve (texto_limpio, reemplazos)."""
     replacements = [
         (pii["cups"], "[CUPS]"),
         (pii["iban"], "[IBAN]"),
@@ -257,10 +328,18 @@ def _replace_all_pii_for_target(raw_text: str, pii: dict[str, str]) -> str:
         (pii["mandato"], "[CONTRATO]"),
     ]
     masked = raw_text
+    count = 0
     for secret, token in replacements:
-        if secret:
+        if secret and secret in masked:
+            count += masked.count(secret)
             masked = masked.replace(secret, token)
-    return masked
+    return masked, count
+
+
+def _random_billing_dates(rng: random.Random, days: int) -> tuple[date, date]:
+    start = date(2025, 1, 1) + timedelta(days=rng.randint(0, 620))
+    end = start + timedelta(days=days - 1)
+    return start, end
 
 
 def _build_luz_sample(
@@ -268,27 +347,32 @@ def _build_luz_sample(
     template_idx: int,
     pii: dict[str, str],
     negative: bool,
+    *,
+    hard_mode: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     company = rng.choice(_LUZ_COMPANIES)
     mode = rng.choice(("PVPC", "LIBRE_FIJA", "LIBRE_3T"))
-    days = rng.choice((28, 30, 31, 60))
-    p1_kw = rng.choice((3.3, 3.45, 4.4, 4.6, 5.75))
-    p2_kw = rng.choice((3.3, 4.6, 5.75, 6.9))
-    kwh_p1 = round(rng.uniform(25.0, 220.0), 1)
-    kwh_p2 = round(rng.uniform(30.0, 240.0), 1)
-    kwh_p3 = round(rng.uniform(50.0, 380.0), 1)
-    bono = rng.random() < 0.2
-    exced = round(rng.uniform(10.0, 180.0), 1) if rng.random() < 0.25 else 0.0
-    total = round(
+    days = rng.choice((28, 29, 30, 31, 58, 60, 62))
+    start_d, end_d = _random_billing_dates(rng, days)
+    p1_kw = rng.choice((3.3, 3.45, 4.4, 4.6, 5.75, 6.9))
+    p2_kw = rng.choice((3.3, 3.45, 4.6, 5.75, 6.9))
+    kwh_p1 = round(rng.uniform(25.0, 260.0), 1)
+    kwh_p2 = round(rng.uniform(30.0, 290.0), 1)
+    kwh_p3 = round(rng.uniform(50.0, 440.0), 1)
+    bono = rng.random() < 0.22
+    exced = round(rng.uniform(10.0, 220.0), 1) if rng.random() < 0.28 else 0.0
+    discount_pct = rng.choice((0, 5, 10, 15)) if rng.random() < 0.3 else 0
+    regularization = round(-rng.uniform(3.0, 24.0), 2) if rng.random() < 0.25 else 0.0
+
+    gross = (
         days * (p1_kw * 0.08 + p2_kw * 0.02)
         + kwh_p1 * 0.20
         + kwh_p2 * 0.14
         + kwh_p3 * 0.09
         - (12.0 if bono else 0.0)
-        - exced * 0.06,
-        2,
+        - exced * 0.06
     )
-    total = max(14.50, total)
+    total = round(max(12.50, gross * (1.0 - discount_pct / 100.0) + regularization), 2)
 
     target: dict[str, Any] = {
         "tarifa": "2.0TD",
@@ -305,10 +389,18 @@ def _build_luz_sample(
     }
     missing: list[str] = []
     if negative:
-        drop_candidates = rng.sample(("kwh_p2", "kwh_p3", "potencia_p2_kw", "dias_facturados"), k=1)
-        if rng.random() < 0.4:
+        pool = (
+            "kwh_p1",
+            "kwh_p2",
+            "kwh_p3",
+            "potencia_p1_kw",
+            "potencia_p2_kw",
+            "dias_facturados",
+        )
+        drop_candidates = rng.sample(pool, k=2 if hard_mode and rng.random() < 0.5 else 1)
+        if rng.random() < 0.45:
             drop_candidates.append("importe_total_eur")
-        for f in drop_candidates:
+        for f in sorted(set(drop_candidates)):
             target[f] = None
             missing.append(f)
         target["missing_fields"] = sorted(missing)
@@ -316,64 +408,85 @@ def _build_luz_sample(
     bono_line = (
         "Descuento de bono social consumidor vulnerable aplicado: -12,00 €"
         if bono
-        else "Financiación del bono social: 0,48 € (sin descuento titular)"
+        else "Financiación del bono social: 0,48 € (sin descuento al titular)"
     )
-    exced_line = f"Excedentes solares vertidos: {_fmt_eu(exced, 1)} kWh" if exced > 0 else ""
+    lines = [f"=== {company} ({mode}) · Layout L{template_idx} ==="]
+    lines.extend(_format_pii_header(pii, template_idx))
 
-    lines = [
-        f"=== {company} ({mode}) · Layout L{template_idx} ===",
-        f"Titular: {pii['titular']} | DNI: {pii['doc_id']}",
-        f"Domicilio de suministro: {pii['direccion']}",
-        f"CUPS: {pii['cups']} | Nº de contrato: {pii['contrato']}",
-        f"IBAN: {pii['iban']} | Mandato SEPA: {pii['mandato']}",
-        f"Teléfono: {pii['telefono']} | Email: {pii['email']}",
-    ]
-    if template_idx % 3 == 0:
-        lines.append(f"Tarifa acceso: 2.0TD | Modalidad: {mode}")
+    variant = template_idx % 4
+    if variant == 0:
+        lines.append("Peaje acceso: 2.0TD")
         if "dias_facturados" not in missing:
-            lines.append(f"Días facturados: {days} días")
-        if "potencia_p2_kw" not in missing:
-            lines.append(f"Potencia contratada P1: {_fmt_eu(p1_kw)} kW | P2: {_fmt_eu(p2_kw)} kW")
-        else:
-            lines.append(f"Potencia contratada P1: {_fmt_eu(p1_kw)} kW | P2: [ILEGIBLE]")
-        lines.append(f"Consumo P1: {_fmt_eu(kwh_p1, 1)} kWh")
-        if "kwh_p2" not in missing:
-            lines.append(f"Consumo P2: {_fmt_eu(kwh_p2, 1)} kWh")
-        if "kwh_p3" not in missing:
-            lines.append(f"Consumo P3: {_fmt_eu(kwh_p3, 1)} kWh")
-    elif template_idx % 3 == 1:
+            lines.append(f"Periodo facturado: {days} días ({start_d:%d/%m/%Y} - {end_d:%d/%m/%Y})")
+        p1_s = f"{_fmt_eu(p1_kw)}" if "potencia_p1_kw" not in missing else "[ILEGIBLE]"
+        p2_s = f"{_fmt_eu(p2_kw)}" if "potencia_p2_kw" not in missing else "[ILEGIBLE]"
+        lines.append("CONCEPTO         P1 (Punta)     P2 (Llano/Valle)    P3 (Valle)")
+        lines.append(f"Potencia (kW)    {p1_s:<14} {p2_s:<19} -")
+        e1 = f"{_fmt_eu(kwh_p1, 1)}" if "kwh_p1" not in missing else "[BORROSO]"
+        e2 = f"{_fmt_eu(kwh_p2, 1)}" if "kwh_p2" not in missing else "[BORROSO]"
+        e3 = f"{_fmt_eu(kwh_p3, 1)}" if "kwh_p3" not in missing else "[BORROSO]"
+        lines.append(f"Energía (kWh)    {e1:<14} {e2:<19} {e3}")
+    elif variant == 1:
         lines.append(f"RESUMEN SUMINISTRO ELÉCTRICO 2.0TD ({mode})")
         if "dias_facturados" not in missing:
-            lines.append(f"Periodo de facturación: {days} días")
-        lines.append(f"P1 (punta): {_fmt_eu(p1_kw)} kW / Energía P1: {_fmt_eu(kwh_p1, 1)} kWh")
-        if "potencia_p2_kw" not in missing and "kwh_p2" not in missing:
-            lines.append(
-                f"P2 (valle/llano): {_fmt_eu(p2_kw)} kW / Energía P2: {_fmt_eu(kwh_p2, 1)} kWh"
-            )
-        if "kwh_p3" not in missing:
-            lines.append(f"Energía activa P3: {_fmt_eu(kwh_p3, 1)} kWh")
-    else:
-        lines.append(f"Factura Electricidad · Peaje 2.0TD · Tarjeta: {pii['tarjeta']}")
-        if "dias_facturados" not in missing:
-            lines.append(f"Duración del periodo: {days} días")
-        p2_txt = f"{_fmt_eu(p2_kw)} kW" if "potencia_p2_kw" not in missing else "ilegible"
-        lines.append(f"Potencia P1={_fmt_eu(p1_kw)} kW; Potencia P2={p2_txt}")
-        kwh_parts = [f"P1={_fmt_eu(kwh_p1, 1)} kWh"]
+            lines.append(f"Del {start_d:%d/%m/%Y} al {end_d:%d/%m/%Y}")
+        if "potencia_p1_kw" not in missing:
+            lines.append(f"Pot. contratada\n  Punta P1:\n  {_fmt_eu(p1_kw)} kW")
+        if "potencia_p2_kw" not in missing:
+            lines.append(f"  Valle P2:\n  {_fmt_eu(p2_kw)} kW")
+        if "kwh_p1" not in missing:
+            lines.append(f"Lectura activa P1\n  {_fmt_eu(kwh_p1, 1)} kWh")
         if "kwh_p2" not in missing:
-            kwh_parts.append(f"P2={_fmt_eu(kwh_p2, 1)} kWh")
+            lines.append(f"Lectura activa P2\n  {_fmt_eu(kwh_p2, 1)} kWh")
         if "kwh_p3" not in missing:
-            kwh_parts.append(f"P3={_fmt_eu(kwh_p3, 1)} kWh")
-        lines.append("Energía activa: " + " · ".join(kwh_parts))
+            lines.append(f"Lectura activa P3\n  {_fmt_eu(kwh_p3, 1)} kWh")
+    elif variant == 2:
+        days_s = "?" if "dias_facturados" in missing else str(days)
+        lines.append(f"Factura Electricidad · Peaje 2.0TD · Días: {days_s}")
+        p1_s = f"{_fmt_eu(p1_kw)} kW" if "potencia_p1_kw" not in missing else "ilegible"
+        p2_s = f"{_fmt_eu(p2_kw)} kW" if "potencia_p2_kw" not in missing else "ilegible"
+        lines.append(f"Potencia P1={p1_s}; Potencia P2={p2_s}")
+        parts = []
+        if "kwh_p1" not in missing:
+            parts.append(f"P1={_fmt_eu(kwh_p1, 1)} kWh")
+        if "kwh_p2" not in missing:
+            parts.append(f"P2={_fmt_eu(kwh_p2, 1)} kWh")
+        if "kwh_p3" not in missing:
+            parts.append(f"P3={_fmt_eu(kwh_p3, 1)} kWh")
+        lines.append("Energía activa: " + (" · ".join(parts) if parts else "[CORTADO]"))
+    else:
+        if "dias_facturados" not in missing:
+            hdr = (
+                f"DETALLE CONSUMO 2.0TD | Inicio {start_d.isoformat()} | "
+                f"Fin {end_d.isoformat()} ({days} d)"
+            )
+        else:
+            hdr = "DETALLE CONSUMO 2.0TD | Periodo ilegible"
+        lines.append(hdr)
+        if "potencia_p1_kw" not in missing:
+            lines.append(f"Término fijo Punta (P1) ........ {_fmt_eu(p1_kw)} kW")
+        if "potencia_p2_kw" not in missing:
+            lines.append(f"Término fijo Valle (P2) ........ {_fmt_eu(p2_kw)} kW")
+        if "kwh_p1" not in missing:
+            lines.append(f"Término variable Punta (P1) .... {_fmt_eu(kwh_p1, 1)} kWh")
+        if "kwh_p2" not in missing:
+            lines.append(f"Término variable Llano (P2) .... {_fmt_eu(kwh_p2, 1)} kWh")
+        if "kwh_p3" not in missing:
+            lines.append(f"Término variable Valle (P3) .... {_fmt_eu(kwh_p3, 1)} kWh")
 
     lines.append(bono_line)
-    if exced_line:
-        lines.append(exced_line)
+    if exced > 0:
+        lines.append(f"Compensación excedentes solares vertidos: {_fmt_eu(exced, 1)} kWh")
+    if discount_pct > 0:
+        lines.append(f"Descuento fidelización aplicado: -{discount_pct}%")
+    if regularization < 0:
+        lines.append(f"Regularización lectura anterior: {_fmt_eu(regularization)} €")
     if "importe_total_eur" not in missing:
         lines.append(f"Importe total a pagar: {_fmt_eu(total)} €")
     else:
         lines.append("Importe total a pagar: [BORROSO]")
 
-    return _apply_ocr_noise("\n".join(lines), rng, strong=template_idx >= 5), target
+    return _apply_ocr_noise("\n".join(lines), rng, strong=(template_idx >= 6 or hard_mode)), target
 
 
 def _build_gas_sample(
@@ -381,15 +494,21 @@ def _build_gas_sample(
     template_idx: int,
     pii: dict[str, str],
     negative: bool,
+    *,
+    hard_mode: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     company = rng.choice(_GAS_COMPANIES)
     peaje = rng.choice(("RL.1", "RL.2", "RL.3"))
     es_tur = rng.random() < 0.65
-    days = rng.choice((30, 58, 60, 62))
-    m3 = round(rng.uniform(12.0, 260.0), 1)
-    pcs = round(rng.uniform(10.85, 11.95), 2)
+    days = rng.choice((30, 31, 58, 60, 62))
+    start_d, end_d = _random_billing_dates(rng, days)
+    m3 = round(rng.uniform(12.0, 280.0), 1)
+    pcs = round(rng.uniform(10.85, 11.98), 2)
     kwh = round(m3 * pcs, 1)
-    total = round(days * 0.22 + kwh * (0.062 if es_tur else 0.089), 2)
+    discount_pct = rng.choice((0, 5, 10)) if not es_tur and rng.random() < 0.4 else 0
+    regularization = round(-rng.uniform(2.0, 18.0), 2) if rng.random() < 0.25 else 0.0
+    raw_total = (days * 0.22 + kwh * (0.062 if es_tur else 0.091)) * (1.0 - discount_pct / 100.0)
+    total = round(max(9.0, raw_total + regularization), 2)
 
     target: dict[str, Any] = {
         "peaje": peaje,
@@ -403,32 +522,41 @@ def _build_gas_sample(
     }
     missing: list[str] = []
     if negative:
-        drop = rng.choice(("consumo_kwh", "importe_total_eur", "dias_facturados"))
-        target[drop] = None
-        missing.append(drop)
+        drop_pool = ("consumo_kwh", "importe_total_eur", "dias_facturados")
+        drops = rng.sample(drop_pool, k=2 if hard_mode and rng.random() < 0.4 else 1)
+        for d in sorted(drops):
+            target[d] = None
+            missing.append(d)
         target["missing_fields"] = missing
 
     tarifa_txt = f"Tarifa TUR {peaje}" if es_tur else f"Tarifa libre gas natural {peaje}"
-    lines = [
-        f"*** {company} · Plantilla G{template_idx} ***",
-        f"Cliente: {pii['titular']} | NIE/DNI: {pii['doc_id']}",
-        f"Punto de suministro: {pii['direccion']}",
-        f"CUPS: {pii['cups']} | Póliza/Contrato: {pii['contrato']}",
-        f"Domiciliación IBAN: {pii['iban']} | Tel: {pii['telefono']}",
-        f"Email: {pii['email']}",
-        f"Gas natural · {tarifa_txt}",
-    ]
-    if "dias_facturados" not in missing:
-        lines.append(f"Periodo: {days} días")
-    lines.append(f"Lectura contador: {_fmt_eu(m3, 1)} m3")
-    lines.append(f"Factor de conversión PCS: {_fmt_eu(pcs, 2)}")
-    if "consumo_kwh" not in missing:
-        lines.append(f"Consumo facturado: {_fmt_eu(kwh, 1)} kWh")
+    lines = [f"*** {company} · Plantilla G{template_idx} ***"]
+    lines.extend(_format_pii_header(pii, template_idx))
+    lines.append(f"Suministro Gas Natural · {tarifa_txt}")
+
+    if template_idx % 2 == 0:
+        if "dias_facturados" not in missing:
+            lines.append(f"Del {start_d:%d/%m/%Y} al {end_d:%d/%m/%Y} ({days} días)")
+        lines.append("M3 LEÍDOS     FACTOR PCS     ENERGÍA (kWh)")
+        kwh_s = f"{_fmt_eu(kwh, 1)}" if "consumo_kwh" not in missing else "[ILEGIBLE]"
+        lines.append(f"{_fmt_eu(m3, 1):<13} {_fmt_eu(pcs, 2):<14} {kwh_s}")
+    else:
+        if "dias_facturados" not in missing:
+            lines.append(f"Periodo de facturación:\n  {start_d.isoformat()} - {end_d.isoformat()}")
+        lines.append(f"Lectura contador: {_fmt_eu(m3, 1)} m3")
+        lines.append(f"Factor de conversión PCS: {_fmt_eu(pcs, 2)}")
+        if "consumo_kwh" not in missing:
+            lines.append(f"Consumo facturado: {_fmt_eu(kwh, 1)} kWh")
+
+    if discount_pct > 0:
+        lines.append(f"Descuento contrato libre: -{discount_pct}%")
+    if regularization < 0:
+        lines.append(f"Regularización lectura anterior: {_fmt_eu(regularization)} €")
     if "importe_total_eur" not in missing:
         lines.append(f"Total factura: {_fmt_eu(total)} €")
     else:
         lines.append("Total factura: --- €")
-    return _apply_ocr_noise("\n".join(lines), rng, strong=template_idx >= 5), target
+    return _apply_ocr_noise("\n".join(lines), rng, strong=(template_idx >= 6 or hard_mode)), target
 
 
 def _build_telco_sample(
@@ -436,16 +564,20 @@ def _build_telco_sample(
     template_idx: int,
     pii: dict[str, str],
     negative: bool,
+    *,
+    hard_mode: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     company = rng.choice(_TELCO_COMPANIES)
     fibra = rng.choice((300, 600, 1000))
     lineas = rng.choice((1, 2, 3))
-    gb = rng.choice((30, 50, 100, 150))
-    tv = rng.random() < 0.4
-    perm = rng.choice((0, 3, 12))
+    gb = rng.choice((30, 50, 100, 150, 200))
+    tv = rng.random() < 0.45
+    perm = rng.choice((0, 3, 12, 24))
     pen = round(perm * 15.0, 2) if perm > 0 else 0.0
-    promo_meses = rng.choice((0, 3, 6))
-    cuota = round(24.0 + (fibra / 1000.0) * 10.0 + lineas * 7.5 + (8.0 if tv else 0.0), 2)
+    promo_meses = rng.choice((0, 3, 6, 12))
+    discount_pct = rng.choice((0, 10, 20)) if promo_meses > 0 else 0
+    base_cuota = 24.0 + (fibra / 1000.0) * 10.0 + lineas * 7.5 + (8.0 if tv else 0.0)
+    cuota = round(base_cuota * (1.0 - discount_pct / 100.0), 2)
 
     target: dict[str, Any] = {
         "operador": company,
@@ -461,32 +593,38 @@ def _build_telco_sample(
     }
     missing: list[str] = []
     if negative:
-        drop = rng.choice(("cuota_mensual_eur", "fibra_mbps", "lineas_moviles"))
-        target[drop] = None
-        missing.append(drop)
+        drop_pool = ("cuota_mensual_eur", "fibra_mbps", "lineas_moviles")
+        drops = rng.sample(drop_pool, k=2 if hard_mode and rng.random() < 0.35 else 1)
+        for d in sorted(drops):
+            target[d] = None
+            missing.append(d)
         target["missing_fields"] = missing
 
-    lines = [
-        f"FACTURA {company} · Layout T{template_idx}",
-        f"Titular del servicio: {pii['titular']} | CIF/DNI: {pii['doc_id']}",
-        f"Dirección postal: {pii['direccion']}",
-        f"Nº cliente: {pii['contrato']} | Teléfono contacto: {pii['telefono']}",
-        f"Email: {pii['email']} | IBAN: {pii['iban']}",
-    ]
-    if "fibra_mbps" not in missing:
-        lines.append(f"Paquete Fibra óptica {fibra} Mbps simétricos")
-    if "lineas_moviles" not in missing:
-        lines.append(f"{lineas} líneas móviles con {gb} GB")
+    lines = [f"FACTURA {company} · Layout T{template_idx}"]
+    lines.extend(_format_pii_header(pii, template_idx))
+
+    if template_idx % 2 == 0:
+        if "fibra_mbps" not in missing:
+            fibra_lbl = "1 Gbps" if fibra == 1000 and rng.random() < 0.5 else f"{fibra} Mbps"
+            lines.append(f"Acceso banda ancha simétrico: Fibra óptica {fibra_lbl}")
+        if "lineas_moviles" not in missing:
+            lines.append(f"Pack móvil: {lineas} línea(s) móvil(es) · {gb} GB/línea")
+    else:
+        fibra_s = f"{fibra} Mbps" if "fibra_mbps" not in missing else "[CORTADO]"
+        lin_s = f"{lineas}" if "lineas_moviles" not in missing else "[CORTADO]"
+        lines.append("SERVICIO         VELOCIDAD     LÍNEAS MÓVILES   DATOS")
+        lines.append(f"Convergente      {fibra_s:<13} {lin_s:<16} {gb} GB")
+
     if tv:
-        lines.append("Incluye TV / streaming básico")
-    lines.append(f"Permanencia: {perm} meses | Penalización: {_fmt_eu(pen)} €")
+        lines.append("Paquete adicional: TV / streaming incluido")
+    lines.append(f"Permanencia: {perm} meses | Penalización por baja anticipada: {_fmt_eu(pen)} €")
     if promo_meses > 0:
-        lines.append(f"Descuento promocional temporal durante {promo_meses} meses")
+        lines.append(f"Descuento promocional temporal -{discount_pct}% durante {promo_meses} meses")
     if "cuota_mensual_eur" not in missing:
         lines.append(f"Cuota mensual total: {_fmt_eu(cuota)} €")
     else:
         lines.append("Cuota mensual total: [PENDIENTE]")
-    return _apply_ocr_noise("\n".join(lines), rng, strong=template_idx >= 5), target
+    return _apply_ocr_noise("\n".join(lines), rng, strong=(template_idx >= 6 or hard_mode)), target
 
 
 def _build_seguros_sample(
@@ -494,26 +632,35 @@ def _build_seguros_sample(
     template_idx: int,
     pii: dict[str, str],
     negative: bool,
+    *,
+    hard_mode: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     company = rng.choice(_INS_COMPANIES)
-    ramo = rng.choice(("auto", "hogar"))
+    ramo = rng.choice(("auto", "hogar", "salud"))
     if ramo == "auto":
         modalidad = rng.choice(
             ("terceros", "terceros_ampliado", "todo_riesgo", "todo_riesgo_franquicia")
         )
         franq = (
-            rng.choice((150.0, 200.0, 300.0, 450.0))
+            rng.choice((150.0, 200.0, 300.0, 450.0, 600.0))
             if modalidad == "todo_riesgo_franquicia"
             else 0.0
         )
-        prima = round(rng.uniform(240.0, 980.0), 2)
-    else:
+        prima = round(rng.uniform(240.0, 1280.0), 2)
+    elif ramo == "hogar":
         modalidad = "hogar"
+        franq = rng.choice((0.0, 100.0))
+        prima = round(rng.uniform(140.0, 560.0), 2)
+    else:
+        modalidad = "salud"
         franq = 0.0
-        prima = round(rng.uniform(140.0, 520.0), 2)
+        prima = round(rng.uniform(420.0, 1450.0), 2)
+
     month = rng.randint(1, 12)
     day = rng.randint(1, 28)
-    renov = f"2027-{month:02d}-{day:02d}"
+    renov_date = date(2027, month, day)
+    renov_iso = renov_date.isoformat()
+    renov_display = f"{day:02d}/{month:02d}/2027" if rng.random() < 0.5 else renov_iso
 
     target: dict[str, Any] = {
         "ramo": ramo,
@@ -521,14 +668,14 @@ def _build_seguros_sample(
         "modalidad": modalidad,
         "prima_anual_eur": prima,
         "franquicia_eur": franq if franq > 0 else 0.0,
-        "fecha_renovacion": renov,
+        "fecha_renovacion": renov_iso,
         "missing_fields": [],
     }
     missing: list[str] = []
     if negative:
         drop = rng.choice(("prima_anual_eur", "fecha_renovacion"))
         if modalidad == "todo_riesgo_franquicia":
-            drop = "franquicia_eur"
+            drop = rng.choice(("franquicia_eur", "prima_anual_eur", "fecha_renovacion"))
         target[drop] = None
         missing.append(drop)
         target["missing_fields"] = missing
@@ -539,25 +686,47 @@ def _build_seguros_sample(
         "todo_riesgo": "Todo riesgo sin franquicia",
         "todo_riesgo_franquicia": "Todo riesgo con franquicia",
         "hogar": "Seguro de Hogar multirriesgo",
+        "salud": "Seguro de Salud con copago",
     }[modalidad]
 
-    lines = [
-        f"RECIBO PÓLIZA · {company} · Plantilla S{template_idx}",
-        f"Tomador del seguro: {pii['titular']} | NIF: {pii['doc_id']}",
-        f"Inmueble asegurado: {pii['direccion']}",
-        f"Nº de póliza: {pii['contrato']} | Mandato SEPA: {pii['mandato']}",
-        f"IBAN: {pii['iban']} | Teléfono: {pii['telefono']} | Email: {pii['email']}",
-        f"Ramo: {ramo} | Modalidad: {mod_label}",
-    ]
+    lines = [f"RECIBO PÓLIZA · {company} · Plantilla S{template_idx}"]
+    if template_idx % 3 == 0:
+        lines.extend(
+            [
+                pii["titular"],
+                f"Riesgo en: {pii['direccion']}",
+                f"NIF {pii['doc_id']} | Nº de póliza: {pii['contrato']}",
+                f"Mandato SEPA: {pii['mandato']} | IBAN: {pii['iban']}",
+                f"Tel.: {pii['telefono']} | Email: {pii['email']}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"Tomador del seguro: {pii['titular']} | NIF: {pii['doc_id']}",
+                f"Inmueble asegurado: {pii['direccion']}",
+                f"Nº de póliza: {pii['contrato']} | Mandato SEPA: {pii['mandato']}",
+                f"IBAN: {pii['iban']} | Teléfono: {pii['telefono']} | Email: {pii['email']}",
+            ]
+        )
+
+    lines.append(f"Ramo: {ramo} | Modalidad: {mod_label}")
+    if ramo == "auto":
+        lines.append("Cláusula pérdida total: indemnización según valor venal (años 3+).")
+    elif ramo == "hogar":
+        lines.append("Capital continente: 120.000,00 € | Contenido: 30.000,00 €")
+    else:
+        lines.append("Copago consultas: 12,00 € | Urgencias incluidas")
+
     if franq > 0 and "franquicia_eur" not in missing:
-        lines.append(f"Franquicia: {_fmt_eu(franq)} €")
+        lines.append(f"Franquicia aplicable: {_fmt_eu(franq)} €")
     if "fecha_renovacion" not in missing:
-        lines.append(f"Fecha de renovación: {renov}")
+        lines.append(f"Fecha de renovación: {renov_display}")
     if "prima_anual_eur" not in missing:
         lines.append(f"Prima anual total: {_fmt_eu(prima)} €")
     else:
         lines.append("Prima anual total: [NO VISIBLE]")
-    return _apply_ocr_noise("\n".join(lines), rng, strong=template_idx >= 5), target
+    return _apply_ocr_noise("\n".join(lines), rng, strong=(template_idx >= 6 or hard_mode)), target
 
 
 def _generate_one_record(
@@ -568,39 +737,45 @@ def _generate_one_record(
     split: SplitName,
     template_idx: int,
     task: Literal["extract_invoice", "mask_pii"],
+    hard_mode: bool = False,
 ) -> dict[str, Any]:
     pii = _gen_pii_bundle(rng, sample_id)
-    negative = task == "extract_invoice" and (rng.random() < 0.22)
+    negative_prob = 0.30 if hard_mode else 0.23
+    negative = task == "extract_invoice" and (rng.random() < negative_prob)
 
     if vertical == "luz":
-        raw_text, target_obj = _build_luz_sample(rng, template_idx, pii, negative)
+        raw_text, target_obj = _build_luz_sample(
+            rng, template_idx, pii, negative, hard_mode=hard_mode
+        )
     elif vertical == "gas":
-        raw_text, target_obj = _build_gas_sample(rng, template_idx, pii, negative)
+        raw_text, target_obj = _build_gas_sample(
+            rng, template_idx, pii, negative, hard_mode=hard_mode
+        )
     elif vertical == "telco":
-        raw_text, target_obj = _build_telco_sample(rng, template_idx, pii, negative)
+        raw_text, target_obj = _build_telco_sample(
+            rng, template_idx, pii, negative, hard_mode=hard_mode
+        )
     else:
-        raw_text, target_obj = _build_seguros_sample(rng, template_idx, pii, negative)
+        raw_text, target_obj = _build_seguros_sample(
+            rng, template_idx, pii, negative, hard_mode=hard_mode
+        )
 
     layout_id = f"{vertical}_t{template_idx}"
 
     if task == "extract_invoice":
         assistant_content = json.dumps(target_obj, ensure_ascii=False, sort_keys=True)
-        # Validación estricta: JSON válido + 0 PII en salida objetivo
         json.loads(assistant_content)
         assert_no_pii(assistant_content, context=f"dataset target {sample_id}")
         assert_shield_clean(assistant_content, context=f"dataset target shield {sample_id}")
-        system_prompt = _EXTRACT_SYSTEM_PROMPT
-        user_prompt = (
-            f"Vertical: {vertical}\n"
-            "Extrae el JSON estructurado (sin PII) de esta factura:\n\n"
-            f"{raw_text}"
-        )
+        system_prompt = EXTRACT_SYSTEM_PROMPT
+        user_prompt = build_extract_user_prompt(raw_text, vertical)
+        pii_replacements = 0
     else:
-        assistant_content = _replace_all_pii_for_target(raw_text, pii)
+        assistant_content, pii_replacements = _replace_all_pii_for_target(raw_text, pii)
         assert_no_pii(assistant_content, context=f"dataset mask target {sample_id}")
         assert_shield_clean(assistant_content, context=f"dataset mask shield {sample_id}")
-        system_prompt = _MASK_SYSTEM_PROMPT
-        user_prompt = f"Enmascara toda la PII del siguiente fragmento:\n\n{raw_text}"
+        system_prompt = MASK_SYSTEM_PROMPT
+        user_prompt = build_mask_user_prompt(raw_text)
 
     return {
         "id": f"{split}_{sample_id:06d}",
@@ -609,6 +784,7 @@ def _generate_one_record(
         "task": task,
         "layout_id": layout_id,
         "is_negative": negative,
+        "pii_replacements": pii_replacements,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -652,7 +828,6 @@ def _render_degraded_images(
         img = img.rotate(angle, expand=False, fillcolor=(244, 243, 240))
         if rng.random() < 0.5:
             img = img.filter(ImageFilter.GaussianBlur(radius=0.45))
-        # Ruido ligero de cámara sobre muestra dispersa
         pixels = img.load()
         if pixels is not None:
             for _ in range(1200):
@@ -686,11 +861,15 @@ def _render_degraded_images(
 
 def generate_dataset(
     *,
-    samples: int = 3000,
+    samples: int = 5000,
     seed: int = 42,
     out_dir: Path,
     with_images: bool = False,
     image_samples: int = 100,
+    extract_ratio: float = 0.68,
+    hard_mode: bool = False,
+    skip_test_write: bool = False,
+    suffix: str = "",
 ) -> dict[str, Any]:
     """Genera train/val/test_unseen_layouts deterministas y verifica 0 fugas PII."""
     if samples < 10:
@@ -707,15 +886,17 @@ def generate_dataset(
         raise ValueError("--samples insuficiente para repartir 80/10/10.")
 
     splits_plan: list[tuple[SplitName, int, tuple[int, ...]]] = [
-        ("train", n_train, _TRAIN_TEMPLATES),
-        ("val", n_val, _VAL_TEMPLATES),
-        ("test_unseen_layouts", n_test, _TEST_TEMPLATES),
+        ("train", n_train, TRAIN_TEMPLATES),
+        ("val", n_val, VAL_TEMPLATES),
     ]
+    if not skip_test_write:
+        splits_plan.append(("test_unseen_layouts", n_test, TEST_TEMPLATES))
 
     all_records: list[dict[str, Any]] = []
     layouts_by_split: dict[str, set[str]] = {}
     counts_by_vertical: dict[str, int] = dict.fromkeys(verticals, 0)
     counts_by_task: dict[str, int] = {"extract_invoice": 0, "mask_pii": 0}
+    negative_count = 0
     sample_id = 0
 
     for split_name, count, templates in splits_plan:
@@ -726,7 +907,7 @@ def generate_dataset(
             vertical = verticals[i % len(verticals)]
             template_idx = templates[(i // len(verticals)) % len(templates)]
             task: Literal["extract_invoice", "mask_pii"] = (
-                "extract_invoice" if rng.random() < 0.65 else "mask_pii"
+                "extract_invoice" if rng.random() < extract_ratio else "mask_pii"
             )
             rec = _generate_one_record(
                 rng,
@@ -735,25 +916,29 @@ def generate_dataset(
                 split=split_name,
                 template_idx=template_idx,
                 task=task,
+                hard_mode=hard_mode,
             )
             split_records.append(rec)
             all_records.append(rec)
             split_layouts.add(rec["layout_id"])
             counts_by_vertical[vertical] += 1
             counts_by_task[task] += 1
+            if rec["is_negative"]:
+                negative_count += 1
 
         layouts_by_split[split_name] = split_layouts
-        target_path = out_dir / f"{split_name}.jsonl"
+        filename = f"{split_name}{suffix}.jsonl"
+        target_path = out_dir / filename
         payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in split_records) + "\n"
         target_path.write_text(payload, encoding="utf-8")
 
-    # Comprueba estrictamente cero solapamiento de plantillas entre splits
-    if not layouts_by_split["train"].isdisjoint(layouts_by_split["test_unseen_layouts"]):
-        raise RuntimeError("Fuga de plantillas entre train y test_unseen_layouts.")
+    if "test_unseen_layouts" in layouts_by_split:
+        if not layouts_by_split["train"].isdisjoint(layouts_by_split["test_unseen_layouts"]):
+            raise RuntimeError("Fuga de plantillas entre train y test_unseen_layouts.")
+        if not layouts_by_split["val"].isdisjoint(layouts_by_split["test_unseen_layouts"]):
+            raise RuntimeError("Fuga de plantillas entre val y test_unseen_layouts.")
     if not layouts_by_split["train"].isdisjoint(layouts_by_split["val"]):
         raise RuntimeError("Fuga de plantillas entre train y val.")
-    if not layouts_by_split["val"].isdisjoint(layouts_by_split["test_unseen_layouts"]):
-        raise RuntimeError("Fuga de plantillas entre val y test_unseen_layouts.")
 
     images_manifest: str | None = None
     if with_images:
@@ -768,13 +953,15 @@ def generate_dataset(
     return {
         "seed": seed,
         "total_samples": len(all_records),
-        "splits": {
-            "train": n_train,
-            "val": n_val,
-            "test_unseen_layouts": n_test,
-        },
+        "splits": {k: len([r for r in all_records if r["split"] == k]) for k in layouts_by_split},
         "counts_by_vertical": counts_by_vertical,
         "counts_by_task": counts_by_task,
+        "negative_extract_count": negative_count,
+        "negative_extract_ratio": (
+            round(negative_count / counts_by_task["extract_invoice"], 4)
+            if counts_by_task["extract_invoice"]
+            else 0.0
+        ),
         "layouts_disjoint": True,
         "pii_leaks": 0,
         "images_manifest": images_manifest,
@@ -786,9 +973,17 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Genera dataset sintético español (0 PII real) en formato ChatML JSONL."
     )
-    parser.add_argument("--samples", type=int, default=3000, help="Total de muestras (def. 3000).")
+    parser.add_argument("--samples", type=int, default=5000, help="Total de muestras (def. 5000).")
     parser.add_argument("--seed", type=int, default=42, help="Semilla determinista.")
     parser.add_argument("--out", type=Path, default=Path("ml/data"), help="Directorio de salida.")
+    parser.add_argument("--extract-ratio", type=float, default=0.68)
+    parser.add_argument("--hard-mode", action="store_true", help="Más ruido OCR y multi-missing.")
+    parser.add_argument(
+        "--skip-test-write",
+        action="store_true",
+        help="No sobrescribe test_unseen_layouts.jsonl (útil al generar train_v2/val_v2).",
+    )
+    parser.add_argument("--suffix", default="", help="Sufijo para archivos (ej. '_v2').")
     parser.add_argument(
         "--with-images",
         action="store_true",
@@ -807,6 +1002,10 @@ def main(argv: list[str] | None = None) -> None:
         out_dir=args.out,
         with_images=args.with_images,
         image_samples=args.image_samples,
+        extract_ratio=args.extract_ratio,
+        hard_mode=args.hard_mode,
+        skip_test_write=args.skip_test_write,
+        suffix=args.suffix,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
