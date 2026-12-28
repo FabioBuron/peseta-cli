@@ -46,6 +46,7 @@ from peseta_core.fuel import (
     parse_brand_inputs,
     parse_google_maps_url,
     parse_maps_url,
+    resolve_spain_place_offline,
     sanitize_maps_location_label,
     validate_brand_filter,
 )
@@ -79,8 +80,20 @@ _OPPOSITE_CARRIAGEWAY_PENALTY_MIN = Decimal("11.0")
 _PUBLIC_VALHALLA_DETOUR_SPACING_S = 0.35
 
 
-class _ValhallaRateLimitedError(FuelError):
+class _ValhallaUnavailableError(FuelError):
+    """Error interno cuando Valhalla no es accesible (DNS, red, timeout, 5xx o 429)."""
+
+
+class _ValhallaRateLimitedError(_ValhallaUnavailableError):
     """Error interno cuando Valhalla devuelve HTTP 429 en verificación de desvíos."""
+
+
+class _PhotonNetworkError(FuelError):
+    """Error interno cuando Photon no es accesible por red o DNS."""
+
+
+class _OrsNetworkError(FuelError):
+    """Error interno cuando OpenRouteService no es accesible por red o DNS."""
 
 
 def _public_user_agent() -> str:
@@ -263,7 +276,188 @@ def _photon_geocode(query: str, geocoder_base_url: str, client: httpx.Client) ->
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
+        if isinstance(exc, httpx.HTTPError):
+            raise _PhotonNetworkError(
+                f"Error geocodificando {cleaned!r} con Photon: {exc}"
+            ) from exc
         raise FuelError(f"Error geocodificando {cleaned!r} con Photon: {exc}") from exc
+
+
+def _geocode_with_offline_fallback(
+    query: str,
+    geocoder_base_url: str,
+    client: httpx.Client,
+) -> tuple[GeoPoint, bool, str | None]:
+    """Geocodifica con Photon y cae al nomenclátor curado local si hay fallo de red/DNS."""
+    try:
+        return _photon_geocode(query, geocoder_base_url, client), False, None
+    except _PhotonNetworkError as exc:
+        offline_pt = resolve_spain_place_offline(query)
+        if offline_pt is not None:
+            warn = (
+                f"Photon no disponible ({exc}); usando coordenadas de referencia local para "
+                f"'{offline_pt.label}' (aprox. centro urbano)."
+            )
+            return offline_pt, True, warn
+        raise FuelError(
+            f"{exc}. No se encontró '{query.strip()}' en el nomenclátor offline de España; "
+            "puedes indicar coordenadas directas 'lat,lon' o un enlace de Google/Apple Maps."
+        ) from exc
+
+
+def _classify_spain_landmass(lat: float, lon: float) -> str:
+    """Clasifica unas coordenadas españolas por masa terrestre para evitar rutas por mar."""
+    if lat < 30.5 and lon < -12.0:
+        return "canarias"
+    if 38.5 <= lat <= 40.3 and 1.0 <= lon <= 4.6:
+        return "baleares"
+    if 35.80 <= lat <= 35.95 and -5.45 <= lon <= -5.20:
+        return "ceuta"
+    if 35.20 <= lat <= 35.36 and -3.02 <= lon <= -2.85:
+        return "melilla"
+    return "peninsula"
+
+
+def _build_geodesic_fallback_route(
+    all_pts: Sequence[GeoPoint],
+) -> tuple[Decimal, Decimal, list[tuple[float, float]]]:
+    """Estima distancia, duración y polilínea geodésica (x1,22) cuando Valhalla falla."""
+    impossible_msg = (
+        "No existe una ruta continua por carretera entre el origen y el destino "
+        "(requiere ferry o no es alcanzable por carretera)."
+    )
+    if len(all_pts) < 2:
+        raise FuelError("Se necesitan al menos origen y destino para calcular la ruta.")
+    landmasses = {_classify_spain_landmass(p.lat, p.lon) for p in all_pts}
+    if len(landmasses) > 1:
+        raise FuelError(impossible_msg)
+
+    straight_km_total = 0.0
+    polyline: list[tuple[float, float]] = [(all_pts[0].lat, all_pts[0].lon)]
+    for idx in range(len(all_pts) - 1):
+        p_a = all_pts[idx]
+        p_b = all_pts[idx + 1]
+        seg_km = _haversine_m(p_a.lat, p_a.lon, p_b.lat, p_b.lon) / 1000.0
+        straight_km_total += seg_km
+        steps = max(1, math.ceil(seg_km / 5.0))
+        for step in range(1, steps + 1):
+            frac = step / steps
+            polyline.append(
+                (p_a.lat + (p_b.lat - p_a.lat) * frac, p_a.lon + (p_b.lon - p_a.lon) * frac)
+            )
+
+    est_dist_km = max(
+        Decimal("0.50"),
+        (Decimal(str(straight_km_total)) * Decimal("1.22")).quantize(Decimal("0.01")),
+    )
+    est_dur_min = (est_dist_km / Decimal("90") * Decimal("60")).quantize(Decimal("0.1"))
+    return est_dist_km, est_dur_min, polyline
+
+
+def _project_miteco_stations_on_geodesic_corridor(
+    *,
+    request: FuelRouteRequest,
+    stations: list[object],
+    all_pts: Sequence[GeoPoint],
+    dist_km: Decimal,
+) -> list[StationCandidate]:
+    """Proyecta estaciones MITECO por exceso triangular sobre cada tramo geodésico."""
+    legs: list[tuple[GeoPoint, GeoPoint, float, float]] = []
+    cum_straight_km = 0.0
+    for idx in range(len(all_pts) - 1):
+        p_a = all_pts[idx]
+        p_b = all_pts[idx + 1]
+        leg_km = _haversine_m(p_a.lat, p_a.lon, p_b.lat, p_b.lon) / 1000.0
+        legs.append((p_a, p_b, leg_km, cum_straight_km))
+        cum_straight_km += leg_km
+    total_straight_km = cum_straight_km
+    max_excess_km = max(float(request.corridor_radius_m) / 1000.0 * 2.0, 22.0)
+
+    outbound: list[StationCandidate] = []
+    for raw_st in stations:
+        prices = raw_st.prices  # type: ignore[attr-defined]
+        price = prices.get(request.fuel_type)
+        if price is None or price <= Decimal("0"):
+            continue
+        lat = float(raw_st.lat)  # type: ignore[attr-defined]
+        lon = float(raw_st.lon)  # type: ignore[attr-defined]
+
+        best_excess_km: float | None = None
+        best_prog = 0.0
+        for p_a, p_b, leg_km, leg_start_km in legs:
+            d_a = _haversine_m(p_a.lat, p_a.lon, lat, lon) / 1000.0
+            d_b = _haversine_m(p_b.lat, p_b.lon, lat, lon) / 1000.0
+            excess_km = max(0.0, d_a + d_b - leg_km)
+            if excess_km > max_excess_km:
+                continue
+            if best_excess_km is None or excess_km < best_excess_km:
+                best_excess_km = excess_km
+                if leg_km > 1e-6:
+                    t = (d_a * d_a - d_b * d_b + leg_km * leg_km) / (2.0 * leg_km * leg_km)
+                    t = min(1.0, max(0.0, t))
+                else:
+                    t = 0.0
+                if total_straight_km > 1e-6:
+                    best_prog = min(1.0, max(0.0, (leg_start_km + t * leg_km) / total_straight_km))
+                else:
+                    best_prog = 0.0
+
+        if best_excess_km is None:
+            continue
+        extra_km = Decimal(f"{best_excess_km * 1.22:.2f}")
+        raw_min = (extra_km / Decimal("60") * Decimal("60")).quantize(Decimal("0.1"))
+        extra_min = max(Decimal("0.5"), raw_min) if extra_km > Decimal("0") else Decimal("0.0")
+        prog_dec = Decimal(f"{best_prog:.4f}")
+        dist_from_origin = (dist_km * prog_dec).quantize(Decimal("0.1"))
+        outbound.append(
+            StationCandidate(
+                station_id=raw_st.station_id,  # type: ignore[attr-defined]
+                rotulo=raw_st.rotulo,  # type: ignore[attr-defined]
+                municipality=raw_st.municipality,  # type: ignore[attr-defined]
+                province=raw_st.province,  # type: ignore[attr-defined]
+                address=raw_st.address,  # type: ignore[attr-defined]
+                schedule=raw_st.schedule,  # type: ignore[attr-defined]
+                lat=lat,
+                lon=lon,
+                price_eur_l=price,
+                route_progress=prog_dec,
+                distance_from_origin_km=dist_from_origin,
+                extra_km=extra_km,
+                extra_min=extra_min,
+            )
+        )
+
+    if not request.round_trip:
+        return outbound
+
+    combined: list[StationCandidate] = []
+    for c in outbound:
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@ida",
+                    "route_progress": (c.route_progress / Decimal("2")).quantize(Decimal("0.0001")),
+                    "leg_direction": "outbound",
+                }
+            )
+        )
+    for c in outbound:
+        ret_prog = Decimal("1") - c.route_progress
+        combined.append(
+            c.model_copy(
+                update={
+                    "station_id": f"{c.station_id}@vuelta",
+                    "distance_from_origin_km": (dist_km + dist_km * ret_prog).quantize(
+                        Decimal("0.1")
+                    ),
+                    "route_progress": ((Decimal("1") + ret_prog) / Decimal("2")).quantize(
+                        Decimal("0.0001")
+                    ),
+                    "leg_direction": "return",
+                }
+            )
+        )
+    return combined
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +592,10 @@ def _valhalla_public_route_with_tolls(
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
+        if isinstance(exc, httpx.HTTPError):
+            raise _ValhallaUnavailableError(
+                f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}"
+            ) from exc
         raise FuelError(f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}") from exc
 
 
@@ -1526,6 +1724,8 @@ def _ors_geocode(query: str, api_key: str, client: httpx.Client) -> GeoPoint:
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
+        if isinstance(exc, httpx.HTTPError):
+            raise _OrsNetworkError(f"Error geocodificando {cleaned!r} con ORS: {exc}") from exc
         raise FuelError(f"Error geocodificando {cleaned!r} con ORS: {exc}") from exc
 
 
@@ -1597,7 +1797,17 @@ def _run_ors_miteco_fallback(
                 lon=ep.coords[1],
                 label=ep.safe_label or f"{ep.coords[0]:.4f},{ep.coords[1]:.4f}",
             )
-        pt = _ors_geocode(ep.query, ors_api_key, client)
+        try:
+            pt = _ors_geocode(ep.query, ors_api_key, client)
+        except _OrsNetworkError as exc:
+            offline_pt = resolve_spain_place_offline(ep.query)
+            if offline_pt is None:
+                raise
+            initial_warnings.append(
+                f"OpenRouteService no disponible ({exc}); usando coordenadas de referencia local "
+                f"para '{offline_pt.label}' (aprox. centro urbano)."
+            )
+            pt = offline_pt
         if ep.safe_label:
             return GeoPoint(lat=pt.lat, lon=pt.lon, label=ep.safe_label)
         return pt
@@ -1824,14 +2034,17 @@ def _run_valhalla_direct_fallback(
         owns_geo = geocoder_http_client is None
         if owns_geo and len(uncached_eps) > 1:
 
-            def _fetch_one(ep_item: _ResolvedEndpoint) -> tuple[_ResolvedEndpoint, GeoPoint]:
+            def _fetch_one(
+                ep_item: _ResolvedEndpoint,
+            ) -> tuple[_ResolvedEndpoint, GeoPoint, bool, str | None]:
                 with httpx.Client(timeout=15.0) as worker_client:
-                    return ep_item, _photon_geocode(
+                    pt, used_offline, warn = _geocode_with_offline_fallback(
                         ep_item.query.strip(), safe_geocoder_url, worker_client
                     )
+                    return ep_item, pt, used_offline, warn
 
             with ThreadPoolExecutor(max_workers=min(4, len(uncached_eps))) as pool:
-                for ep_item, pt in pool.map(_fetch_one, uncached_eps):
+                for ep_item, pt, used_offline, warn in pool.map(_fetch_one, uncached_eps):
                     raw_q = ep_item.query.strip()
                     safe_pt = (
                         GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
@@ -1839,21 +2052,27 @@ def _run_valhalla_direct_fallback(
                         else pt
                     )
                     resolved_pts[raw_q] = safe_pt
-                    if not ep_item.skip_geocode_cache:
+                    if warn is not None:
+                        initial_warnings.append(warn)
+                    if not ep_item.skip_geocode_cache and not used_offline:
                         db.save_geocode_cache(raw_q, pt)
         else:
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
                 for ep_item in uncached_eps:
                     raw_q = ep_item.query.strip()
-                    pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
+                    pt, used_offline, warn = _geocode_with_offline_fallback(
+                        raw_q, safe_geocoder_url, geo_client
+                    )
                     safe_pt = (
                         GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
                         if ep_item.safe_label
                         else pt
                     )
                     resolved_pts[raw_q] = safe_pt
-                    if not ep_item.skip_geocode_cache:
+                    if warn is not None:
+                        initial_warnings.append(warn)
+                    if not ep_item.skip_geocode_cache and not used_offline:
                         db.save_geocode_cache(raw_q, pt)
             finally:
                 if owns_geo:
@@ -1863,6 +2082,12 @@ def _run_valhalla_direct_fallback(
     dest_pt = resolved_pts[dest_ep.query.strip()]
     wp_pts = [resolved_pts[wp.query.strip()] for wp in wp_eps]
     all_pts = [origin_pt, *wp_pts, dest_pt]
+
+    used_geodesic_fallback = False
+    valhalla_error_summary = ""
+    has_toll: bool | None = None
+    toll_km: Decimal | None = None
+    toll_roads: list[str] = []
 
     tolls_tag = "tolls=0" if request.avoid_tolls else "tolls=1"
     route_key = f"valhalla:{safe_valhalla_url}:{tolls_tag}:" + "|".join(
@@ -1901,6 +2126,13 @@ def _run_valhalla_direct_fallback(
                 toll_km=toll_km,
                 toll_roads=toll_roads,
             )
+        except _ValhallaUnavailableError as val_exc:
+            used_geodesic_fallback = True
+            valhalla_error_summary = str(val_exc)
+            dist_km, dur_min, polyline = _build_geodesic_fallback_route(all_pts)
+            has_toll = None
+            toll_km = None
+            toll_roads = []
         finally:
             if owns_val:
                 val_client.close()
@@ -1919,10 +2151,7 @@ def _run_valhalla_direct_fallback(
     if not miteco_res.stations:
         err_detail = getattr(miteco_res, "error_detail", None)
         cause_txt = err_detail.summary if err_detail is not None else "sin respuesta"
-        degraded_reason = f"MITECO no disponible ({cause_txt}) y sin caché local"
         source_prefix = "fallback" if vps_fallback else "local"
-        is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
-        source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
         eff_dist_km = (
             (dist_km * Decimal("2")).quantize(Decimal("0.01")) if request.round_trip else dist_km
         )
@@ -1934,22 +2163,44 @@ def _run_valhalla_direct_fallback(
             if (request.round_trip and toll_km is not None)
             else toll_km
         )
-        osm_attribution = (
-            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
-            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
-            if is_public_fossgis
-            else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
-        )
-        degraded_warnings = [
-            *initial_warnings,
-            f"Sin precios de gasolineras: {degraded_reason}. Se devuelve la ruta base, peajes "
-            "y estimación de combustible sin inventar costes.",
-        ]
-        if is_public_fossgis:
-            degraded_warnings.append(
-                "Ruta calculada en valhalla1.openstreetmap.de (servicio comunitario OSM fair-use); "
-                "puedes configurar PESETA_VALHALLA_URL propio para uso intensivo."
+        if used_geodesic_fallback:
+            source_engine = "geodesic_fallback"
+            degraded_reason = (
+                f"Valhalla no disponible ({valhalla_error_summary}) y "
+                f"MITECO no disponible ({cause_txt})"
             )
+            route_attribution = (
+                "Ruta aproximada mediante corredor geodésico (haversine x1,22) sin "
+                "verificación de carretera, peajes ni sentido de calzada."
+            )
+            degraded_warnings = [
+                *initial_warnings,
+                f"Valhalla no disponible ({valhalla_error_summary}); distancia y duración "
+                "estimadas por corredor geodésico (x1,22). Abre el enlace de Google/Apple Maps "
+                "para ver la ruta real.",
+                f"Sin precios de gasolineras: MITECO no disponible ({cause_txt}) y sin caché "
+                "local. Se devuelve la ruta estimada sin inventar costes.",
+            ]
+        else:
+            degraded_reason = f"MITECO no disponible ({cause_txt}) y sin caché local"
+            is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
+            source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+            route_attribution = (
+                "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+                "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
+                if is_public_fossgis
+                else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+            )
+            degraded_warnings = [
+                *initial_warnings,
+                f"Sin precios de gasolineras: {degraded_reason}. Se devuelve la ruta base, peajes "
+                "y estimación de combustible sin inventar costes.",
+            ]
+            if is_public_fossgis:
+                degraded_warnings.append(
+                    "Ruta calculada en valhalla1.openstreetmap.de (servicio comunitario OSM "
+                    "fair-use); puedes configurar PESETA_VALHALLA_URL propio para uso intensivo."
+                )
         degraded_res = build_degraded_fuel_route_result(
             origin=origin_pt,
             destination=dest_pt,
@@ -1973,12 +2224,25 @@ def _run_valhalla_direct_fallback(
             has_toll=has_toll,
             toll_km=eff_toll_km,
             toll_roads=toll_roads,
-            extra_assumptions=[*initial_assumptions, osm_attribution],
+            extra_assumptions=[*initial_assumptions, route_attribution],
             extra_warnings=degraded_warnings,
         )
         return degraded_res, []
 
-    if request.round_trip:
+    if used_geodesic_fallback:
+        candidates = _project_miteco_stations_on_geodesic_corridor(
+            request=request,
+            stations=list(miteco_res.stations),
+            all_pts=all_pts,
+            dist_km=dist_km,
+        )
+        if request.round_trip:
+            eff_dist_km = (dist_km * Decimal("2")).quantize(Decimal("0.01"))
+            eff_dur_min = (dur_min * Decimal("2")).quantize(Decimal("0.1"))
+        else:
+            eff_dist_km = dist_km
+            eff_dur_min = dur_min
+    elif request.round_trip:
         candidates = _build_round_trip_fuel_candidates(
             request=request,
             stations=list(miteco_res.stations),
@@ -2006,25 +2270,39 @@ def _run_valhalla_direct_fallback(
         candidates, request.brand_discounts
     )
 
-    is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
-    osm_attribution = (
-        "Datos de ruta © OpenStreetMap contributors vía Valhalla "
-        "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
-        if is_public_fossgis and not verify_detour
-        else (
-            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
-            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de)."
-            if is_public_fossgis
-            else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
-        )
+    is_public_fossgis = (
+        not used_geodesic_fallback and "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
     )
+    if used_geodesic_fallback:
+        osm_attribution = (
+            "Corredor aproximado sin Valhalla (distancia geodésica haversine x1,22); "
+            "sin verificación de peajes ni sentido de calzada."
+        )
+    else:
+        osm_attribution = (
+            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de, 1 llamada /route)."
+            if is_public_fossgis and not verify_detour
+            else (
+                "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+                "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de)."
+                if is_public_fossgis
+                else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+            )
+        )
 
     corridor_avg_price: Decimal | None = None
     eval_candidates = candidates
     verified_count = 0
     proved_optimal = False
     verify_warnings: list[str] = []
-    if verify_detour and candidates and not request.round_trip:
+    if used_geodesic_fallback:
+        if verify_detour:
+            verify_warnings.append(
+                "No se pudo verificar el desvío real en Valhalla "
+                f"({valhalla_error_summary}); se usa exceso triangular geodésico (x1,22)."
+            )
+    elif verify_detour and candidates and not request.round_trip:
         corridor_avg_price = (
             sum((c.price_eur_l for c in candidates), Decimal("0")) / Decimal(len(candidates))
         ).quantize(Decimal("0.0001"))
@@ -2052,13 +2330,23 @@ def _run_valhalla_direct_fallback(
             "(sin verificación Valhalla por tramo)."
         )
 
-    if verified_count > 0 and not verify_warnings and proved_optimal:
+    if used_geodesic_fallback:
+        detour_assumption = (
+            "Desvío estimado por exceso triangular geodésico (x1,22) sin grafo vial ni "
+            "verificación de sentido de calzada."
+        )
+        side_warning = (
+            f"Valhalla no disponible ({valhalla_error_summary}); ruta y desvíos estimados por "
+            "corredor geodésico (x1,22) sin verificación de peajes ni sentido de calzada. "
+            "Abre el enlace de Google Maps o Apple Maps para confirmar el trazado real."
+        )
+    elif verified_count > 0 and not verify_warnings and proved_optimal:
         detour_assumption = (
             f"Desvío real y sentido de calzada verificados en Valhalla "
             f"(Branch-and-Bound, {verified_count} parada(s), óptimo global demostrado, "
             f"preferred_side=same)."
         )
-        side_warning: str | None = None
+        side_warning = None
     elif verified_count > 0 and not verify_warnings:
         detour_assumption = (
             f"Desvío real y sentido de calzada verificados en Valhalla "
@@ -2107,9 +2395,13 @@ def _run_valhalla_direct_fallback(
                 "puedes configurar PESETA_VALHALLA_URL propio para uso intensivo."
             )
         source_prefix = "local"
-        effective_degraded = miteco_res.degraded_mode
+        effective_degraded = used_geodesic_fallback or miteco_res.degraded_mode
 
-    source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+    source_engine = (
+        "geodesic_fallback"
+        if used_geodesic_fallback
+        else ("valhalla_public" if is_public_fossgis else "valhalla")
+    )
     rt_assumptions = (
         ["Ruta ida y vuelta (A -> B -> A): sentido lateral invertido en el tramo de regreso."]
         if request.round_trip
@@ -2164,7 +2456,17 @@ def _run_valhalla_direct_fallback(
         extra_warnings=warnings,
     )
     stale_err_detail = getattr(miteco_res, "error_detail", None)
-    if miteco_res.degraded_mode and stale_err_detail is not None:
+    if used_geodesic_fallback:
+        result = result.model_copy(
+            update={
+                "degraded_reason": (
+                    f"Valhalla no disponible ({valhalla_error_summary}); ruta y desvíos "
+                    f"estimados por corredor geodésico (x1,22) con precios de gasolineras "
+                    f"({miteco_res.source})"
+                )
+            }
+        )
+    elif miteco_res.degraded_mode and stale_err_detail is not None:
         result = result.model_copy(
             update={
                 "degraded_reason": (
@@ -2830,6 +3132,8 @@ def run_nearby_fuel(
         maps_ep = _sanitize_plain_location_endpoint(raw_query, fallback_label="Ubicación")
         raw_query = maps_ep.query
 
+    warnings: list[str] = []
+    used_offline_nearby_geo = False
     if maps_ep is not None and maps_ep.coords is not None:
         loc_pt = GeoPoint(
             lat=maps_ep.coords[0],
@@ -2861,13 +3165,17 @@ def run_nearby_fuel(
             owns_geo = geocoder_http_client is None
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
-                geocoded = _photon_geocode(raw_query, safe_geo, geo_client)
+                geocoded, used_offline_nearby_geo, geo_warn = _geocode_with_offline_fallback(
+                    raw_query, safe_geo, geo_client
+                )
+                if geo_warn is not None:
+                    warnings.append(geo_warn)
                 loc_pt = (
                     GeoPoint(lat=geocoded.lat, lon=geocoded.lon, label=maps_ep.safe_label)
                     if (maps_ep is not None and maps_ep.safe_label)
                     else geocoded
                 )
-                if not skip_cache:
+                if not skip_cache and not used_offline_nearby_geo:
                     database.save_geocode_cache(raw_query, geocoded)
             finally:
                 if owns_geo:
@@ -2953,7 +3261,7 @@ def run_nearby_fuel(
     filtered, b_lbl, b_excl, b_notes = _filter_candidates_by_brand(in_radius, brand_filter)
     discounted, d_notes = apply_discounts_to_candidates(filtered, resolved_discounts)
 
-    warnings = list(miteco_res.warnings)
+    warnings.extend(miteco_res.warnings)
     verified_count = 0
     if verify_detour and discounted:
         raw_val = (

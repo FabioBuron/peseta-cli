@@ -56,7 +56,7 @@ def test_mcp_compact_payload_budgets_and_full_intact() -> None:
         assert len(tf_env["data"]["top_combinations"]) >= 3
         assert len(tf_env["data"]["assumptions"]) >= 1
 
-        # 2. Calefacción: -25%+ vs baseline 3,839 B y conserva los 4 sistemas y payback
+        # 2. Calefacción: -25%+ vs baseline 3,839 B y conserva los 5 sistemas y payback
         r_hc = await server.call_tool(
             "compare_heating_systems", {"demo": True, "detail_level": "compact"}
         )
@@ -73,7 +73,7 @@ def test_mcp_compact_payload_budgets_and_full_intact() -> None:
 
         hc_env = json.loads(hc_txt)
         hf_env = json.loads(hf_txt)
-        assert len(hc_env["data"]["systems"]) == 4
+        assert len(hc_env["data"]["systems"]) == 5
         assert hc_env["data"]["cheapest_system_id"]
         assert hc_env["data"]["cheapest_annual_eur"]
         assert hc_env["data"]["payback"]["annual_savings_eur"]

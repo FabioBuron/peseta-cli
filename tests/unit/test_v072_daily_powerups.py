@@ -150,7 +150,7 @@ def test_powerup1_gas_calefaccion_zones_describe_and_mcp(
             current_system="gasoleo",
             switch_cost_eur=Decimal("8500"),
         )
-        assert len(cmp_out.systems) == 4
+        assert len(cmp_out.systems) == 5
         assert cmp_out.payback is not None
         costs_by_zone[zone] = cmp_out.systems[0].total_annual_eur
     assert costs_by_zone["E"] > costs_by_zone["A"]

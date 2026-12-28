@@ -1754,6 +1754,7 @@ def compare_heating_systems(
     current_system: str | None = None,
     switch_cost_eur: float | str | None = None,
     scop: float | str | None = None,
+    scop_aire_aire: float | str | None = None,
     heating_oil_price_eur_l: float | str | None = None,
     electric_offpeak_storage: bool = False,
     postal_code: str | None = None,
@@ -1761,7 +1762,7 @@ def compare_heating_systems(
     offline: bool = False,
     detail_level: str = "compact",
 ) -> dict[str, Any]:
-    """Compara coste anual y payback de calefacción (gas, aerotermia, eléctrico, gasóleo C)."""
+    """Compara calefacción (gas, aerotermia, aire_aire, eléctrico, gasóleo C)."""
     from peseta_core.gas import HeatingComparisonOutput
 
     try:
@@ -1786,6 +1787,9 @@ def compare_heating_systems(
             allow_thousands_dot=True,
         )
         dec_scop = normalize_decimal(scop, field="scop", min_value=Decimal("0.5"))
+        dec_scop_a2a = normalize_decimal(
+            scop_aire_aire, field="scop_aire_aire", min_value=Decimal("0.5")
+        )
         dec_oil = normalize_decimal(
             heating_oil_price_eur_l,
             field="heating_oil_price_eur_l",
@@ -1844,6 +1848,7 @@ def compare_heating_systems(
         current_system=current_system,
         switch_cost_eur=dec_switch,
         scop=dec_scop,
+        scop_aire_aire=dec_scop_a2a,
         heating_oil_price_eur_l=dec_oil,
         electric_offpeak_storage=electric_offpeak_storage,
         postal_code=postal_code,
@@ -2728,12 +2733,15 @@ def simulate_mortgage_prepayment(
     demo: bool = False,
     capital_pendiente_eur: float | str | None = None,
     tin_pct: float | str | None = None,
+    diferencial_pct: float | str | None = None,
+    euribor_override_pct: float | str | None = None,
     plazo_meses: int | str | None = None,
     importe_amortizar_eur: float | str | None = None,
     tipo_hipoteca: str | None = None,
     anios_transcurridos: int | str = 3,
     comision_pct: float | str | None = None,
     rendimiento_alternativo_pct: float | str | None = None,
+    offline: bool = False,
     detail_level: str = "compact",
 ) -> dict[str, Any]:
     """Simula amortización parcial (cuota vs plazo, LCCI 5/2019 e IRPF)."""
@@ -2752,6 +2760,18 @@ def simulate_mortgage_prepayment(
         )
         dec_tin = normalize_decimal(
             tin_pct, field="tin_pct", min_value=Decimal("0"), max_value=Decimal("20")
+        )
+        dec_dif = normalize_decimal(
+            diferencial_pct,
+            field="diferencial_pct",
+            min_value=Decimal("0"),
+            max_value=Decimal("10"),
+        )
+        dec_eur_ovr = normalize_decimal(
+            euribor_override_pct,
+            field="euribor_override_pct",
+            min_value=Decimal("-2"),
+            max_value=Decimal("15"),
         )
         int_plazo = normalize_int(plazo_meses, field="plazo_meses", min_value=1, max_value=600)
         dec_imp = normalize_decimal(
@@ -2773,13 +2793,17 @@ def simulate_mortgage_prepayment(
             max_value=Decimal("25"),
         )
         if not demo and (
-            dec_cap is None or dec_tin is None or int_plazo is None or dec_imp is None
+            dec_cap is None
+            or (dec_tin is None and dec_dif is None)
+            or int_plazo is None
+            or dec_imp is None
         ):
             known_mp = {
                 k: v
                 for k, v in {
                     "capital_pendiente_eur": float(dec_cap) if dec_cap is not None else None,
                     "tin_pct": float(dec_tin) if dec_tin is not None else None,
+                    "diferencial_pct": float(dec_dif) if dec_dif is not None else None,
                     "plazo_meses": int_plazo,
                     "importe_amortizar_eur": float(dec_imp) if dec_imp is not None else None,
                     "tipo_hipoteca": norm_tipo_hip,
@@ -2795,9 +2819,13 @@ def simulate_mortgage_prepayment(
                         suggested_default=140000,
                     )
                 )
-            if dec_tin is None:
+            if dec_tin is None and dec_dif is None:
                 missing_mp.append(
-                    MissingFieldSpec(field="tin_pct", label="TIN actual (%)", suggested_default=3.0)
+                    MissingFieldSpec(
+                        field="tin_pct",
+                        label="TIN actual (%) o diferencial_pct si es variable",
+                        suggested_default=3.0,
+                    )
                 )
             if int_plazo is None:
                 missing_mp.append(
@@ -2851,12 +2879,15 @@ def simulate_mortgage_prepayment(
         demo=demo,
         capital_pendiente_eur=dec_cap,
         tin_pct=dec_tin,
+        diferencial_pct=dec_dif,
+        euribor_override_pct=dec_eur_ovr,
         plazo_meses=int_plazo,
         importe_amortizar_eur=dec_imp,
         tipo_hipoteca=cast("Literal['variable', 'fija']", norm_tipo_hip or "variable"),
         anios_transcurridos=int_anios if int_anios is not None else 3,
         comision_pct=dec_com,
         rendimiento_alternativo_pct=dec_rend,
+        offline=offline,
     )
     assumptions = clean_mcp_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
     warnings = clean_mcp_texts(list(res.warnings), limit=4 if dl == "compact" else None)
