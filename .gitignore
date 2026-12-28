@@ -27,6 +27,9 @@ htmlcov/
 ml/data/
 ml/outputs/
 *.gguf
+*.onnx
+*.onnx.data
+*.ort
 *.safetensors
 *.bin
 *.pt

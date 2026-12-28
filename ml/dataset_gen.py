@@ -1046,6 +1046,98 @@ def build_v2_hard_mining_records(
     }
 
 
+def build_v3_extract_dataset(
+    *,
+    samples: int = 20000,
+    seed: int = 2027,
+    out_dir: Path,
+    val_source: Path | None = None,
+) -> dict[str, Any]:
+    """Genera `extract_v3_train.jsonl` (100% extract_invoice, solo TRAIN_TEMPLATES 0..5).
+
+    No toca `test_unseen_layouts.jsonl`. Opcionalmente filtra `val.jsonl` existente
+    hacia `extract_v3_val.jsonl` (solo `extract_invoice`).
+    """
+    if samples < 10:
+        raise ValueError("--v3-samples debe ser >= 10.")
+
+    rng = random.Random(seed)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    verticals: tuple[Vertical, ...] = ("luz", "gas", "telco", "seguros")
+    records: list[dict[str, Any]] = []
+    counts_by_vertical: dict[str, int] = dict.fromkeys(verticals, 0)
+    negative_count = 0
+    seen_layouts: set[str] = set()
+
+    sample_id = 300000
+    for i in range(samples):
+        sample_id += 1
+        vertical = verticals[i % len(verticals)]
+        template_idx = TRAIN_TEMPLATES[(i // len(verticals)) % len(TRAIN_TEMPLATES)]
+        # Mezcla 60% hard_mode (ruido OCR y multi-missing) + 40% estándar
+        hard = rng.random() < 0.60
+        rec: dict[str, Any] | None = None
+        for _attempt in range(8):
+            try:
+                rec = _generate_one_record(
+                    rng,
+                    sample_id=sample_id,
+                    vertical=vertical,
+                    split="train",
+                    template_idx=template_idx,
+                    task="extract_invoice",
+                    hard_mode=hard,
+                )
+                break
+            except Exception:
+                continue
+        if rec is None:
+            raise RuntimeError(f"No se pudo generar muestra extract v3 válida #{i}")
+        if not rec["layout_id"].endswith(tuple(f"_t{t}" for t in TRAIN_TEMPLATES)):
+            raise RuntimeError(f"Fuga de plantilla fuera de TRAIN_TEMPLATES: {rec['layout_id']}")
+        records.append(rec)
+        counts_by_vertical[vertical] += 1
+        seen_layouts.add(rec["layout_id"])
+        if rec["is_negative"]:
+            negative_count += 1
+
+    rng.shuffle(records)
+    out_train = out_dir / "extract_v3_train.jsonl"
+    out_train.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+
+    val_count = 0
+    src_val = val_source if val_source is not None else (out_dir / "val.jsonl")
+    out_val = out_dir / "extract_v3_val.jsonl"
+    if src_val.is_file():
+        val_rows = [
+            json.loads(line)
+            for line in src_val.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        val_extract = [r for r in val_rows if r.get("task") == "extract_invoice"]
+        out_val.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in val_extract) + "\n",
+            encoding="utf-8",
+        )
+        val_count = len(val_extract)
+
+    return {
+        "seed": seed,
+        "train_samples": len(records),
+        "val_extract_samples": val_count,
+        "counts_by_vertical": counts_by_vertical,
+        "negative_count": negative_count,
+        "negative_ratio": round(negative_count / len(records), 4),
+        "train_layouts": sorted(seen_layouts),
+        "out_train": str(out_train),
+        "out_val": str(out_val) if val_count else None,
+        "pii_leaks": 0,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Genera dataset sintético español (0 PII real) en formato ChatML JSONL."
@@ -1062,6 +1154,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--suffix", default="", help="Sufijo para archivos (ej. '_v2').")
     parser.add_argument(
+        "--build-v3-extract",
+        action="store_true",
+        help="Genera extract_v3_train.jsonl (solo extract_invoice sobre TRAIN_TEMPLATES).",
+    )
+    parser.add_argument("--v3-samples", type=int, default=20000)
+    parser.add_argument("--v3-seed", type=int, default=2027)
+    parser.add_argument("--val-source", type=Path, default=None)
+    parser.add_argument(
         "--with-images",
         action="store_true",
         help="Genera también imágenes JPEG degradadas (requiere Pillow).",
@@ -1073,6 +1173,15 @@ def main(argv: list[str] | None = None) -> None:
         help="Número máximo de imágenes sintéticas si se pasa --with-images.",
     )
     args = parser.parse_args(argv)
+    if args.build_v3_extract:
+        summary = build_v3_extract_dataset(
+            samples=args.v3_samples,
+            seed=args.v3_seed,
+            out_dir=args.out,
+            val_source=args.val_source,
+        )
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
     summary = generate_dataset(
         samples=args.samples,
         seed=args.seed,
