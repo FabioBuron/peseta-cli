@@ -268,7 +268,7 @@ def _strip_json_fences_local(raw: str) -> str:
 
 
 class OllamaLocalSlmClient:
-    """Cliente Ollama estrictamente loopback para `peseta-extract` (imports httpx lazy)."""
+    """Cliente loopback para Ollama o `llama-server` OpenAI-compatible (httpx lazy)."""
 
     def __init__(
         self,
@@ -276,9 +276,12 @@ class OllamaLocalSlmClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout_seconds: float = 20.0,
+        http_client: Any = None,
     ) -> None:
         self._base_url, self._model = resolve_local_slm_config(base_url=base_url, model=model)
         self._timeout = timeout_seconds
+        self._http_client = http_client
+        self._protocol: Literal["ollama", "openai"] | None = None
 
     @property
     def base_url(self) -> str:
@@ -288,41 +291,106 @@ class OllamaLocalSlmClient:
     def model_name(self) -> str:
         return self._model
 
-    def is_available(self) -> bool:
+    def _get_json(self, path: str, *, timeout: float) -> tuple[int, Any]:
+        if self._http_client is not None:
+            resp = self._http_client.get(f"{self._base_url}{path}", timeout=timeout)
+            return int(resp.status_code), resp.json() if resp.status_code == 200 else None
         import httpx
+
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            resp = client.get(f"{self._base_url}{path}")
+            return int(resp.status_code), resp.json() if resp.status_code == 200 else None
+
+    def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
+        if self._http_client is not None:
+            resp = self._http_client.post(
+                f"{self._base_url}{path}",
+                json=payload,
+                timeout=self._timeout,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        import httpx
+
+        with httpx.Client(timeout=self._timeout, trust_env=False) as client:
+            resp = client.post(f"{self._base_url}{path}", json=payload)
+            resp.raise_for_status()
+            return resp.json()
+
+    def is_available(self) -> bool:
+        try:
+            code, data = self._get_json("/api/tags", timeout=2.0)
+            if code == 200 and isinstance(data, dict) and "models" in data:
+                self._protocol = "ollama"
+                models = data.get("models") or ()
+                names = [str(m.get("name", "")) for m in models if isinstance(m, dict)]
+                target = self._model.lower()
+                return any(n.lower() == target or n.lower().startswith(f"{target}:") for n in names)
+        except Exception:
+            pass
 
         try:
-            with httpx.Client(timeout=2.0, trust_env=False) as client:
-                resp = client.get(f"{self._base_url}/api/tags")
-                if resp.status_code != 200:
+            code, data = self._get_json("/v1/models", timeout=2.0)
+            if code == 200 and isinstance(data, dict) and isinstance(data.get("data"), list):
+                self._protocol = "openai"
+                if not data["data"]:
                     return False
-                data = resp.json()
+                # En llama-server de un solo modelo el ID puede ser la ruta del .gguf
+                if len(data["data"]) == 1:
+                    return True
+                ids = [str(m.get("id", "")).lower() for m in data["data"] if isinstance(m, dict)]
+                target = self._model.lower()
+                return any(target in mid for mid in ids)
         except Exception:
             return False
-        models = data.get("models", ()) if isinstance(data, dict) else ()
-        names = [str(m.get("name", "")) for m in models if isinstance(m, dict)]
-        target = self._model.lower()
-        return any(n.lower() == target or n.lower().startswith(f"{target}:") for n in names)
+        return False
+
+    def _detect_protocol(self) -> Literal["ollama", "openai"]:
+        if self._protocol is not None:
+            return self._protocol
+        self.is_available()
+        return self._protocol or "ollama"
 
     def _chat(self, *, system_prompt: str, user_prompt: str, json_mode: bool) -> str:
-        import httpx
+        protocol = self._detect_protocol()
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        if protocol == "openai":
+            payload: dict[str, Any] = {
+                "model": self._model,
+                "temperature": 0,
+                "top_p": 1,
+                "stream": False,
+                "messages": messages,
+            }
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            try:
+                data = self._post_json("/v1/chat/completions", payload)
+            except Exception as exc:
+                raise AiPipelineError(
+                    f"Error consultando SLM local ({self._model}): {exc}"
+                ) from exc
+            choices = data.get("choices") if isinstance(data, dict) else None
+            first = choices[0] if isinstance(choices, list) and choices else None
+            message = first.get("message") if isinstance(first, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, str):
+                raise AiPipelineError(f"Respuesta inesperada del SLM local ({self._model}).")
+            return content
 
-        payload: dict[str, Any] = {
+        payload = {
             "model": self._model,
             "stream": False,
-            "options": {"temperature": 0},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "options": {"temperature": 0, "top_p": 1},
+            "messages": messages,
         }
         if json_mode:
             payload["format"] = "json"
         try:
-            with httpx.Client(timeout=self._timeout, trust_env=False) as client:
-                resp = client.post(f"{self._base_url}/api/chat", json=payload)
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._post_json("/api/chat", payload)
         except Exception as exc:
             raise AiPipelineError(f"Error consultando SLM local ({self._model}): {exc}") from exc
         message = data.get("message") if isinstance(data, dict) else None
@@ -332,16 +400,18 @@ class OllamaLocalSlmClient:
         return content
 
     def extract_invoice(self, text: str, vertical: VerticalKind) -> dict[str, Any]:
-        req = list(REQUIRED_FIELDS_BY_VERTICAL[vertical])
-        opt = list(_OPTIONAL_FIELDS_BY_VERTICAL[vertical])
+        # Prompt alineado literalmente con ml/dataset_gen.py (EXTRACT_SYSTEM_PROMPT)
         system_prompt = (
-            f"Extrae únicamente datos no personales de esta factura española ({vertical}). "
-            f"Campos requeridos: {req}. Opcionales: {opt}. "
-            "Si un dato no aparece o es ilegible, devuélvelo como null e inclúyelo en "
-            "'missing_fields'. Nunca inventes cifras ni incluyas CUPS, DNI, IBAN, titular, "
-            "dirección, teléfono ni email. Responde solo JSON válido."
+            "Eres un extractor estructurado de facturas españolas sin PII. "
+            "Devuelve únicamente JSON válido con los campos solicitados y 'missing_fields'. "
+            "Si un campo falta o está corrupto, pon null y añádelo a 'missing_fields'. "
+            "Nunca inventes cifras ni incluyas datos personales."
         )
-        raw = self._chat(system_prompt=system_prompt, user_prompt=text, json_mode=True)
+        user_prompt = (
+            f"Vertical: {vertical}\n"
+            f"Extrae el JSON estructurado (sin PII) de esta factura:\n\n{text}"
+        )
+        raw = self._chat(system_prompt=system_prompt, user_prompt=user_prompt, json_mode=True)
         try:
             parsed = json.loads(_strip_json_fences_local(raw))
         except json.JSONDecodeError as exc:
@@ -351,14 +421,16 @@ class OllamaLocalSlmClient:
         return parsed
 
     def mask_pii(self, text: str) -> str:
+        # Prompt alineado literalmente con ml/dataset_gen.py (MASK_SYSTEM_PROMPT)
         system_prompt = (
-            "Sustituye todos los datos personales (nombres propios, direcciones postales, "
-            "CUPS, DNI/NIE/CIF, IBAN, tarjetas, teléfonos, emails, números de contrato/póliza) "
-            "por placeholders entre corchetes ([TITULAR], [DIRECCION], [CUPS], [DNI], [IBAN], "
-            "[TARJETA], [TELEFONO], [EMAIL], [CONTRATO]). Mantén intacto el resto del texto "
-            "y las cifras de facturación. No añadas explicaciones."
+            "Eres un escudo de privacidad para facturas españolas. "
+            "Sustituye todos los datos personales por placeholders exactos "
+            "([CUPS], [DNI], [CIF], [IBAN], [TARJETA], [TITULAR], [DIRECCION], "
+            "[TELEFONO], [EMAIL], [CONTRATO]) manteniendo intactos el resto del texto "
+            "y las cifras de facturación."
         )
-        return self._chat(system_prompt=system_prompt, user_prompt=text, json_mode=False)
+        user_prompt = f"Enmascara toda la PII del siguiente fragmento:\n\n{text}"
+        return self._chat(system_prompt=system_prompt, user_prompt=user_prompt, json_mode=False)
 
 
 def _parse_eu_float(raw: str) -> float | None:
