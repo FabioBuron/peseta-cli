@@ -819,10 +819,19 @@ class HybridInvoiceExtractor:
         local_slm: LocalSlmClient | None = None,
         semantic_maskers: list[SemanticMasker] | None = None,
         external_fallback: ExternalFallbackClient | None = None,
+        use_slm_masker: bool | None = None,
     ) -> None:
         maskers = list(semantic_maskers or ())
-        if local_slm is not None and not any(
-            getattr(m, "layer_name", None) == "layer2_slm" for m in maskers
+        has_ner_masker = any(getattr(m, "layer_name", None) == "layer2_ner" for m in maskers)
+        append_slm = (
+            use_slm_masker
+            if use_slm_masker is not None
+            else (local_slm is not None and not has_ner_masker)
+        )
+        if (
+            append_slm
+            and local_slm is not None
+            and not any(getattr(m, "layer_name", None) == "layer2_slm" for m in maskers)
         ):
             maskers.append(SlmSemanticMaskerAdapter(local_slm))
         self._shield = shield or PiiShield(semantic_maskers=maskers)

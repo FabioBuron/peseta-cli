@@ -623,8 +623,44 @@ class PiiShield:
             )
 
         cleaned = _strip_invisible(text)
-        base = redact_pii(cleaned)
         findings: list[ShieldFinding] = []
+        layers_applied: list[str] = []
+        current = cleaned
+
+        pre_maskers: list[SemanticMasker] = []
+        post_maskers: list[SemanticMasker] = []
+        if apply_semantic_maskers:
+            for masker in self._semantic_maskers:
+                if bool(getattr(masker, "runs_before_layer1", False)):
+                    pre_maskers.append(masker)
+                else:
+                    post_maskers.append(masker)
+
+        # Enmascaradores neuronales (ej. ONNX BETO/ALBERT) se ejecutan primero sobre texto crudo
+        for masker in pre_maskers:
+            if not masker.is_available():
+                continue
+            masked_candidate = masker.mask(current)
+            if masked_candidate != current:
+                added_count = max(
+                    1,
+                    len(_PLACEHOLDER_TOKEN_RE.findall(masked_candidate))
+                    - len(_PLACEHOLDER_TOKEN_RE.findall(current)),
+                )
+                findings.append(
+                    ShieldFinding(
+                        entity_type="PERSONA",
+                        placeholder=f"[{masker.layer_name}]",
+                        layer=masker.layer_name,
+                        count=added_count,
+                    )
+                )
+            current = masked_candidate
+            if masker.layer_name not in layers_applied:
+                layers_applied.append(masker.layer_name)
+
+        # Capa 1 determinista actúa siempre después como red de seguridad fail-closed
+        base = redact_pii(current)
         counts_by_ph: dict[tuple[ShieldEntityType, str], int] = {}
         for f in base.findings:
             key = (f.entity_type, f.placeholder)
@@ -644,29 +680,33 @@ class PiiShield:
             preserve_postal_code=preserve_postal_code,
         )
         findings.extend(extra_findings)
-        layers_applied = ["layer1_regex"]
+        layers_applied.append("layer1_regex")
 
-        if apply_semantic_maskers:
-            for masker in self._semantic_maskers:
-                if not masker.is_available():
-                    continue
-                masked_candidate = masker.mask(current)
-                if not _placeholders_preserved(current, masked_candidate):
-                    raise PiiRedactionFailedError(
-                        f"La capa {masker.layer_name} alteró placeholders previos de Capa 1."
+        for masker in post_maskers:
+            if not masker.is_available():
+                continue
+            masked_candidate = masker.mask(current)
+            if not _placeholders_preserved(current, masked_candidate):
+                raise PiiRedactionFailedError(
+                    f"La capa {masker.layer_name} alteró placeholders previos de Capa 1."
+                )
+            if masked_candidate != current:
+                added_count = max(
+                    1,
+                    len(_PLACEHOLDER_TOKEN_RE.findall(masked_candidate))
+                    - len(_PLACEHOLDER_TOKEN_RE.findall(current)),
+                )
+                findings.append(
+                    ShieldFinding(
+                        entity_type="PERSONA",
+                        placeholder=f"[{masker.layer_name}]",
+                        layer=masker.layer_name,
+                        count=added_count,
                     )
-                if masked_candidate != current:
-                    findings.append(
-                        ShieldFinding(
-                            entity_type="PERSONA",
-                            placeholder=f"[{masker.layer_name}]",
-                            layer=masker.layer_name,
-                            count=1,
-                        )
-                    )
-                current = masked_candidate
-                if masker.layer_name not in layers_applied:
-                    layers_applied.append(masker.layer_name)
+                )
+            current = masked_candidate
+            if masker.layer_name not in layers_applied:
+                layers_applied.append(masker.layer_name)
 
         total_masked = sum(f.count for f in findings)
         verified = False
