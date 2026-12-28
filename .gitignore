@@ -24,3 +24,6 @@ infra/valhalla/tiles/*
 !infra/valhalla/tiles/.gitkeep
 .coverage
 htmlcov/
+ml/data/
+ml/outputs/
+*.gguf
