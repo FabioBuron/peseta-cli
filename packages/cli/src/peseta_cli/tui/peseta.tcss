@@ -1,0 +1,567 @@
+/* Sistema de estilos de marca peseta — estética moderna, redondeada y sin brutalismo. */
+
+Screen {
+    background: $background;
+    color: $foreground;
+}
+
+BrandHeader {
+    dock: top;
+    height: 1;
+    width: 100%;
+    background: $surface-elevated;
+    color: $foreground;
+    padding: 0 1;
+}
+
+#global-summary-bar {
+    height: 1;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin: 0 1;
+    border-bottom: none;
+}
+
+#main-tabs {
+    height: 1fr;
+    margin: 0 1;
+    background: $background;
+}
+
+#main-tabs > ContentSwitcher {
+    height: 1fr;
+    background: $background;
+}
+
+TabPane {
+    padding: 0;
+    height: 1fr;
+    background: $background;
+}
+
+Tabs {
+    height: 2;
+    background: $surface-card;
+    border-bottom: none;
+}
+
+Tab {
+    padding: 0 1;
+    height: 1;
+    color: $text-muted-custom;
+    background: $surface-card;
+}
+
+Tab:hover {
+    color: $foreground;
+    background: $surface-elevated;
+}
+
+Tab.-active {
+    color: $brand-gold;
+    text-style: bold;
+    background: $surface-elevated;
+}
+
+Tab:focus {
+    color: $brand-gold;
+    text-style: bold underline;
+}
+
+Underline > .underline--bar {
+    color: $brand-gold;
+    background: $border-subtle;
+}
+
+/* Filas KPI y tarjetas redondeadas */
+.kpi-row,
+#kpi-row,
+#fuel-kpi-row,
+#insurance-kpi-row,
+#gas-kpi-row,
+#telco-kpi-row,
+#mortgage-kpi-row,
+#report-kpi-row,
+#heat-kpi-row,
+#ded-kpi-row {
+    height: 5;
+    min-height: 5;
+    margin: 0;
+}
+
+.kpi-card,
+KpiCard {
+    width: 1fr;
+    height: 5;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+.kpi-card.-brand,
+KpiCard.-brand {
+    border: round $border-brand;
+}
+
+.kpi-card.-savings,
+KpiCard.-savings {
+    border: round $success;
+}
+
+.kpi-card.-warning,
+KpiCard.-warning {
+    border: round $warning;
+}
+
+.kpi-card.-error,
+KpiCard.-error {
+    border: round $error;
+}
+
+.kpi-card:last-child,
+KpiCard:last-child {
+    margin-right: 0;
+}
+
+/* Gráficas, sparklines y banners */
+BarComparisonChart {
+    height: auto;
+    min-height: 4;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin: 0;
+}
+
+SparklineTrend {
+    height: auto;
+    min-height: 3;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin: 0;
+}
+
+StatusBanner {
+    height: auto;
+    min-height: 3;
+    border: round $border-subtle;
+    border-left: wide $secondary;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin: 0;
+}
+
+StatusBanner.-warning {
+    border-left: wide $warning;
+}
+
+StatusBanner.-error {
+    border-left: wide $error;
+}
+
+StatusBanner.-success {
+    border-left: wide $success;
+}
+
+StatusBanner.-brand {
+    border-left: wide $brand-gold;
+}
+
+/* Tablas y paneles de detalle */
+.data-table,
+#tariffs-table,
+#fuel-table,
+#insurance-table,
+#gas-table,
+#telco-table,
+#mortgage-table,
+#report-priorities-table,
+#heat-table,
+#ded-table {
+    height: 9;
+    min-height: 6;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $foreground;
+}
+
+#fuel-table {
+    height: 7;
+    min-height: 5;
+}
+
+DataTable > .datatable--header {
+    background: $surface-elevated;
+    color: $brand-gold;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: $surface-elevated;
+    color: $foreground;
+    text-style: bold;
+}
+
+DataTable > .datatable--hover {
+    background: $surface-elevated;
+}
+
+DataTable:focus {
+    border: round $border-focus;
+}
+
+.details-row,
+#details-row,
+#fuel-details-row,
+#insurance-details-row,
+#gas-details-row,
+#telco-details-row,
+#mortgage-details-row {
+    height: 1fr;
+    min-height: 6;
+    margin-top: 1;
+}
+
+#fuel-details-row {
+    margin-top: 0;
+}
+
+.detail-box {
+    width: 1fr;
+    height: 100%;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin-right: 1;
+    overflow-y: auto;
+}
+
+.detail-box:last-child {
+    margin-right: 0;
+}
+
+/* Barras de sub-modo y formularios compactos */
+.mode-bar {
+    height: 3;
+    align: left middle;
+    margin: 0 0 0 0;
+}
+
+.mode-btn {
+    min-width: 12;
+    height: 3;
+    margin-right: 1;
+    border: round $border-subtle;
+    background: $surface-card;
+    color: $text-muted-custom;
+}
+
+.mode-btn.-active {
+    border: round $border-brand;
+    background: $surface-elevated;
+    color: $brand-gold;
+    text-style: bold;
+}
+
+.compact-form {
+    height: auto;
+    border: round $border-subtle;
+    background: $surface-card;
+    padding: 0 1;
+    margin: 0;
+}
+
+.form-row {
+    height: 3;
+    align: left middle;
+}
+
+.form-label {
+    width: auto;
+    min-width: 9;
+    height: 3;
+    content-align: left middle;
+    color: $text-muted-custom;
+    margin-right: 1;
+}
+
+.form-input {
+    width: 1fr;
+    min-width: 10;
+    margin-right: 1;
+}
+
+.form-select {
+    width: 1fr;
+    min-width: 12;
+    margin-right: 1;
+}
+
+.form-switch-label {
+    width: auto;
+    height: 3;
+    content-align: left middle;
+    color: $foreground;
+    margin-right: 1;
+}
+
+.action-row {
+    height: 3;
+    align: left middle;
+    margin: 0;
+}
+
+.action-row Button {
+    margin-right: 1;
+}
+
+.tab-scroll {
+    height: 1fr;
+    overflow-y: auto;
+    background: $background;
+}
+
+.hidden {
+    display: none;
+}
+
+/* Pestaña Perfil */
+#profile-status-banner {
+    height: 1;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 1;
+    margin: 0;
+}
+
+#profile-scroll {
+    height: 1fr;
+    min-height: 10;
+    overflow-y: auto;
+}
+
+#profile-form-row,
+#profile-ev-row,
+#profile-fuel-row {
+    height: auto;
+    margin-top: 1;
+}
+
+.profile-col {
+    width: 1fr;
+    height: auto;
+    border: round $border-subtle;
+    background: $surface-card;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+.profile-col:last-child {
+    margin-right: 0;
+}
+
+.profile-col-title {
+    height: 1;
+    text-style: bold;
+    color: $brand-gold;
+}
+
+.profile-field-row {
+    height: 3;
+    align: left middle;
+}
+
+.profile-label {
+    width: 15;
+    height: 3;
+    content-align: left middle;
+    color: $text-muted-custom;
+}
+
+.profile-control {
+    width: 1fr;
+}
+
+#profile-actions {
+    height: 3;
+    margin: 1 0 0 0;
+}
+
+#profile-actions Button {
+    margin-right: 2;
+}
+
+#profile-feedback {
+    height: 1;
+    padding: 0 1;
+}
+
+/* Controles interactivos con foco redondeado */
+Input {
+    background: $background;
+    color: $foreground;
+    border: round $border-subtle;
+}
+
+Input:focus {
+    border: round $border-focus;
+}
+
+Select > SelectCurrent {
+    background: $background;
+    color: $foreground;
+    border: round $border-subtle;
+}
+
+Select:focus > SelectCurrent {
+    border: round $border-focus;
+}
+
+SelectOverlay {
+    background: $surface-elevated;
+    color: $foreground;
+    border: round $border-focus;
+}
+
+Button {
+    background: $surface-elevated;
+    color: $foreground;
+    border: round $border-subtle;
+    min-width: 10;
+}
+
+Button:hover {
+    background: $panel;
+    border: round $border-focus;
+}
+
+Button:focus {
+    border: round $border-brand;
+    text-style: bold;
+}
+
+Button.-primary {
+    border: round $border-brand;
+    color: $brand-gold;
+}
+
+Button.-success {
+    border: round $success;
+    color: $success;
+}
+
+Button.-error {
+    border: round $error;
+    color: $error;
+}
+
+Switch {
+    background: $background;
+    border: round $border-subtle;
+    margin-right: 1;
+}
+
+Switch:focus {
+    border: round $border-focus;
+}
+
+/* Pie de página limpio */
+Footer {
+    dock: bottom;
+    height: 1;
+    background: $surface-card;
+    color: $text-muted-custom;
+}
+
+Footer > .footer--key {
+    color: $brand-gold;
+    background: $surface-elevated;
+    text-style: bold;
+}
+
+Footer > .footer--description {
+    color: $text-muted-custom;
+    background: $surface-card;
+}
+
+/* Modales de ayuda, QR y paleta de comandos */
+HelpModalScreen,
+QrModalScreen,
+CommandPaletteScreen {
+    align: center middle;
+    background: rgba(15, 20, 30, 0.72);
+}
+
+#help-dialog {
+    width: 80;
+    max-width: 94%;
+    height: auto;
+    max-height: 88%;
+    border: round $border-brand;
+    background: $surface-card;
+    color: $foreground;
+    padding: 1 2;
+    overflow-y: auto;
+}
+
+#qr-dialog {
+    width: auto;
+    max-width: 96%;
+    height: auto;
+    max-height: 94%;
+    border: round $border-focus;
+    background: $surface-card;
+    color: $foreground;
+    padding: 0 2;
+    overflow-y: auto;
+}
+
+#qr-modal-body {
+    width: auto;
+    height: auto;
+}
+
+#palette-dialog {
+    width: 72;
+    max-width: 92%;
+    height: auto;
+    max-height: 80%;
+    border: round $border-brand;
+    background: $surface-card;
+    color: $foreground;
+    padding: 1 2;
+}
+
+#palette-title {
+    height: 1;
+    margin-bottom: 1;
+}
+
+#palette-search {
+    margin-bottom: 1;
+}
+
+#palette-list {
+    height: 12;
+    max-height: 14;
+    border: round $border-subtle;
+    background: $background;
+}
+
+#palette-list:focus {
+    border: round $border-focus;
+}
+
+#palette-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted-custom;
+}

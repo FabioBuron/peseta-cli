@@ -14,7 +14,6 @@ from textual.widgets import (
     Button,
     DataTable,
     Footer,
-    Header,
     Input,
     Label,
     Select,
@@ -23,6 +22,7 @@ from textual.widgets import (
     TabPane,
 )
 
+from peseta_cli import __version__
 from peseta_cli.services.electricity import ElectricitySimulationBundle, run_electricity_simulation
 from peseta_cli.services.fuel import (
     FuelOptimizationBundle,
@@ -34,6 +34,20 @@ from peseta_cli.services.insurance import InsuranceAuditBundle, run_insurance_au
 from peseta_cli.services.mortgage import run_mortgage_bonuses
 from peseta_cli.services.profile import configure_profile, load_profile_readonly, reset_profile
 from peseta_cli.services.telco import run_telco_optimization
+from peseta_cli.tui.theme import (
+    DARK_THEME_NAME,
+    LIGHT_THEME_NAME,
+    PESETA_DARK_THEME,
+    PESETA_LIGHT_THEME,
+    palette_for_theme,
+)
+from peseta_cli.tui.widgets import (
+    BarComparisonChart,
+    BrandHeader,
+    KpiCard,
+    SparklineTrend,
+    StatusBanner,
+)
 from peseta_core.fuel import RankedFuelStop, StationCandidate
 from peseta_core.insurance import (
     CancellationLetterResult,
@@ -131,25 +145,6 @@ class HelpModalScreen(ModalScreen[None]):
         Binding("enter", "dismiss_modal", "Cerrar"),
     ]
 
-    DEFAULT_CSS: ClassVar[str] = """
-    HelpModalScreen {
-        align: center middle;
-        background: rgba(15, 23, 42, 0.80);
-    }
-
-    #help-dialog {
-        width: 80;
-        max-width: 94%;
-        height: auto;
-        max-height: 88%;
-        border: round #38bdf8;
-        background: #1e293b;
-        color: #e2e8f0;
-        padding: 1 2;
-        overflow-y: auto;
-    }
-    """
-
     def __init__(self, *, mode_label: str, vps_status: str | None = None, ai_status: str) -> None:
         super().__init__()
         self._mode_label = mode_label
@@ -158,8 +153,9 @@ class HelpModalScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         """Compone el cuadro de ayuda modal sin alterar el estado de la app."""
+        pal = palette_for_theme(self.app.theme)
         content = (
-            "[bold #38bdf8]Ayuda y Estado — peseta[/bold #38bdf8]\n\n"
+            f"[bold {pal.brand_gold}]Ayuda y Estado — peseta[/bold {pal.brand_gold}]\n\n"
             "[bold]Atajos de teclado:[/bold]\n"
             "  • [bold]1 / 2 / 3 / 4 / 5 / 6 / 7[/bold]  "
             "Cambiar entre Luz, Ruta, Seguros, Gas, Telco, Perfil e Hipoteca\n"
@@ -169,34 +165,41 @@ class HelpModalScreen(ModalScreen[None]):
             "Mover el foco entre pestañas, tablas y campos de formulario\n"
             "  • [bold]↑ / ↓[/bold]                  "
             "Navegar por filas de tarifas, paradas o pólizas\n"
+            "  • [bold]t[/bold]                      Alternar tema oscuro / claro de marca\n"
             "  • [bold]r[/bold]                      Alternar detalle de subperiodos fiscales\n"
             "  • [bold]m[/bold]                      "
             "Ver QR de Google Maps completo (pestaña Ruta)\n"
             "  • [bold]?[/bold]                      Abrir o cerrar esta pantalla de ayuda\n"
             "  • [bold]q[/bold]                      Salir de peseta\n\n"
             "[bold]Verticales disponibles:[/bold]\n"
-            "  1. [cyan]Luz (2.0TD)[/cyan]: comparativa al céntimo + potencia óptima (ICP)\n"
-            "  2. [cyan]Ruta (Gasolina / EV)[/cyan]: repostaje o recarga rápida y QR Maps\n"
-            "  3. [cyan]Seguros[/cyan]: auditoría, citas PDF, art. 22 LCS y borrador DGSFP\n"
-            "  4. [cyan]Gas Natural[/cyan]: peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
-            "  5. [cyan]Telco[/cyan]: fibra, fijo, móvil y streaming (17 operadores)\n"
-            "  6. [cyan]Perfil[/cyan]: preferencias locales (territorio, bono, coche/EV y MCP)\n"
-            "  7. [cyan]Hipoteca[/cyan]: "
+            f"  1. [{pal.info}]Luz (2.0TD)[/{pal.info}]: "
+            "comparativa al céntimo + potencia óptima (ICP)\n"
+            f"  2. [{pal.info}]Ruta (Gasolina / EV)[/{pal.info}]: "
+            "repostaje o recarga rápida y QR Maps\n"
+            f"  3. [{pal.info}]Seguros[/{pal.info}]: "
+            "auditoría, citas PDF, art. 22 LCS y borrador DGSFP\n"
+            f"  4. [{pal.info}]Gas Natural[/{pal.info}]: "
+            "peajes RL.1/RL.2/RL.3, TUR BOE, IEH e IVA\n"
+            f"  5. [{pal.info}]Telco[/{pal.info}]: "
+            "fibra, fijo, móvil y streaming (17 operadores)\n"
+            f"  6. [{pal.info}]Perfil[/{pal.info}]: "
+            "preferencias locales (territorio, bono, coche/EV y MCP)\n"
+            f"  7. [{pal.info}]Hipoteca[/{pal.info}]: "
             "bonificaciones, amortización parcial y subrogación (BdE)\n\n"
             "[bold]Flujos CLI v0.7.x:[/bold]\n"
-            "  • [cyan]peseta gas calefaccion[/cyan]  "
+            f"  • [{pal.info}]peseta gas calefaccion[/{pal.info}]  "
             "Comparativa gas, aerotermia, eléctrico y gasóleo C\n"
-            "  • [cyan]peseta seguros franquicia[/cyan]  "
+            f"  • [{pal.info}]peseta seguros franquicia[/{pal.info}]  "
             "Calculadora de franquicia y punto de equilibrio\n"
-            "  • [cyan]peseta ruta --pasando-por[/cyan]  "
+            f"  • [{pal.info}]peseta ruta --pasando-por[/{pal.info}]  "
             "Ruta optimizada con paradas intermedias\n"
-            "  • [cyan]peseta luz --csv --placas-kwp / --km-mensuales-ev[/cyan]  "
+            f"  • [{pal.info}]peseta luz --csv --placas-kwp / --km-mensuales-ev[/{pal.info}]  "
             "Simulación solar y EV\n\n"
             "[bold]Estado actual del entorno:[/bold]\n"
             f"  • Modo:        {self._mode_label}\n"
             + (f"  • Servidor:    {self._vps_status}\n" if self._vps_status is not None else "")
             + f"  • peseta\\[ai]:  {self._ai_status}\n\n"
-            "[dim]Pulsa Esc, ? o Enter para cerrar esta ventana.[/dim]"
+            f"[{pal.text_muted}]Pulsa Esc, ? o Enter para cerrar esta ventana.[/{pal.text_muted}]"
         )
         with Vertical(id="help-dialog"):
             yield Static(content, id="help-modal-body")
@@ -215,30 +218,6 @@ class QrModalScreen(ModalScreen[None]):
         Binding("enter", "dismiss_modal", "Cerrar"),
     ]
 
-    DEFAULT_CSS: ClassVar[str] = """
-    QrModalScreen {
-        align: center middle;
-        background: rgba(15, 23, 42, 0.85);
-    }
-
-    #qr-dialog {
-        width: auto;
-        max-width: 96%;
-        height: auto;
-        max-height: 94%;
-        border: round #38bdf8;
-        background: #1e293b;
-        color: #e2e8f0;
-        padding: 0 2;
-        overflow-y: auto;
-    }
-
-    #qr-modal-body {
-        width: auto;
-        height: auto;
-    }
-    """
-
     def __init__(self, *, title: str, qr_text: str) -> None:
         super().__init__()
         self._title = title
@@ -249,10 +228,11 @@ class QrModalScreen(ModalScreen[None]):
         qr_lines = self._qr_text.splitlines()
         max_qr_cols = max((len(line) for line in qr_lines), default=40)
         target_w = min(114, max(len(self._title), max_qr_cols, 34) + 6)
+        pal = palette_for_theme(self.app.theme)
         content = (
-            f"[bold #38bdf8]{_escape_markup(self._title)}[/bold #38bdf8]\n"
+            f"[bold {pal.brand_gold}]{_escape_markup(self._title)}[/bold {pal.brand_gold}]\n"
             f"{self._qr_text}\n"
-            "[dim]Pulsa Esc, m o Enter para cerrar.[/dim]"
+            f"[{pal.text_muted}]Pulsa Esc, m o Enter para cerrar.[/{pal.text_muted}]"
         )
         dialog = Vertical(id="qr-dialog")
         dialog.styles.width = target_w
@@ -268,7 +248,9 @@ class PesetaApp(App[None]):
     """Aplicación TUI principal de peseta (Electricidad 2.0TD, Carburantes, Seguros y Gas)."""
 
     TITLE = "peseta — Auditor y Optimizador Local-First"
+    CSS_PATH = "peseta.tcss"
     BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("t", "toggle_theme", "Tema"),
         Binding("q", "quit", "Salir"),
         Binding("r", "toggle_breakdown_mode", "Detalle fiscal"),
         Binding("m", "show_qr_modal", "QR Ruta"),
@@ -284,169 +266,6 @@ class PesetaApp(App[None]):
         Binding("7", "show_tab('tab-mortgage')", "Hipoteca"),
     ]
 
-    DEFAULT_CSS: ClassVar[str] = """
-    Screen {
-        background: #0f172a;
-        color: #e2e8f0;
-    }
-
-    #global-summary-bar {
-        height: 1;
-        background: #1e293b;
-        color: #e2e8f0;
-        padding: 0 1;
-        margin: 0 1;
-    }
-
-    #kpi-row, #fuel-kpi-row, #insurance-kpi-row, #gas-kpi-row, #telco-kpi-row, #mortgage-kpi-row {
-        height: 5;
-        margin: 0 1;
-    }
-
-    .kpi-card {
-        width: 1fr;
-        height: 100%;
-        border: round #38bdf8;
-        background: #1e293b;
-        padding: 0 1;
-        margin-right: 1;
-    }
-
-    .kpi-card:last-child {
-        margin-right: 0;
-    }
-
-    #main-tabs {
-        height: 1fr;
-        margin: 0 1;
-    }
-
-    #tariffs-table, #fuel-table, #insurance-table, #gas-table, #telco-table, #mortgage-table {
-        height: 9;
-        min-height: 6;
-        border: round #475569;
-        background: #0f172a;
-    }
-
-    #fuel-table {
-        height: 7;
-        min-height: 5;
-    }
-
-    #details-row, #fuel-details-row, #insurance-details-row,
-    #gas-details-row, #telco-details-row, #mortgage-details-row {
-        height: 1fr;
-        min-height: 6;
-        margin-top: 1;
-    }
-
-    #fuel-details-row {
-        margin-top: 0;
-    }
-
-    .detail-box {
-        width: 1fr;
-        height: 100%;
-        border: round #475569;
-        background: #1e293b;
-        padding: 0 1;
-        margin-right: 1;
-        overflow-y: auto;
-    }
-
-    .detail-box:last-child {
-        margin-right: 0;
-    }
-
-    #profile-status-banner {
-        height: 1;
-        background: #1e293b;
-        color: #e2e8f0;
-        padding: 0 1;
-        margin: 0 1;
-    }
-
-    #profile-scroll {
-        height: 1fr;
-        min-height: 12;
-        margin: 0 1;
-        overflow-y: auto;
-    }
-
-    #profile-form-row {
-        height: auto;
-        margin-top: 1;
-    }
-
-    #profile-ev-row {
-        height: auto;
-        margin-top: 1;
-    }
-
-    #profile-fuel-row {
-        height: auto;
-        margin-top: 1;
-    }
-
-    .profile-col {
-        width: 1fr;
-        height: auto;
-        border: round #38bdf8;
-        background: #1e293b;
-        padding: 0 1;
-        margin-right: 1;
-    }
-
-    .profile-col:last-child {
-        margin-right: 0;
-    }
-
-    .profile-col-title {
-        height: 1;
-        text-style: bold;
-        color: #38bdf8;
-    }
-
-    .profile-field-row {
-        height: 3;
-        align: left middle;
-    }
-
-    .profile-label {
-        width: 15;
-        height: 3;
-        content-align: left middle;
-        color: #cbd5e1;
-    }
-
-    .profile-control {
-        width: 1fr;
-    }
-
-    #profile-actions {
-        height: 3;
-        margin: 1 1 0 1;
-    }
-
-    #profile-actions Button {
-        margin-right: 2;
-    }
-
-    #profile-feedback {
-        height: 1;
-        padding: 0 1;
-        margin: 0 1;
-    }
-
-    DataTable:focus {
-        border: heavy #38bdf8;
-    }
-
-    Input:focus, Select:focus, Button:focus, Tab:focus {
-        border: tall #facc15;
-    }
-    """
-
     def __init__(
         self,
         *,
@@ -460,8 +279,16 @@ class PesetaApp(App[None]):
         telco_output: TelcoOptimizationOutput | None = None,
         mortgage_result: MortgageOutputPayload | None = None,
         initial_tab: str = "tab-electricity",
+        initial_theme: str = DARK_THEME_NAME,
     ) -> None:
         super().__init__()
+        self.register_theme(PESETA_DARK_THEME)
+        self.register_theme(PESETA_LIGHT_THEME)
+        self.theme = (
+            initial_theme
+            if initial_theme in {DARK_THEME_NAME, LIGHT_THEME_NAME}
+            else DARK_THEME_NAME
+        )
         self._demo = demo
         self._bundle = bundle
         self._fuel_bundle = fuel_bundle
@@ -486,8 +313,8 @@ class PesetaApp(App[None]):
         self._active_qr_text: str | None = None
 
     def compose(self) -> ComposeResult:
-        """Compone la barra de resumen global y las 4 pestañas verticales."""
-        yield Header(show_clock=False)
+        """Compone la cabecera de marca, barra global y las pestañas verticales."""
+        yield BrandHeader(version=__version__, theme_name=self.theme)
         yield Static("", id="global-summary-bar")
 
         with TabbedContent(id="main-tabs", initial=self._initial_tab):
@@ -835,6 +662,7 @@ class PesetaApp(App[None]):
             self.sub_title = f"MODO DEMO OFFLINE · {profile}"
         else:
             self.sub_title = profile
+        self.query_one(BrandHeader).set_state(subtitle=self.sub_title, theme_name=self.theme)
 
         self._render_global_summary()
         self._render_kpis()
@@ -900,11 +728,13 @@ class PesetaApp(App[None]):
 
         combined = elec_sav + gas_sav + ins_sav + telco_sav + mortgage_sav
         badge = "DEMO OFFLINE" if self._demo else "LIVE"
+        pal = palette_for_theme(self.theme)
         self.query_one("#global-summary-bar", Static).update(
-            f"[bold #4ade80]Ahorro anual: {combined:.2f}€[/bold #4ade80] "
-            f"[dim](Luz {elec_sav:.0f}·Gas {gas_sav:.0f}·Seg {ins_sav:.0f}·"
-            f"Tel {telco_sav:.0f}·Hip {mortgage_sav:.0f}|Ruta +{fuel_sav:.2f}€)[/dim] · "
-            f"[bold #38bdf8]\\[{badge}][/bold #38bdf8] · [dim]? Ayuda[/dim]"
+            f"[bold {pal.savings}]Ahorro anual: {combined:.2f}€[/bold {pal.savings}] "
+            f"[{pal.text_muted}](Luz {elec_sav:.0f}·Gas {gas_sav:.0f}·Seg {ins_sav:.0f}·"
+            f"Tel {telco_sav:.0f}·Hip {mortgage_sav:.0f}|Ruta +{fuel_sav:.2f}€)[/{pal.text_muted}]"
+            f" · [bold {pal.brand_gold}]\\[{badge}][/bold {pal.brand_gold}]"
+            f" · [{pal.text_muted}]? Ayuda[/{pal.text_muted}]"
         )
 
     def _render_kpis(self) -> None:
@@ -2170,6 +2000,20 @@ class PesetaApp(App[None]):
         self.query_one("#mortgage-warnings-panel", Static).update(
             f"[bold #fbbf24]Avisos y normativa[/bold #fbbf24]\n{warn_text}"
         )
+
+    def action_toggle_theme(self) -> None:
+        """Alterna entre el tema oscuro y claro de marca peseta (tecla t)."""
+        self.theme = LIGHT_THEME_NAME if self.theme == DARK_THEME_NAME else DARK_THEME_NAME
+        self.query_one(BrandHeader).refresh_theme(self.theme)
+        for widget in self.query(KpiCard):
+            widget.refresh_theme(self.theme)
+        for chart in self.query(BarComparisonChart):
+            chart.refresh_theme(self.theme)
+        for spark in self.query(SparklineTrend):
+            spark.refresh_theme(self.theme)
+        for banner in self.query(StatusBanner):
+            banner.refresh_theme(self.theme)
+        self._render_global_summary()
 
     def action_toggle_breakdown_mode(self) -> None:
         """Alterna entre vista compacta y detallada de subperiodos fiscales (tecla r)."""
