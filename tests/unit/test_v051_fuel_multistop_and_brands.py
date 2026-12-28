@@ -705,7 +705,7 @@ def test_rich_80_col_multistop_no_ellipsis_and_tui_pilot(
         tui_app = PesetaApp(demo=False, fuel_bundle=bundle, initial_tab="tab-profile")
         async with tui_app.run_test(size=size) as pilot:
             await pilot.pause()
-            await pilot.press("6")
+            await pilot.press("8")
             await pilot.pause()
             assert tui_app.query_one("#profile-deposito").value == "45"  # type: ignore[attr-defined]
             assert tui_app.query_one("#profile-brand-mode").value == "no_low_cost"  # type: ignore[attr-defined]

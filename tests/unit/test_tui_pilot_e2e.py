@@ -19,7 +19,7 @@ def test_tui_pilot_full_navigation_detail_toggle_help_modal_and_quit() -> None:
     """Recorre pestañas 1..4, cursores, tecla 'r' (subperiodos), modal '?'/'Escape' y salida 'q'."""
 
     async def _exercise() -> None:
-        tui = PesetaApp(demo=True)
+        tui = PesetaApp(demo=True, initial_tab="tab-electricity")
         async with tui.run_test(size=(120, 36)) as pilot:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
@@ -51,8 +51,8 @@ def test_tui_pilot_full_navigation_detail_toggle_help_modal_and_quit() -> None:
             fuel_detail = str(tui.query_one("#fuel-stop-detail", Static).render())
             assert "EUR" in fuel_detail
 
-            # 3. Pestaña Seguros + cursor
-            await pilot.press("3")
+            # 6. Pestaña Seguros + cursor
+            await pilot.press("6")
             await pilot.pause()
             assert tabs.active == "tab-insurance"
             await pilot.press("down")
@@ -106,11 +106,12 @@ def test_tui_pilot_responsive_terminal_sizes(size: tuple[int, int]) -> None:
 
             tabs = tui.query_one("#main-tabs", TabbedContent)
             for key, expected_tab, card_id in (
-                ("1", "tab-electricity", "#kpi-annual-spend"),
+                ("1", "tab-report", "#report-kpi-annual"),
                 ("2", "tab-fuel", "#fuel-kpi-route"),
-                ("3", "tab-insurance", "#ins-kpi-current"),
+                ("3", "tab-electricity", "#kpi-annual-spend"),
                 ("4", "tab-gas", "#gas-kpi-spend"),
                 ("5", "tab-telco", "#telco-kpi-best"),
+                ("6", "tab-insurance", "#ins-kpi-current"),
             ):
                 await pilot.press(key)
                 await pilot.pause()
@@ -135,11 +136,12 @@ def test_tui_pilot_empty_and_degraded_offline_states_without_tracebacks() -> Non
             await pilot.pause()
             tabs = empty_app.query_one("#main-tabs", TabbedContent)
             for key, expected_tab in (
-                ("1", "tab-electricity"),
+                ("1", "tab-report"),
                 ("2", "tab-fuel"),
-                ("3", "tab-insurance"),
+                ("3", "tab-electricity"),
                 ("4", "tab-gas"),
                 ("5", "tab-telco"),
+                ("6", "tab-insurance"),
             ):
                 await pilot.press(key)
                 await pilot.pause()

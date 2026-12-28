@@ -693,7 +693,7 @@ def test_tui_pilot_profile_discounts_all_sizes(
     async def _run() -> None:
         tui_app = PesetaApp(demo=True)
         async with tui_app.run_test(size=size) as pilot:
-            await pilot.press("6")
+            await pilot.press("8")
             await pilot.pause()
             inp = tui_app.query_one("#profile-descuentos")
             assert inp is not None
