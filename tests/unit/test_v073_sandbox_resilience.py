@@ -369,11 +369,12 @@ def test_mirror_security_guards_and_ree_cnmc_bde_roundtrips(
     # REE fallback a espejo + servicio electricity preserva mirror sin pisarlo con stale.
     today = datetime.now(MADRID_TZ).date()
     start_d = today - timedelta(days=1)
+    recent_iso = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     pvpc_gz = _gz_json(
         {
             "schema_version": 1,
             "source": "ree_pvpc_official_snapshot",
-            "fetched_at_utc": "2026-12-28T06:15:00+00:00",
+            "fetched_at_utc": recent_iso,
             "geos": _sample_pvpc_geos(start_d, today),
         }
     )
@@ -381,7 +382,7 @@ def test_mirror_security_guards_and_ree_cnmc_bde_roundtrips(
         "schema_version": 1,
         "source": "cnmc_official_snapshot",
         "snapshot_id": "cnmc-2026-12-28",
-        "fetched_at_utc": "2026-12-28T06:15:00+00:00",
+        "fetched_at_utc": recent_iso,
         "electricity": [
             t.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
             for t in load_curated_catalog().tariffs
@@ -396,7 +397,7 @@ def test_mirror_security_guards_and_ree_cnmc_bde_roundtrips(
         {
             "schema_version": 1,
             "source": "bde_official_snapshot",
-            "fetched_at_utc": "2026-12-28T06:15:00+00:00",
+            "fetched_at_utc": recent_iso,
             "euribor_12m": {
                 "rate_pct": "3.290",
                 "reference_period": "2026-11",

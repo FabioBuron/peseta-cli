@@ -618,13 +618,18 @@ def test_summarize_fuel_route_reports_best_stop_even_when_degraded() -> None:
 
 
 def test_cli_zona_typo_suggests_zona_climatica() -> None:
-    """gas calefaccion --zona D sugiere '--zona-climatica' en lugar de '--json'."""
+    """gas calefaccion --zona es alias válido y --zon sugiere '--zona-climatica' (no '--json')."""
     runner = CliRunner()
-    res = runner.invoke(
+    ok = runner.invoke(
         app, ["gas", "calefaccion", "--m2", "95", "--zona", "D", "--json", "--no-input"]
     )
+    assert ok.exit_code == 0
+    res = runner.invoke(
+        app, ["gas", "calefaccion", "--m2", "95", "--zon", "D", "--json", "--no-input"]
+    )
     assert res.exit_code == 2
-    assert "--zona-climatica" in res.output
+    assert "--zona-climatica" in res.output or "--zona" in res.output
+    assert "'--json'" not in res.output
 
 
 def test_cli_ferry_hint_mentions_ferry_and_ruta_cerca(
