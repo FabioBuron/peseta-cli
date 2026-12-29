@@ -451,6 +451,13 @@ def _localize_click_error(
         for candidate in _SEMANTIC_FLAG_SUGGESTIONS.get(bad_opt.lower(), ()):
             if candidate in all_visible:
                 return candidate
+        low_bad = bad_opt.lower()
+        prefix_hits = sorted(
+            (c for c in all_visible if c.lower().startswith(f"{low_bad}-")),
+            key=len,
+        )
+        if prefix_hits:
+            return prefix_hits[0]
         if len(bad_opt) >= 5:
             candidates = (
                 _collect_visible_options(ctx, exclude_bool_flags=True)
@@ -2584,14 +2591,20 @@ def _execute_fuel(
             json_output=json_output,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
-        is_bad_fuel = "Tipo de combustible no soportado" in str(exc)
-        err_hint = (
-            "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
-            if is_bad_fuel
-            else "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
-        )
+        err_text = str(exc)
+        is_bad_fuel = "Tipo de combustible no soportado" in err_text
+        is_ferry = "ferry" in err_text.lower() or "alcanzable por carretera" in err_text.lower()
+        if is_bad_fuel:
+            err_hint = "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
+        elif is_ferry:
+            err_hint = (
+                "Solo se admiten trayectos continuos por carretera (sin ferry entre "
+                "islas/península); para precios locales usa 'peseta ruta cerca \"CIUDAD\"'."
+            )
+        else:
+            err_hint = "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
         _fail(
-            f"Error optimizando carburante en ruta: {exc}",
+            f"Error optimizando carburante en ruta: {err_text}",
             code=2 if is_bad_fuel else 1,
             error_code="VALIDATION_ERROR" if is_bad_fuel else "FUEL_OPTIMIZATION_FAILED",
             hint=err_hint,

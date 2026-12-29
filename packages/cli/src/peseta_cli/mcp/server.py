@@ -2592,8 +2592,10 @@ def generate_cancellation_letter(
             "verifica manualmente el canal oficial de notificaciones antes de enviar el escrito."
         )
     warnings = clean_mcp_texts([*result.warnings, *extra_warnings])
+    cleaned_checklist = clean_mcp_texts(list(result.checklist))
+    data_out = result.model_copy(update={"warnings": warnings, "checklist": cleaned_checklist})
     return McpToolResponse[CancellationLetterResult](
-        data=result,
+        data=data_out,
         data_freshness=datetime.now(UTC),
         source="demo.json" if demo else "local:art22_lcs",
         degraded_mode=False,
@@ -3117,7 +3119,7 @@ def simulate_mortgage_prepayment(
         taxes_included=True,
         assumptions=assumptions,
         warnings=warnings,
-        status="ok",
+        status="degraded" if res.degraded_mode else "ok",
         agent_summary=summarize_mortgage_prepayment(res),
         facts={
             "recommended_action": res.recommended_action,
@@ -3701,7 +3703,7 @@ def create_mcp_server() -> FastMCP:
     _register_compact_tool(server, analyze_insurance_deductible, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, generate_cancellation_letter, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, analyze_mortgage_bonuses, annotations=_ANN_LOCAL_RO)
-    _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_LOCAL_RO)
+    _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_NET_RO)
     _register_compact_tool(server, compare_mortgage_switch, annotations=_ANN_NET_RO)
     _register_compact_tool(server, generate_executive_report, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, get_user_profile, annotations=_ANN_LOCAL_RO)

@@ -316,16 +316,20 @@ def resolve_territory_label(*, postal_code: str | None, territory: str | None = 
             return "ceuta"
         if prefix == "52":
             return "melilla"
+        if prefix.isdigit() and 1 <= int(prefix) <= 52:
+            return "peninsula"
     if territory:
         low = territory.strip().lower()
-        if "baleares" in low or "balears" in low:
-            return "baleares"
         if "canarias" in low:
             return "canarias"
         if "ceuta" in low:
             return "ceuta"
         if "melilla" in low:
             return "melilla"
+        if "peninsula" in low or "península" in low:
+            return "peninsula"
+        if "baleares" in low or "balears" in low:
+            return "baleares"
     return "peninsula"
 
 

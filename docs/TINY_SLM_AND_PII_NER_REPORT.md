@@ -7,7 +7,7 @@ Informe técnico completo de entrenamiento Full Fine-Tuning en Google Colab, eva
 - **Impacto en dependencias base:** `0` cambios en `pyproject.toml`, `packages/*/pyproject.toml` ni `uv.lock`
 - **Binarios / datasets en Git:** `0` (`ml/data/`, `ml/outputs/`, `*.gguf`, `*.onnx`, `*.db` ignorados)
 - **SHA-256 congelado (`ml/data/test_unseen_layouts.jsonl`):** `77d89d005c88d6fc5c59ded679826a96e54a2f033a8ff43420aed7982c46f329` (verificado intacto, nunca inspeccionado para análisis de errores)
-- **Subida a Hugging Face Hub / PyPI:** **NO ejecutada** (decisión pendiente del usuario tras revisar este informe)
+- **Subida a Hugging Face Hub:** **Publicados en `v0.8.0`** bajo la cuenta verificada `FABIOLO222`: [`FABIOLO222/peseta-pii-ner`](https://huggingface.co/FABIOLO222/peseta-pii-ner) (`beto-int8` ONNX INT8) y [`FABIOLO222/peseta-extract`](https://huggingface.co/FABIOLO222/peseta-extract) (`0.5B v2 Q4_K_M` por defecto + `1.5B v2 Q8_0` opcional). PyPI se gestiona aparte vía OIDC.
 
 ---
 

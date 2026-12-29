@@ -40,9 +40,13 @@ python ml/train_slm.py \
 
 Para subir opcionalmente el adaptador LoRA a Hugging Face Hub, exporta `HF_TOKEN` en tu entorno (nunca lo escribas en código ni notebooks) y añade `--push-to-hub usuario/peseta-extract`.
 
-## 3. Cargar en Ollama y ejecutar el benchmark local
+## 3. Modelos publicados en Hugging Face y benchmark local
 
-Descarga `peseta-extract-q4_k_m.gguf` y `Modelfile` desde `ml/outputs/peseta-extract/`:
+Modelos locales publicados y verificados con `SHA256SUMS.txt`:
+- **NER PII ONNX INT8 (`beto-int8`):** https://huggingface.co/FABIOLO222/peseta-pii-ner
+- **Extractor GGUF (`0.5B v2 Q4_K_M` por defecto + `1.5B v2 Q8_0` opcional):** https://huggingface.co/FABIOLO222/peseta-extract
+
+Descarga `peseta-extract-0.5b-v2-q4_k_m.gguf` y `Modelfile`:
 
 ```bash
 ollama create peseta-extract -f Modelfile
