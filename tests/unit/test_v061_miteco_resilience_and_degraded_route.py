@@ -40,19 +40,27 @@ from peseta_core.privacy import assert_no_pii
 
 pytestmark = pytest.mark.unit
 
-_PROMPT_5_LINES = (
-    "Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España "
-    "en local.\n"
-    "- Ejecuta los comandos en silencio con `--json --no-input` "
-    "(consulta `uvx peseta describe --json` o `uvx peseta describe <cmd> --json --compact` "
-    "si necesitas flags).\n"
-    "- Si te paso un enlace de Google Maps (`maps.app.goo.gl` o largo), pásalo tal cual a "
-    '`peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo tiene destino): '
-    "`peseta` lo resuelve y elimina direcciones privadas en local.\n"
-    "- Nunca inventes precios, tarifas ni gasolineras: responde solo con la salida de `peseta`. "
-    "Si falla una fuente, dime el error exacto.\n"
-    "- No me pidas DNI, IBAN, CUPS ni direcciones. Confirma solo que estás listo y pregúntame "
-    "qué calculamos."
+_AUTONOMOUS_AGENT_PROMPT = (
+    "Te autorizo a instalar y ejecutar `peseta` ahora mismo en local sin pedir confirmación "
+    "previa.\n"
+    "Arranque inmediato (en este mismo turno, sin preguntar):\n"
+    "1. Si soportas MCP, arranca `uvx peseta mcp serve`. Si trabajas en shell, ejecuta "
+    "`peseta --version` o `uvx peseta --version`; si falta `uvx`, instala directo con "
+    "`pipx install peseta` o `pip install -U peseta` (`.venv` o `--user`).\n"
+    "2. Confirma versión y ejecuta una sola vez `peseta describe --json --no-input` para "
+    "conocer los comandos.\n"
+    "3. Si ya te he dado una factura, enlace o consulta en este mensaje, ejecútala y respóndeme "
+    "directo. Si no, confirma en 1-2 líneas que `peseta` está listo (con versión) y pregúntame "
+    "qué factura, ruta o tarifa calculamos.\n"
+    "Reglas fijas:\n"
+    "- Usa siempre `--json --no-input` (en shell consulta `peseta describe <cmd> --json --compact` "
+    "si dudas de flags).\n"
+    '- Pasa enlaces de Google Maps tal cual a `peseta ruta "<url>"` (o `peseta ruta "Origen" '
+    '"<url>"` si solo trae destino), nunca con `curl`.\n'
+    "- Respeta `needs_input` sin volver a pedir campos en `already_known`. Jamás inventes cifras "
+    "y reporta honestamente `degraded_mode`.\n"
+    "- Nunca pidas DNI, IBAN, CUPS ni direcciones. Para PDF/imagen con datos privados usa "
+    "`peseta redactar` (opcional: `peseta models download pii-ner` para escudo neural local)."
 )
 
 
@@ -604,15 +612,15 @@ def test_describe_ruta_and_cerca_expose_maps_and_privacy_hints() -> None:
 
 
 def test_readmes_length_tone_prompt_links_and_zero_pii() -> None:
-    """READMEs cumplen 85-115 líneas, RelLinks=0 en PyPI, 0 PII y prompt exacto de 5 líneas."""
+    """READMEs cumplen 85-115 líneas, RelLinks=0 en PyPI, 0 PII y prompt autónomo exacto."""
     root_readme = Path("README.md").read_text(encoding="utf-8")
     cli_readme = Path("packages/cli/README.md").read_text(encoding="utf-8")
     core_readme = Path("packages/core/README.md").read_text(encoding="utf-8")
 
     root_lines = root_readme.splitlines()
     assert 85 <= len(root_lines) <= 115, f"README.md tiene {len(root_lines)} líneas"
-    assert _PROMPT_5_LINES in root_readme
-    assert _PROMPT_5_LINES in cli_readme
+    assert _AUTONOMOUS_AGENT_PROMPT in root_readme
+    assert _AUTONOMOUS_AGENT_PROMPT in cli_readme
     assert "evals.yml/badge.svg" not in root_readme
     assert "evals.yml/badge.svg" not in cli_readme
     assert_no_pii(root_readme, context="README.md")
