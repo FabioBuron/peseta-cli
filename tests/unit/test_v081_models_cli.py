@@ -391,3 +391,61 @@ def test_cli_models_commands_a11y_and_remove_guard(
         env=env,
     )
     assert "[]" in proc.stdout
+
+
+def test_qa_regressions_labeled_cups_iso_date_dni_help_width_and_mcp_missing_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regresiones de QA final: CUPS etiquetado, DNI/fecha ISO, ancho <=80 y MCP needs_input."""
+    from peseta_core.privacy.shield import PiiShield, find_shield_residuals
+
+    # 1. CUPS etiquetado con checksum inválido/sintético siempre se enmascara y detecta como residuo
+    raw_cups = "CUPS: ES0021000000000000ZZ9A"
+    assert "CUPS_ETIQUETADO" in find_shield_residuals(raw_cups)
+    shield_res = PiiShield().redact_text(f"Titular: Laura\n{raw_cups}\nPotencia: 4,6 kW")
+    assert "ES0021000000000000ZZ9A" not in shield_res.redacted_text
+    assert "[CUPS_1]" in shield_res.redacted_text
+    assert shield_res.verified_clean is True
+
+    # CLI redactar también enmascara el CUPS etiquetado
+    inv = tmp_path / "factura.txt"
+    inv.write_text(f"FACTURA 2.0TD\n{raw_cups}\nImporte total: 50,00 EUR\n", encoding="utf-8")
+    runner = CliRunner()
+    res_red = runner.invoke(app, ["redactar", str(inv), "--tipo", "luz", "--json", "--no-input"])
+    assert res_red.exit_code == 0, res_red.output
+    red_json = json.loads(res_red.stdout)
+    assert "ES0021000000000000ZZ9A" not in (red_json["redacted_text"] or "")
+    assert "[CUPS_1]" in (red_json["redacted_text"] or "")
+
+    # 2. Fechas ISO seguidas de salto de línea o palabra acentuada no disparan DNI_NIE
+    assert_no_pii("2025-05-30\nLímites:\n2025-05-30 Ley", context="iso-date-ok")
+    for real_dni in ("12345678Z", "12.345.678-Z", "NIF:12345678Z", "12345678 Z"):
+        with pytest.raises(PiiLeakError):
+            assert_no_pii(real_dni, context="real-dni")
+
+    # 3. `peseta models --help` y `peseta ayuda models` respetan COLUMNS=80
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "80")
+    for args in (["models", "--help"], ["ayuda", "models"]):
+        res = runner.invoke(app, args)
+        assert res.exit_code == 0
+        assert not _ANSI_RE.search(res.stdout)
+        assert "…" not in res.stdout
+        assert max((len(line) for line in res.stdout.splitlines()), default=0) <= 80
+
+    # 4. MCP optimize_fuel_route con solo origin no repite origin en missing_fields
+    from peseta_cli.mcp.server import create_mcp_server
+
+    server = create_mcp_server()
+    import asyncio
+
+    async def _call() -> dict[str, Any]:
+        result = await server.call_tool("optimize_fuel_route", {"origin": "Palencia"})
+        text_blocks = result.content if hasattr(result, "content") else result[0]
+        return json.loads(text_blocks[0].text)
+
+    mcp_payload = asyncio.run(_call())
+    body = mcp_payload["data"]
+    missing_names = [m["field"] for m in body["missing_fields"]]
+    assert missing_names == ["destination"]
+    assert body["already_known"]["origin"] == "Palencia"

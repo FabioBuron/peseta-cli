@@ -33,7 +33,7 @@ Usa `peseta` para todos los cálculos y datos públicos españoles. Prefiere el 
 | Hipoteca (bonif. / amortizar / cambio) | `analyze_mortgage_bonuses`, `simulate_mortgage_prepayment`, `compare_mortgage_switch` | `peseta hipoteca bonificaciones\|amortizar\|cambiar ...` |
 | Perfil local sin PII | `get_user_profile`, `save_user_profile` | `peseta perfil mostrar` / `peseta perfil configurar ...` |
 | Redactar factura PII (fail-closed) | — | `peseta redactar <archivo> [--tipo auto\|luz\|gas\|telco\|seguros]` |
-| Modelos locales HF (SHA-256) | — | `peseta models status\|download\|verify\|remove [pii-ner\|extract\|extract-1.5b\|all]` |
+| Modelos locales HF (SHA-256) | — | `peseta models status\|download\|verify\|remove [pii-ner\|extract\|extract-1.5b\|all] [--dry-run]` |
 | Resumen consolidado SQLite | `generate_executive_report` | `peseta informe` |
 
 ## Referencia ampliada bajo demanda
