@@ -2,6 +2,23 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.8.1] — 2026-12-29
+
+### Añadido
+- **Nuevo subcomando `peseta models` (`status`, `download`, `verify`, `remove`):** descarga verificada desde Hugging Face ([`FABIOLO222/peseta-pii-ner`](https://huggingface.co/FABIOLO222/peseta-pii-ner) y [`FABIOLO222/peseta-extract`](https://huggingface.co/FABIOLO222/peseta-extract)) con *allowlist* HTTPS cerrada (incl. redirecciones `307` relativas y `302` CDN LFS/Xet), *streaming* atómico a `.part` con tope de bytes, verificación SHA-256 exacta antes de `os.replace()`, sonda `--check-runtime` limitada a *loopback* (`<= 1 s`), `remove` acotado al registro oficial y cero dependencias ML nuevas (sin `huggingface_hub`, `httpx` estrictamente *lazy*).
+- **Integración transversal de `models`:** autodetección desde `PESETA_MODELS_DIR` y `XDG_DATA_HOME/peseta/models` en `OnnxPiiMasker` y `peseta redactar`, registro en `describe --json` (`4.939` B), `_root_help.py`, `SKILL.md` / `references/cheatsheet.md` (sincronizados 1:1, 5 sistemas de calefacción, `--dry-run`) y READMEs (`RelLinks=0`).
+- **Informe final de certificación QA:** añadido `docs/FINAL_QA_CERTIFICATION_REPORT.md` con dictamen **GO** sobre 6 dimensiones (`0 P0 / 0 P1 / 0 P2`).
+
+### Cambiado
+- **Prompt de `README.md` y `packages/cli/README.md` reestructurado:** arranque e instalación autónomos sin pedir confirmación previa, soporte directo MCP (`uvx peseta mcp serve`) o shell (`peseta`/`uvx`/`pipx`/`pip`), confirmación breve en 1–2 líneas si no hay consulta aún y alineación en `skills/peseta/SKILL.md`.
+- **Bump de versión a `0.8.1`:** `pyproject.toml`, `packages/{core,cli,server}`, pin `peseta-core>=0.8.1,<0.9.0`, `__version__`, `uv.lock`, `packages/core/README.md` y `docs/RELEASE_NOTES_v0.8.1.md`.
+
+### Corregido
+- **Escudo PII (`CUPS:` etiquetado en `PiiShield`):** nueva regla `_LABELED_CUPS_RE` en `shield.py` que enmascara CUPS sintéticos o con letra de control dañada por OCR como `[CUPS_N]`, añade span visual y detecta residuos `CUPS_ETIQUETADO`.
+- **Falsos positivos en `redactor.py`:** `_is_inside_sha256_hex` evita marcar digests SHA-256 de 64 caracteres como `TELEFONO`; `[ \t]`, lookahead negativo con tildes (`ÁÉÍÓÚÜÑ`) y `_ISO_DATE_PREFIX_RE` eliminan falsos positivos de `DNI_NIE` sobre fechas ISO seguidas de salto de línea o texto acentuado.
+- **Ergonomía MCP y ayuda CLI `<= 80` cols:** `optimize_fuel_route` solo lista campos realmente ausentes en `missing_fields` (no repite `origin` cuando ya figura en `already_known`); `peseta models --help` y `peseta ayuda models` ajustados a `max_col=79` bajo `COLUMNS=80` (`NO_COLOR=1`, `0` `…`).
+- **Higiene PII en documentación:** reemplazados ejemplos sintéticos de DNI con letra válida en `docs/SECURITY_AUDIT.md` y patrones heredados en entradas antiguas de `CHANGELOG.md` para dejar el barrido `assert_no_pii` en `0` hallazgos.
+
 ## [0.8.0] — 2026-12-29
 
 ### Añadido
@@ -200,7 +217,7 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
 - **HE-13 (Medium) — `subtract_calendar_months` en año 1:** umbral corregido a `total_months < 12` lanzando `InsuranceError` en lugar de `ValueError`.
 - **HE-14 (High) — Propagación explícita de HTTP `429` + `Retry-After`:** `VpsRateLimitedError` con lectura de `Retry-After` y `CliErrorEnvelope` (`rate_limited`) para no confundir *rate limiting* con caída del backend de rutas.
 - **Hotfix auditoría end-to-end `v0.3.1` (P0/P1/P2):**
-  - **P0 `MATRICULA`:** *denylist* explícita de unidades/códigos de 3 letras (`kwh`, `mwh`, `kwp`, `rpm`, `glp`, `gbp`, `pdf`, etc.) en `is_valid_spanish_plate` evitando falsos positivos en avisos `3893 kWh` / `3650 kWh` sin debilitar matrículas reales o adversariales (`1234 bcd`, `4821-kzt`).
+  - **P0 `MATRICULA`:** *denylist* explícita de unidades/códigos de 3 letras (`kwh`, `mwh`, `kwp`, `rpm`, `glp`, `gbp`, `pdf`, etc.) en `is_valid_spanish_plate` evitando falsos positivos en avisos `3893 kWh` / `3650 kWh` sin debilitar matrículas reales o adversariales (`NNNN LLL`, `NNNN-LLL`).
   - **P0 Bono Social (RD 897/2017):** `bono_social_discount_eur` restringido exclusivamente a `tariff.mode == "pvpc"` (manteniendo financiación obligatoria en todas las tarifas y emitiendo nota explícita en salida humana/JSON).
   - **P0 Art. 22 LCS y `seguros comparar`:** plazo calculado sobre `prev_pc.expiry_date` (no `curr_pc.expiry_date`), soporte de archivos `.json` validados con protección anti-symlink/traversal, argumentos posicionales y `--fecha-aviso YYYY-MM-DD` (alerta art. 22.3 LCS) en CLI y MCP.
   - **P1 MITECO y `/v1/health`:** rechazo de respuestas `HTTP 200` con `ListaEESSPrecio` ausente/`< 1000` estaciones para forzar failover o preservar LKG sin pisar frescura; warning `MITECO fuel snapshot stale (>120 min)` en `/v1/health`.
@@ -226,7 +243,7 @@ Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `pe
   - Motor exacto y determinista `optimize_telco_bundle` (`0..10` líneas móviles, estrategias convergente único operador, unbundled y multioperador split, `Decimal` + `ROUND_HALF_UP`, 1er año con promos vs definitivo) validado con fuerza bruta en Hypothesis.
   - Endpoint `GET /v1/telco/catalog` (`ETag`/`304`), `telco_offers_count` en `/v1/health`, SQLite `user_version = 4` (`telco_optimizations`), CLI `peseta telco` y `docs/schemas/telco.schema.json`.
 - **Bloque 4 — Renovaciones y bajas de seguros + Integración transversal:**
-  - Comparador interanual `compare_insurance_renewals` (`peseta seguros comparar`) y generador formal de cartas de no renovación art. 22 Ley 50/1980 LCS (`peseta seguros baja` con marcadores seguros, aviso `fuera_de_plazo` y `validate_safe_output_path` anti-*traversal*/symlinks).
+  - Comparador interanual `compare_insurance_renewals` (`peseta seguros comparar`) y generador formal de cartas de no renovación art. 22 Ley 50/1980 (LCS) (`peseta seguros baja` con marcadores seguros, aviso `fuera_de_plazo` y `validate_safe_output_path` anti-*traversal*/symlinks).
   - Unificación en `peseta informe --demo` (`724,79 + 72,53 + 737,18 + 125,00 + 504,00 = 2.163,50 EUR/año`), 6 tools MCP sobre `stdio`, 5.ª pestaña `Telco` en TUI Textual + `docs/screenshots/telco.svg` y 11 JSON Schemas versionados sin *drift*.
 
 ### Corregido
