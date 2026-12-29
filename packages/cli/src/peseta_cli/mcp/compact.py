@@ -9,6 +9,13 @@ DetailLevel = Literal["compact", "full"]
 
 _CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("'peseta ruta --ev --demo'", "'optimize_ev_route(demo=True)'"),
+    (
+        "peseta perfil configurar --deposito-litros",
+        "save_user_profile(deposito_litros=...)",
+    ),
+    ("--deposito-litros", "tank_capacity_l"),
+    ("--nivel-inicial", "initial_fuel_pct"),
+    ("--consumo", "consumption_l_per_100km"),
     ("usa --demo", "usa demo=True"),
     ("o '--demo'", "o demo=True"),
     ("o --demo", "o demo=True"),
@@ -29,6 +36,8 @@ _CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("usa --verificar-desvio", "usa verify_detour=True"),
     ("`--tipo reclamacion-dgsfp`", '`document_type="reclamacion-dgsfp"`'),
     ("--tipo reclamacion-dgsfp", 'document_type="reclamacion-dgsfp"'),
+    ("(--fecha-aviso)", "(notice_date)"),
+    ("--fecha-aviso", "notice_date"),
     ("(--producto)", "(productos)"),
     (
         "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
@@ -79,8 +88,32 @@ def clean_mcp_texts(items: list[str], *, limit: int | None = None) -> list[str]:
     return dedupe_texts([rewrite_cli_flags_for_mcp(raw) for raw in items], limit=limit)
 
 
-def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Compacta JSON Schema Draft 2020-12 eliminando anyOf redundantes y default:null."""
+_SCALAR_TYPE_PRECEDENCE: tuple[str, ...] = (
+    "array",
+    "object",
+    "boolean",
+    "integer",
+    "number",
+    "string",
+)
+
+
+def _collapse_to_scalar_type(types: list[str]) -> str | list[str]:
+    non_null = [t for t in types if t != "null"]
+    if not non_null:
+        return types[0] if types else "string"
+    for preferred in _SCALAR_TYPE_PRECEDENCE:
+        if preferred in non_null:
+            return preferred
+    return non_null[0]
+
+
+def compact_json_schema(
+    schema: dict[str, Any],
+    *,
+    open_weight_scalar_types: bool = False,
+) -> dict[str, Any]:
+    """Compacta JSON Schema Draft 2020-12 eliminando anyOf redundantes, $defs y default:null."""
     if not isinstance(schema, dict):
         return schema
 
@@ -90,11 +123,19 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "additionalProperties" and value is False:
             continue
+        if open_weight_scalar_types and key == "$defs":
+            continue
         if key == "properties" and isinstance(value, dict):
-            out[key] = {k: compact_json_schema(v) for k, v in value.items()}
+            out[key] = {
+                k: compact_json_schema(v, open_weight_scalar_types=open_weight_scalar_types)
+                for k, v in value.items()
+            }
             continue
         if key == "items" and isinstance(value, dict):
-            out[key] = compact_json_schema(value)
+            out[key] = compact_json_schema(value, open_weight_scalar_types=open_weight_scalar_types)
+            continue
+        if key == "type" and open_weight_scalar_types and isinstance(value, list):
+            out[key] = _collapse_to_scalar_type([str(t) for t in value])
             continue
         if key == "anyOf" and isinstance(value, list):
             types: list[str] = []
@@ -115,7 +156,10 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
                     if extra_k not in branch:
                         continue
                     extra_v = (
-                        compact_json_schema(branch[extra_k])
+                        compact_json_schema(
+                            branch[extra_k],
+                            open_weight_scalar_types=open_weight_scalar_types,
+                        )
                         if isinstance(branch[extra_k], dict)
                         else branch[extra_k]
                     )
@@ -126,12 +170,24 @@ def compact_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
                 if not can_collapse:
                     break
             if can_collapse and types:
-                out["type"] = types if len(types) > 1 else types[0]
+                if open_weight_scalar_types:
+                    out["type"] = _collapse_to_scalar_type(types)
+                else:
+                    out["type"] = types if len(types) > 1 else types[0]
                 out.update(merged_extras)
                 continue
-            out[key] = [compact_json_schema(b) if isinstance(b, dict) else b for b in value]
+            out[key] = [
+                compact_json_schema(b, open_weight_scalar_types=open_weight_scalar_types)
+                if isinstance(b, dict)
+                else b
+                for b in value
+            ]
             continue
-        out[key] = compact_json_schema(value) if isinstance(value, dict) else value
+        out[key] = (
+            compact_json_schema(value, open_weight_scalar_types=open_weight_scalar_types)
+            if isinstance(value, dict)
+            else value
+        )
     return out
 
 
@@ -304,7 +360,11 @@ def compact_fuel_route(res: Any, *, detail_level: DetailLevel) -> tuple[Any, lis
 def compact_nearby_fuel(res: Any, *, detail_level: DetailLevel) -> tuple[Any, list[str], list[str]]:
     """Recorta gasolineras cercanas en compact evitando duplicar best_stop en stops."""
     assumptions = clean_mcp_texts(list(res.assumptions))
-    warnings = clean_mcp_texts(list(res.warnings))
+    warnings = [
+        w
+        for w in clean_mcp_texts(list(res.warnings))
+        if "múltiples paradas" not in w.lower() and "+to:" not in w.lower()
+    ]
     if detail_level == "full":
         full_res = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
         return full_res, assumptions, warnings
@@ -475,11 +535,42 @@ def compact_mortgage_switch(
     return trimmed, trimmed.assumptions, trimmed.warnings
 
 
+_REPORT_CLI_TO_MCP: tuple[tuple[str, str], ...] = (
+    (
+        "peseta luz <factura-o-csv>  # o: peseta luz --kwh-p1 100 --kwh-p2 110 --kwh-p3 180",
+        "simulate_electricity_20td / analyze_electricity_csv",
+    ),
+    (
+        "peseta gas <factura-o-qr>   # o: peseta gas --kwh 450 --dias 60",
+        "simulate_gas_tur / compare_heating_systems",
+    ),
+    ('peseta ruta "Origen" "Destino"', "optimize_fuel_route / optimize_ev_route"),
+    ("peseta telco --fibra 600 --moviles 50,100", "optimize_telco_bundle"),
+    (
+        "peseta seguros poliza.pdf --presupuesto oferta.pdf  "
+        "# o: peseta seguros baja --vencimiento 2027-06-30",
+        "audit_insurance_policies / generate_cancellation_letter",
+    ),
+    (
+        "peseta hipoteca bonificaciones --demo  # o: amortizar / cambiar",
+        "analyze_mortgage_bonuses / simulate_mortgage_prepayment / compare_mortgage_switch",
+    ),
+)
+
+
+def _rewrite_report_markdown_for_mcp(markdown: str) -> str:
+    out = markdown
+    for old, new in _REPORT_CLI_TO_MCP:
+        out = out.replace(old, new)
+    return out
+
+
 def compact_report(report: Any, *, detail_level: DetailLevel) -> Any:
     """Devuelve versión compacta o íntegra de ReportJsonOutput respetando su esquema."""
+    mcp_md = _rewrite_report_markdown_for_mcp(report.markdown)
     if detail_level == "full":
-        return report
-    return report.model_copy(update={"markdown": compact_report_markdown(report.markdown)})
+        return report.model_copy(update={"markdown": mcp_md})
+    return report.model_copy(update={"markdown": compact_report_markdown(mcp_md)})
 
 
 def summarize_electricity(out: Any) -> str:
@@ -536,7 +627,7 @@ def summarize_fuel_route(res: Any) -> str:
     toll_txt = (
         "sin peaje" if res.has_toll is False else ("con peaje" if res.has_toll else "peaje n/d")
     )
-    if res.degraded_mode:
+    if res.degraded_mode and res.best_stop is None:
         reason = res.degraded_reason or "MITECO no disponible"
         liters = (
             f"{res.estimated_trip_liters:.1f} L est."
@@ -553,8 +644,9 @@ def summarize_fuel_route(res: Any) -> str:
             f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}): "
             f"sin paradas candidatas. Fuente: {res.source}."
         )
+    deg = " [degradado]" if res.degraded_mode else ""
     return (
-        f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}, "
+        f"Ruta {res.fuel_type}{deg} ({res.base_distance_km:.0f} km, {toll_txt}, "
         f"{res.stops_required} parada/s): mejor '{best.rotulo}' ({best.municipality}) "
         f"a {best.price_eur_l:.3f} €/L, neto {best.net_cost_eur:.2f} EUR. Fuente: {res.source}."
     )
@@ -575,6 +667,12 @@ def summarize_nearby_fuel(res: Any) -> str:
 def summarize_ev_route(res: Any) -> str:
     """Resumen en español de ruta EV."""
     deg = " [degradado]" if res.degraded_mode else ""
+    if res.degraded_mode and "chargers_unavailable" in (res.source or ""):
+        return (
+            f"Ruta EV{deg} ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "
+            f"sin cargadores DC disponibles; estimación sin paradas ni precios DC). "
+            f"Fuente: {res.source}."
+        )
     stops_n = len(res.planned_stops or [])
     return (
         f"Ruta EV{deg} ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "
@@ -597,10 +695,18 @@ def summarize_telco(out: Any) -> str:
         if out.catalog_source == "curated_fallback" and not out.degraded_mode
         else out.source
     )
+    ca = getattr(out, "commitment_analysis", None)
+    perm_note = ""
+    if ca is not None:
+        be_txt = f"{ca.break_even_months} m" if ca.break_even_months is not None else "n/d"
+        perm_note = (
+            f" Permanencia: {ca.recommendation} (break-even {be_txt}, "
+            f"ventaja neta {ca.net_advantage_switch_now_vs_wait_eur:+.2f} EUR frente a esperar)."
+        )
     return (
         f"Telco{deg}: #1 {best.strategy_label} ({ops}) "
         f"{best.definitive_monthly_eur:.2f} EUR/mes "
-        f"({best.definitive_annual_eur:.2f} EUR/año{sav}). "
+        f"({best.definitive_annual_eur:.2f} EUR/año{sav}).{perm_note} "
         f"Fuente: {src_note}."
     )
 
@@ -654,10 +760,14 @@ def summarize_mortgage_switch(res: Any) -> str:
 def summarize_report(report: Any) -> str:
     """Resumen en español del informe ejecutivo."""
     partial = " (parcial)" if report.is_partial else ""
+    route_sav = getattr(report, "fuel_route_savings_eur", None)
+    route_note = ""
+    if route_sav is not None and route_sav > 0:
+        route_note = f" Ahorro puntual ruta (no anualizado): {route_sav:.2f} EUR/ruta."
     return (
         f"Informe ejecutivo{partial}: ahorro anual recurrente "
         f"{report.total_annual_savings_eur:.2f} EUR/año "
-        f"({len(report.included_verticals)} verticales incluidas)."
+        f"({len(report.included_verticals)} verticales incluidas).{route_note}"
     )
 
 

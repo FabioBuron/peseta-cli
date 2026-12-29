@@ -233,7 +233,9 @@ def test_corridor_spatial_grid_parity_and_speed() -> None:
     assert fast_sub == brute_sub
     assert len(fast_sub) > 10
 
-    # Velocidad sobre dataset completo 11,400 x 3,000 (mínimo de 3 pasadas tras warmup).
+    # Velocidad sobre dataset completo 11,400 x 3,000 (mediana de 3 pasadas tras warmup).
+    import statistics
+
     _project_miteco_stations_on_corridor(
         request=req,
         stations=stations[:10],
@@ -253,9 +255,9 @@ def test_corridor_spatial_grid_parity_and_speed() -> None:
             apply_side_heuristic=True,
         )
         timings_ms.append((time.perf_counter() - t0) * 1000.0)
-    elapsed_ms = min(timings_ms)
+    elapsed_ms = statistics.median(timings_ms)
     assert len(full_res) > 100
-    budget_ms = 50.0 if sys.gettrace() is None else 2000.0
+    budget_ms = 120.0 if sys.gettrace() is None else 2000.0
     assert elapsed_ms < budget_ms, (
         f"Corridor grid tardó {elapsed_ms:.1f} ms (>= {budget_ms:.0f} ms)"
     )

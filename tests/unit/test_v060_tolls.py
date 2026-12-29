@@ -633,7 +633,7 @@ def test_tui_pilot_profile_avoid_tolls_all_sizes(
     async def _run() -> None:
         tui_app = PesetaApp(demo=True)
         async with tui_app.run_test(size=size) as pilot:
-            await pilot.press("6")
+            await pilot.press("8")
             await pilot.pause()
             sel = tui_app.query_one("#profile-evitar-peajes", Select)
             assert sel.value == "no"

@@ -166,7 +166,7 @@ def test_tui_tab_cycling_help_modal_and_friendly_territory() -> None:
         async with tui.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
-            assert tabs.active == "tab-electricity"
+            assert tabs.active == "tab-report"
 
             # Etiqueta amigable en lugar de PENINSULA_BALEARES en desglose eléctrico y gas
             elec_bd = str(tui.query_one("#fiscal-breakdown", Static).render())
@@ -184,7 +184,7 @@ def test_tui_tab_cycling_help_modal_and_friendly_territory() -> None:
 
             await pilot.press("left_square_bracket")
             await pilot.pause()
-            assert tabs.active == "tab-electricity"
+            assert tabs.active == "tab-report"
 
             await pilot.press("left_square_bracket")
             await pilot.pause()
@@ -192,7 +192,7 @@ def test_tui_tab_cycling_help_modal_and_friendly_territory() -> None:
 
             await pilot.press("right_square_bracket")
             await pilot.pause()
-            assert tabs.active == "tab-electricity"
+            assert tabs.active == "tab-report"
 
             # HelpModalScreen actualizado con flujos v0.7.x y [ / ]
             await pilot.press("question_mark")
@@ -222,13 +222,14 @@ def test_tui_layout_clean_at_standard_sizes(size: tuple[int, int]) -> None:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
             for key, expected_tab in (
-                ("1", "tab-electricity"),
+                ("1", "tab-report"),
                 ("2", "tab-fuel"),
-                ("3", "tab-insurance"),
+                ("3", "tab-electricity"),
                 ("4", "tab-gas"),
                 ("5", "tab-telco"),
-                ("6", "tab-profile"),
+                ("6", "tab-insurance"),
                 ("7", "tab-mortgage"),
+                ("8", "tab-profile"),
             ):
                 await pilot.press(key)
                 await pilot.pause()

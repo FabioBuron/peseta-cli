@@ -26,7 +26,7 @@ def test_tui_pilot_all_7_tabs_modals_profile_actions_and_quit(
     monkeypatch.setenv("PESETA_DB_PATH", str(tmp_path / "tui_p5.db"))
 
     async def _exercise() -> None:
-        tui = PesetaApp(demo=True)
+        tui = PesetaApp(demo=True, initial_tab="tab-electricity")
         async with tui.run_test(size=(120, 36)) as pilot:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
@@ -50,9 +50,9 @@ def test_tui_pilot_all_7_tabs_modals_profile_actions_and_quit(
             await pilot.pause()
             assert not any(isinstance(scr, QrModalScreen) for scr in tui.screen_stack)
 
-            # Pestañas 3, 4, 5
+            # Pestañas 6, 4, 5
             for key, tab_id, tbl_id in (
-                ("3", "tab-insurance", "#insurance-table"),
+                ("6", "tab-insurance", "#insurance-table"),
                 ("4", "tab-gas", "#gas-table"),
                 ("5", "tab-telco", "#telco-table"),
             ):
@@ -63,8 +63,8 @@ def test_tui_pilot_all_7_tabs_modals_profile_actions_and_quit(
                 await pilot.press("down")
                 await pilot.pause()
 
-            # Pestaña 6 (Perfil): guardar, recargar y restablecer + validación errónea
-            await pilot.press("6")
+            # Pestaña 8 (Perfil): guardar, recargar y restablecer + validación errónea
+            await pilot.press("8")
             await pilot.pause()
             assert tabs.active == "tab-profile"
             tui.query_one("#profile-p1", Input).value = "4.6"
@@ -127,13 +127,14 @@ def test_tui_pilot_all_7_tabs_responsive_sizes(size: tuple[int, int]) -> None:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
             for key, tab_id, widget_id in (
-                ("1", "tab-electricity", "#kpi-annual-spend"),
+                ("1", "tab-report", "#report-kpi-annual"),
                 ("2", "tab-fuel", "#fuel-kpi-route"),
-                ("3", "tab-insurance", "#ins-kpi-current"),
+                ("3", "tab-electricity", "#kpi-annual-spend"),
                 ("4", "tab-gas", "#gas-kpi-spend"),
                 ("5", "tab-telco", "#telco-kpi-best"),
-                ("6", "tab-profile", "#profile-status-banner"),
+                ("6", "tab-insurance", "#ins-kpi-current"),
                 ("7", "tab-mortgage", "#mortgage-kpi-type"),
+                ("8", "tab-profile", "#profile-status-banner"),
             ):
                 await pilot.press(key)
                 await pilot.pause()

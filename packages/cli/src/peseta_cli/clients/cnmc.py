@@ -48,7 +48,7 @@ class CnmcElectricityFetchResult(BaseModel):
     """Resultado de lectura local/directa del catálogo eléctrico CNMC."""
 
     tariffs: list[ElectricityTariff] = Field(default_factory=list)
-    catalog_source: Literal["cnmc_live", "vps_lkg"] = "cnmc_live"
+    catalog_source: Literal["cnmc_live", "cnmc_mirror", "vps_lkg"] = "cnmc_live"
     source: str
     degraded_mode: bool = False
     data_freshness: datetime | None = None
@@ -59,7 +59,7 @@ class CnmcGasFetchResult(BaseModel):
     """Resultado de lectura local/directa del catálogo de gas CNMC."""
 
     tariffs: list[GasTariff] = Field(default_factory=list)
-    catalog_source: Literal["cnmc_live", "vps_lkg"] = "cnmc_live"
+    catalog_source: Literal["cnmc_live", "cnmc_mirror", "vps_lkg"] = "cnmc_live"
     source: str
     degraded_mode: bool = False
     data_freshness: datetime | None = None
@@ -149,7 +149,7 @@ class CnmcPublicClient:
                 self.db.save_catalog_cache(
                     "electricity",
                     snapshot_id=snap_id,
-                    catalog_source="cnmc_live",
+                    catalog_source="cnmc_mirror",
                     payload_json=elec_json,
                     fetched_at=snapshot_dt,
                 )
@@ -160,7 +160,7 @@ class CnmcPublicClient:
                 self.db.save_catalog_cache(
                     "gas",
                     snapshot_id=snap_id,
-                    catalog_source="cnmc_live",
+                    catalog_source="cnmc_mirror",
                     payload_json=gas_json,
                     fetched_at=snapshot_dt,
                 )
@@ -176,6 +176,19 @@ class CnmcPublicClient:
         tariffs = _ELEC_ADAPTER.validate_json(payload_json)
         if not tariffs:
             return None
+        if cat_src == "cnmc_mirror":
+            warn = (
+                f"Usando snapshot espejo diario CNMC de GitHub en caché local ({snap_id}) "
+                "en modo degradado."
+            )
+            return CnmcElectricityFetchResult(
+                tariffs=tariffs,
+                catalog_source="cnmc_mirror",
+                source=f"sqlite_cache:mirror:github_cnmc_snapshot:{snap_id}",
+                degraded_mode=True,
+                data_freshness=fetched_at,
+                warnings=[warn],
+            )
         norm_src: Literal["cnmc_live", "vps_lkg"] = (
             "vps_lkg" if cat_src == "vps_lkg" else "cnmc_live"
         )
@@ -197,6 +210,19 @@ class CnmcPublicClient:
         tariffs = _GAS_ADAPTER.validate_json(payload_json)
         if not tariffs:
             return None
+        if cat_src == "cnmc_mirror":
+            warn = (
+                f"Usando snapshot espejo diario CNMC de GitHub en caché local ({snap_id}) "
+                "en modo degradado."
+            )
+            return CnmcGasFetchResult(
+                tariffs=tariffs,
+                catalog_source="cnmc_mirror",
+                source=f"sqlite_cache:mirror:github_cnmc_snapshot:{snap_id}",
+                degraded_mode=True,
+                data_freshness=fetched_at,
+                warnings=[warn],
+            )
         norm_src: Literal["cnmc_live", "vps_lkg"] = (
             "vps_lkg" if cat_src == "vps_lkg" else "cnmc_live"
         )
@@ -218,6 +244,19 @@ class CnmcPublicClient:
         tariffs = _ELEC_ADAPTER.validate_json(payload_json)
         if not tariffs:
             return None
+        if cat_src == "cnmc_mirror":
+            mirror_warn = warning or (
+                f"Usando snapshot espejo diario CNMC de GitHub caducado ({snap_id}) "
+                "en modo degradado."
+            )
+            return CnmcElectricityFetchResult(
+                tariffs=tariffs,
+                catalog_source="cnmc_mirror",
+                source=f"sqlite_stale:mirror:github_cnmc_snapshot:{snap_id}",
+                degraded_mode=True,
+                data_freshness=fetched_at,
+                warnings=[mirror_warn],
+            )
         norm_src: Literal["cnmc_live", "vps_lkg"] = (
             "vps_lkg" if cat_src == "vps_lkg" else "cnmc_live"
         )
@@ -240,6 +279,19 @@ class CnmcPublicClient:
         tariffs = _GAS_ADAPTER.validate_json(payload_json)
         if not tariffs:
             return None
+        if cat_src == "cnmc_mirror":
+            mirror_warn = warning or (
+                f"Usando snapshot espejo diario CNMC de GitHub caducado ({snap_id}) "
+                "en modo degradado."
+            )
+            return CnmcGasFetchResult(
+                tariffs=tariffs,
+                catalog_source="cnmc_mirror",
+                source=f"sqlite_stale:mirror:github_cnmc_snapshot:{snap_id}",
+                degraded_mode=True,
+                data_freshness=fetched_at,
+                warnings=[mirror_warn],
+            )
         norm_src: Literal["cnmc_live", "vps_lkg"] = (
             "vps_lkg" if cat_src == "vps_lkg" else "cnmc_live"
         )
@@ -331,11 +383,13 @@ class CnmcPublicClient:
         current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         fresh = self._load_fresh_electricity(current_now)
         if fresh is not None:
-            return fresh, [], False
+            return fresh, list(fresh.warnings), fresh.degraded_mode
 
         if offline:
             stale = self._load_stale_electricity(warning=None)
-            return stale, [], False
+            if stale is not None:
+                return stale, list(stale.warnings), stale.degraded_mode
+            return None, [], False
 
         if not _cnmc_live_enabled():
             return None, [], False
@@ -354,7 +408,7 @@ class CnmcPublicClient:
                 return (
                     CnmcElectricityFetchResult(
                         tariffs=m_elec,
-                        catalog_source="cnmc_live",
+                        catalog_source="cnmc_mirror",
                         source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
                         degraded_mode=True,
                         data_freshness=m_dt,
@@ -384,7 +438,7 @@ class CnmcPublicClient:
                 return (
                     CnmcElectricityFetchResult(
                         tariffs=m_elec,
-                        catalog_source="cnmc_live",
+                        catalog_source="cnmc_mirror",
                         source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
                         degraded_mode=True,
                         data_freshness=m_dt,
@@ -425,11 +479,13 @@ class CnmcPublicClient:
         current_now = (now_utc or datetime.now(UTC)).astimezone(UTC)
         fresh = self._load_fresh_gas(current_now)
         if fresh is not None:
-            return fresh, [], False
+            return fresh, list(fresh.warnings), fresh.degraded_mode
 
         if offline:
             stale = self._load_stale_gas(warning=None)
-            return stale, [], False
+            if stale is not None:
+                return stale, list(stale.warnings), stale.degraded_mode
+            return None, [], False
 
         if not _cnmc_live_enabled():
             return None, [], False
@@ -448,7 +504,7 @@ class CnmcPublicClient:
                 return (
                     CnmcGasFetchResult(
                         tariffs=m_gas,
-                        catalog_source="cnmc_live",
+                        catalog_source="cnmc_mirror",
                         source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
                         degraded_mode=True,
                         data_freshness=m_dt,
@@ -478,7 +534,7 @@ class CnmcPublicClient:
                 return (
                     CnmcGasFetchResult(
                         tariffs=m_gas,
-                        catalog_source="cnmc_live",
+                        catalog_source="cnmc_mirror",
                         source=f"mirror:github_cnmc_snapshot:{m_snap_id}",
                         degraded_mode=True,
                         data_freshness=m_dt,

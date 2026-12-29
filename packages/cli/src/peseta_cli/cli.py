@@ -20,6 +20,149 @@ _NO_COLOR_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _NO_INPUT_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "peseta_no_input", default=False
 )
+_JSON_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "peseta_json_output", default=False
+)
+
+
+def _json_enabled(local_flag: bool = False) -> bool:
+    """Devuelve True si --json se indicó en cualquier posición de la invocación."""
+    return local_flag or _JSON_CTX.get()
+
+
+_LARGE_UNIT_NUMERIC_TOKENS: tuple[str, ...] = (
+    "capital",
+    "importe",
+    "coste",
+    "valor",
+    "prima",
+    "franquicia",
+    "kwh",
+    "penalizacion",
+    "tasacion",
+    "otros_gastos",
+    "m2",
+    "superficie",
+    "demanda",
+    "ingresos",
+    "deposito",
+    "litros",
+    "autonomia",
+    "km",
+)
+
+
+def _normalize_spanish_numeric_str(raw: str, *, param_name: str, is_int: bool) -> str:
+    """Normaliza decimales/miles españoles ('50,25', '180.000', '1.234,56', '3,2%') en CLI."""
+    import re
+
+    text = raw.strip()
+    if not text:
+        return text
+    has_currency = bool(re.search(r"(?:€|eur\b)", text, re.IGNORECASE))
+    text = re.sub(r"\s*(?:€|eur|%)\s*$", "", text, flags=re.IGNORECASE).strip()
+    compact = text.replace(" ", "").replace("\u00a0", "")
+    if "," in compact and "." in compact:
+        if compact.rfind(",") > compact.rfind("."):
+            compact = compact.replace(".", "").replace(",", ".")
+        else:
+            compact = compact.replace(",", "")
+    elif re.fullmatch(r"-?\d{1,3}(?:\.\d{3}){2,}", compact) or (
+        re.fullmatch(r"-?\d{1,3}\.\d{3}", compact)
+        and (
+            is_int
+            or has_currency
+            or any(tok in param_name.lower() for tok in _LARGE_UNIT_NUMERIC_TOKENS)
+        )
+    ):
+        compact = compact.replace(".", "")
+    elif "," in compact and "." not in compact:
+        compact = compact.replace(",", ".")
+    return compact
+
+
+def _unwrap_numeric_annotation(annotation: Any) -> tuple[bool, bool]:
+    """Devuelve (es_numerico, es_entero) para anotaciones Decimal/float/int (sin bool)."""
+    import types
+    from typing import Union, get_args, get_origin
+
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        for arg in get_args(annotation):
+            if arg is type(None):
+                continue
+            is_num, is_int = _unwrap_numeric_annotation(arg)
+            if is_num:
+                return True, is_int
+        return False, False
+    if annotation is bool:
+        return False, False
+    if annotation is int:
+        return True, True
+    if annotation is Decimal or annotation is float:
+        return True, False
+    return False, False
+
+
+def _install_cli_ergonomics(root_group: TyperGroup) -> None:
+    """Instala normalización numérica española e inyección global --json (lazy, 1 sola vez)."""
+    import functools
+
+    if getattr(root_group, "_peseta_ergonomics_installed", False):
+        return
+
+    def _visit(cmd: Any) -> None:
+        for param in getattr(cmd, "params", ()):
+            td = getattr(param, "type_descriptor", None)
+            if td is None:
+                continue
+            is_num, is_int = _unwrap_numeric_annotation(getattr(td, "annotation", None))
+            if not is_num or getattr(param, "_peseta_es_num_wrapped", False):
+                continue
+            orig_process = param.process_value
+            p_name = param.name or ""
+
+            def _make_wrapper(orig: Any, pname: str, is_integer: bool) -> Any:
+                def _wrapped_process(ctx: Any, value: Any) -> Any:
+                    if isinstance(value, str):
+                        value = _normalize_spanish_numeric_str(
+                            value, param_name=pname, is_int=is_integer
+                        )
+                    elif isinstance(value, (list, tuple)):
+                        items = [
+                            _normalize_spanish_numeric_str(v, param_name=pname, is_int=is_integer)
+                            if isinstance(v, str)
+                            else v
+                            for v in value
+                        ]
+                        value = tuple(items) if isinstance(value, tuple) else items
+                    return orig(ctx, value)
+
+                return _wrapped_process
+
+            param.process_value = _make_wrapper(orig_process, p_name, is_int)
+            param._peseta_es_num_wrapped = True
+
+        cb = getattr(cmd, "callback", None)
+        has_json_param = any(getattr(p, "name", None) == "json_output" for p in cmd.params)
+        if cb is not None and has_json_param and not getattr(cb, "_peseta_json_wrapped", False):
+
+            @functools.wraps(cb)
+            def _wrapped_cb(*args: Any, _orig_cb: Any = cb, **kwargs: Any) -> Any:
+                if _JSON_CTX.get():
+                    kwargs["json_output"] = True
+                return _orig_cb(*args, **kwargs)
+
+            _wrapped_cb._peseta_json_wrapped = True  # type: ignore[attr-defined]
+            cmd.callback = _wrapped_cb
+
+        subcmds = getattr(cmd, "commands", None)
+        if isinstance(subcmds, dict):
+            for sub in subcmds.values():
+                _visit(sub)
+
+    _visit(root_group)
+    cast("Any", root_group)._peseta_ergonomics_installed = True
 
 
 def no_color_enabled() -> bool:
@@ -165,7 +308,7 @@ def _collect_visible_commands(ctx: Any, fallback_group: TyperGroup) -> list[str]
     return visible
 
 
-def _collect_visible_options(ctx: Any) -> list[str]:
+def _collect_visible_options(ctx: Any, *, exclude_bool_flags: bool = False) -> list[str]:
     if ctx is None or not hasattr(ctx, "command"):
         return []
     opts: list[str] = []
@@ -176,6 +319,10 @@ def _collect_visible_options(ctx: Any) -> list[str]:
     for param in params:
         if getattr(param, "hidden", False):
             continue
+        if exclude_bool_flags:
+            td = getattr(param, "type_descriptor", None)
+            if getattr(param, "is_flag", False) or getattr(td, "annotation", None) is bool:
+                continue
         for flag in getattr(param, "opts", ()):
             if isinstance(flag, str) and flag.startswith("-"):
                 opts.append(flag)
@@ -185,8 +332,103 @@ def _collect_visible_options(ctx: Any) -> list[str]:
     return list(dict.fromkeys(opts))
 
 
-def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tuple[str, str]:
-    """Traduce errores Click/Typer al español con sugerencias difusas."""
+_SEMANTIC_FLAG_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "--anos": ("--plazo-meses",),
+    "--años": ("--plazo-meses",),
+    "--plazo": ("--plazo-meses",),
+    "--plazo-anos": ("--plazo-meses",),
+    "--p1": ("--potencia-p1",),
+    "--p2": ("--potencia-p2",),
+    "--consumo-mensual": ("--kwh",),
+    "--combustible": ("--carburante",),
+    "--fuel": ("--carburante",),
+    "--deposito": ("--deposito-litros", "--litros"),
+    "--tanque": ("--deposito-litros", "--litros"),
+    "--sin-peaje": ("--sin-peajes",),
+    "--evitar-peajes": ("--sin-peajes",),
+    "--ev-kwh": ("--kwh-ev-mes",),
+    "--ev-mes": ("--kwh-ev-mes",),
+    "--solar": ("--placas-kwp",),
+    "--kwp": ("--placas-kwp",),
+    "--precio-actual": ("--importe-actual",),
+    "--cuota-actual": ("--importe-actual",),
+    "--gasto-actual": ("--importe-actual",),
+    "--permanencia": ("--meses-permanencia",),
+    "--permanencia-meses": ("--meses-permanencia",),
+    "--multa": ("--penalizacion-baja",),
+    "--penalizacion": ("--penalizacion-baja",),
+    "--con-franquicia": ("--prima-franquicia",),
+}
+
+_SEMANTIC_SUBCOMMAND_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "amortizacion": ("amortizar",),
+    "cambio": ("cambiar",),
+    "subrogacion": ("cambiar",),
+    "gasolineras": ("cerca",),
+    "calefacción": ("calefaccion",),
+    "descuento": ("franquicia",),
+    "deducible": ("franquicia",),
+}
+
+
+def _build_suggested_command(
+    raw_argv: list[str] | None,
+    *,
+    bad_token: str,
+    replacement: str,
+) -> str | None:
+    if not raw_argv:
+        return None
+    from peseta_core.privacy import redact_pii
+
+    convert_years_to_months = (
+        bad_token.lower() in {"--anos", "--años", "--plazo-anos"} and replacement == "--plazo-meses"
+    )
+    import re
+
+    maps_url_re = re.compile(
+        r"(?:maps\.app\.goo\.gl|goo\.gl/maps|(?:www\.|maps\.)?google\.(?:com|es)/maps|"
+        r"maps\.apple\.com|consent\.google\.com)",
+        re.IGNORECASE,
+    )
+    replaced = False
+    convert_next_year = False
+    out_tokens: list[str] = []
+    for tok in raw_argv:
+        if maps_url_re.search(tok):
+            out_tokens.append('"<MAPS_URL>"')
+            convert_next_year = False
+            continue
+        if convert_next_year:
+            convert_next_year = False
+            if tok.isdigit() and 1 <= int(tok) <= 60:
+                out_tokens.append(str(int(tok) * 12))
+                continue
+        if not replaced and tok == bad_token:
+            out_tokens.append(replacement)
+            replaced = True
+            convert_next_year = convert_years_to_months
+        elif not replaced and tok.startswith(f"{bad_token}="):
+            val_part = tok.split("=", 1)[1]
+            if convert_years_to_months and val_part.isdigit() and 1 <= int(val_part) <= 60:
+                val_part = str(int(val_part) * 12)
+            out_tokens.append(f"{replacement}={val_part}")
+            replaced = True
+        else:
+            out_tokens.append(tok)
+    if not replaced:
+        return None
+    cmd = "peseta " + " ".join(out_tokens)
+    return redact_pii(cmd).redacted_text[:240]
+
+
+def _localize_click_error(
+    exc: ClickException,
+    *,
+    root_group: TyperGroup,
+    raw_argv: list[str] | None = None,
+) -> tuple[str, str, str | None]:
+    """Traduce errores Click/Typer al español con sugerencias semánticas y comando listo."""
     import difflib
     import re
 
@@ -194,16 +436,68 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
     raw = exc.format_message().strip()
     ctx = getattr(exc, "ctx", None)
 
+    def _takes_value_in_argv(bad_opt: str) -> bool:
+        if not raw_argv:
+            return False
+        for i, tok in enumerate(raw_argv):
+            if tok.startswith(f"{bad_opt}="):
+                return True
+            if tok == bad_opt and i + 1 < len(raw_argv) and not raw_argv[i + 1].startswith("-"):
+                return True
+        return False
+
+    def _suggest_option(bad_opt: str) -> str | None:
+        all_visible = _collect_visible_options(ctx)
+        for candidate in _SEMANTIC_FLAG_SUGGESTIONS.get(bad_opt.lower(), ()):
+            if candidate in all_visible:
+                return candidate
+        low_bad = bad_opt.lower()
+        prefix_hits = sorted(
+            (c for c in all_visible if c.lower().startswith(f"{low_bad}-")),
+            key=len,
+        )
+        if prefix_hits:
+            return prefix_hits[0]
+        if len(bad_opt) >= 5:
+            candidates = (
+                _collect_visible_options(ctx, exclude_bool_flags=True)
+                if _takes_value_in_argv(bad_opt)
+                else all_visible
+            )
+            matches = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.65)
+            if matches:
+                return matches[0]
+        return None
+
+    def _suggest_command(bad_cmd: str) -> str | None:
+        visible = _collect_visible_commands(ctx, root_group)
+        for candidate in _SEMANTIC_SUBCOMMAND_SUGGESTIONS.get(bad_cmd.lower(), ()):
+            if candidate in visible:
+                return candidate
+        if len(bad_cmd) >= 4:
+            matches = difflib.get_close_matches(bad_cmd, visible, n=1, cutoff=0.65)
+            if matches:
+                return matches[0]
+        return None
+
     if isinstance(exc, NoSuchOption):
         bad_opt = exc.option_name
-        possibilities = list(getattr(exc, "possibilities", None) or [])
-        if not possibilities:
-            candidates = _collect_visible_options(ctx)
-            possibilities = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
+        sug_opt = _suggest_option(bad_opt)
         msg = f"Opción desconocida: {bad_opt}."
-        if possibilities:
-            return msg, f"¿Quisiste decir '{possibilities[0]}'?"
-        return msg, default_hint
+        if sug_opt:
+            suggested_cmd = _build_suggested_command(
+                raw_argv, bad_token=bad_opt, replacement=sug_opt
+            )
+            hint = f"¿Quisiste decir '{sug_opt}'?"
+            if (
+                bad_opt.lower() in {"--anos", "--años", "--plazo-anos"}
+                and sug_opt == "--plazo-meses"
+            ):
+                hint = f"{hint} (en meses: años x 12)"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
     m_cmd = re.match(
         r"^No such command ['\"]([^'\"]+)['\"]\.?(?:\s+Did you mean ['\"]([^'\"]+)['\"]\?)?",
@@ -211,71 +505,75 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
     )
     if m_cmd:
         bad_cmd = m_cmd.group(1)
-        sug_cmd = m_cmd.group(2)
-        if not sug_cmd:
-            candidates = _collect_visible_commands(ctx, root_group)
-            matches = difflib.get_close_matches(bad_cmd, candidates, n=1, cutoff=0.5)
-            sug_cmd = matches[0] if matches else None
+        sug_cmd = _suggest_command(bad_cmd) or m_cmd.group(2)
         msg = f"Comando desconocido: '{bad_cmd}'."
         if sug_cmd:
-            return msg, f"¿Quisiste decir '{sug_cmd}'?"
-        return msg, default_hint
+            suggested_cmd = _build_suggested_command(
+                raw_argv, bad_token=bad_cmd, replacement=sug_cmd
+            )
+            hint = f"¿Quisiste decir '{sug_cmd}'?"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
     m_miss_arg = re.match(r"^Missing argument ['\"]([^'\"]+)['\"]\.?$", raw)
     if m_miss_arg:
-        return f"Falta el argumento obligatorio '{m_miss_arg.group(1)}'.", default_hint
+        return f"Falta el argumento obligatorio '{m_miss_arg.group(1)}'.", default_hint, None
 
     m_miss_opt = re.match(r"^Missing option (.+?)\.?$", raw)
     if m_miss_opt:
-        return f"Falta la opción obligatoria {m_miss_opt.group(1)}.", default_hint
+        return f"Falta la opción obligatoria {m_miss_opt.group(1)}.", default_hint, None
 
     m_req_n = re.match(r"^Option '([^']+)' requires (\d+) arguments?\.?$", raw)
     if m_req_n:
         count = int(m_req_n.group(2))
         noun = "argumento" if count == 1 else "argumentos"
-        return f"La opción '{m_req_n.group(1)}' requiere {count} {noun}.", default_hint
+        return f"La opción '{m_req_n.group(1)}' requiere {count} {noun}.", default_hint, None
 
     m_req_1 = re.match(r"^Option '([^']+)' requires an argument\.?$", raw)
     if m_req_1:
-        return f"La opción '{m_req_1.group(1)}' requiere un argumento.", default_hint
+        return f"La opción '{m_req_1.group(1)}' requiere un argumento.", default_hint, None
 
     m_notake = re.match(r"^Option '([^']+)' does not take a value\.?$", raw)
     if m_notake:
-        return f"La opción '{m_notake.group(1)}' no admite ningún valor.", default_hint
+        return f"La opción '{m_notake.group(1)}' no admite ningún valor.", default_hint, None
 
     m_inv_for = re.match(r"^Invalid value for ([^:]+):\s*(.+)$", raw)
     if m_inv_for:
         param_lbl = m_inv_for.group(1).strip()
         detail_es = _translate_detail_es(m_inv_for.group(2))
-        return f"Valor no válido para {param_lbl}: {detail_es}", default_hint
+        return f"Valor no válido para {param_lbl}: {detail_es}", default_hint, None
 
     m_inv = re.match(r"^Invalid value:\s*(.+)$", raw)
     if m_inv:
         detail_es = _translate_detail_es(m_inv.group(1))
-        return f"Valor no válido: {detail_es}", default_hint
+        return f"Valor no válido: {detail_es}", default_hint, None
 
-    m_extra = re.match(r"^Got unexpected extra arguments? \((.+)\)$", raw)
+    m_extra = re.match(r"^Got unexpected extra argument(?:\(s\)|s?) \((.+)\)$", raw)
     if m_extra:
         extra_args = m_extra.group(1).strip()
         label = (
             "Argumentos extra inesperados" if " " in extra_args else "Argumento extra inesperado"
         )
-        return f"{label}: {extra_args}.", default_hint
+        return f"{label}: {extra_args}.", default_hint, None
 
     m_opt_ctx = re.match(r"^No such option:\s*(\S+)(?:\s+Did you mean\s+(.+)\?)?$", raw)
     if m_opt_ctx:
         bad_opt = m_opt_ctx.group(1)
-        sug = m_opt_ctx.group(2)
-        if not sug:
-            candidates = _collect_visible_options(ctx)
-            matches = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
-            sug = matches[0] if matches else None
+        sug = _suggest_option(bad_opt) or (
+            m_opt_ctx.group(2).strip() if m_opt_ctx.group(2) else None
+        )
         msg = f"Opción desconocida: {bad_opt}."
         if sug:
-            return msg, f"¿Quisiste decir '{sug.strip()}'?"
-        return msg, default_hint
+            suggested_cmd = _build_suggested_command(raw_argv, bad_token=bad_opt, replacement=sug)
+            hint = f"¿Quisiste decir '{sug}'?"
+            if suggested_cmd:
+                hint = f"{hint} Reintenta: {suggested_cmd}"
+            return msg, hint, suggested_cmd
+        return msg, default_hint, None
 
-    return _translate_detail_es(raw), default_hint
+    return _translate_detail_es(raw), default_hint, None
 
 
 class _PesetaRootGroup(TyperGroup):
@@ -330,19 +628,26 @@ class _PesetaRootGroup(TyperGroup):
         windows_expand_args: bool = True,
         **extra: Any,
     ) -> Any:
+        _install_cli_ergonomics(self)
         argv = list(args) if args is not None else sys.argv[1:]
+        original_argv = list(argv)
         sep_idx = argv.index("--") if "--" in argv else len(argv)
         head_argv = argv[:sep_idx]
         tail_argv = argv[sep_idx:]
         no_color_flag = "--no-color" in head_argv
         no_input_flag = "--no-input" in head_argv
-        if no_color_flag or no_input_flag:
-            head_argv = [item for item in head_argv if item not in {"--no-color", "--no-input"}]
+        has_json = "--json" in head_argv
+        has_command_token = any(not tok.startswith("-") for tok in head_argv)
+        strip_flags = {"--no-color", "--no-input"}
+        if has_json and has_command_token:
+            strip_flags.add("--json")
+        if any(flag in head_argv for flag in strip_flags):
+            head_argv = [item for item in head_argv if item not in strip_flags]
             argv = [*head_argv, *tail_argv]
             args = argv
-        has_json = "--json" in head_argv
         color_token = _NO_COLOR_CTX.set(True) if no_color_flag else None
         input_token = _NO_INPUT_CTX.set(True) if no_input_flag else None
+        json_token = _JSON_CTX.set(True) if has_json else None
         try:
             if standalone_mode:
                 try:
@@ -376,17 +681,20 @@ class _PesetaRootGroup(TyperGroup):
                     exc.show()
                     sys.exit(exc.exit_code)
                 except ClickException as exc:
-                    msg_es, hint_es = _localize_click_error(exc, root_group=self)
+                    msg_es, hint_es, suggested_cmd = _localize_click_error(
+                        exc, root_group=self, raw_argv=original_argv
+                    )
                     if has_json:
                         import json
 
-                        err_payload = {
-                            "error": {
-                                "code": "VALIDATION_ERROR",
-                                "message": msg_es,
-                                "hint": hint_es,
-                            }
+                        err_obj: dict[str, Any] = {
+                            "code": "VALIDATION_ERROR",
+                            "message": msg_es,
+                            "hint": hint_es,
                         }
+                        if suggested_cmd:
+                            err_obj["suggested_command"] = suggested_cmd
+                        err_payload = {"error": err_obj}
                         sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
                     else:
                         sys.stderr.write(f"Error: {msg_es}\n")
@@ -406,6 +714,8 @@ class _PesetaRootGroup(TyperGroup):
                 _NO_COLOR_CTX.reset(color_token)
             if input_token is not None:
                 _NO_INPUT_CTX.reset(input_token)
+            if json_token is not None:
+                _JSON_CTX.reset(json_token)
 
 
 class _PesetaHelpCommand(TyperCommand):
@@ -574,6 +884,13 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode=None,
 )
+skill_app = typer.Typer(
+    cls=_PesetaHelpGroup,
+    name="skill",
+    help="Skill portable (SKILL.md) e instalador para agentes.",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
 hipoteca_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="hipoteca",
@@ -595,6 +912,7 @@ app.add_typer(seguros_app, name="seguros", rich_help_panel=_PANEL_MAIN)
 app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
+app.add_typer(skill_app, name="skill", rich_help_panel=_PANEL_AGENTS)
 
 # Alias legacy ocultos (100% compatibles con v0.2.0)
 app.add_typer(electricity_app, name="electricity", hidden=True)
@@ -623,6 +941,7 @@ def _fail(
     cause: Exception | None = None,
 ) -> NoReturn:
     """Emite error estructurado en stderr (JSON si --json) garantizando stdout vacío."""
+    json_output = _json_enabled(json_output)
     if json_output:
         import json
 
@@ -1446,11 +1765,11 @@ def luz_command(
     ] = None,
     potencia_p1: Annotated[
         Decimal | None,
-        typer.Option("--potencia-p1", "--power-p1", help="Potencia contratada P1 (kW)."),
+        typer.Option("--potencia-p1", "--power-p1", "--p1", help="Potencia contratada P1 (kW)."),
     ] = None,
     potencia_p2: Annotated[
         Decimal | None,
-        typer.Option("--potencia-p2", "--power-p2", help="Potencia contratada P2 (kW)."),
+        typer.Option("--potencia-p2", "--power-p2", "--p2", help="Potencia contratada P2 (kW)."),
     ] = None,
     margen_potencia_pct: Annotated[
         Decimal | None,
@@ -2084,6 +2403,8 @@ def _execute_fuel(
             hint="Ejemplo: 'peseta ruta \"Palencia\" \"Madrid\" --json' o 'peseta ayuda ruta'.",
             json_output=json_output,
         )
+    if initial_fuel_pct is not None and tank_liters is None and liters is not None:
+        tank_liters = liters
     if (liters is not None and liters <= Decimal("0")) or (
         consumption is not None and consumption <= Decimal("0")
     ):
@@ -2270,11 +2591,23 @@ def _execute_fuel(
             json_output=json_output,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        err_text = str(exc)
+        is_bad_fuel = "Tipo de combustible no soportado" in err_text
+        is_ferry = "ferry" in err_text.lower() or "alcanzable por carretera" in err_text.lower()
+        if is_bad_fuel:
+            err_hint = "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
+        elif is_ferry:
+            err_hint = (
+                "Solo se admiten trayectos continuos por carretera (sin ferry entre "
+                "islas/península); para precios locales usa 'peseta ruta cerca \"CIUDAD\"'."
+            )
+        else:
+            err_hint = "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
         _fail(
-            f"Error optimizando carburante en ruta: {exc}",
-            code=1,
-            error_code="FUEL_OPTIMIZATION_FAILED",
-            hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
+            f"Error optimizando carburante en ruta: {err_text}",
+            code=2 if is_bad_fuel else 1,
+            error_code="VALIDATION_ERROR" if is_bad_fuel else "FUEL_OPTIMIZATION_FAILED",
+            hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
             cause=exc,
@@ -2855,6 +3188,7 @@ def ruta_command(
         bool,
         typer.Option(
             "--sin-peajes",
+            "--evitar-peajes",
             help="Evita autopistas de peaje (Valhalla use_tolls=0) en combustión y --ev.",
         ),
     ] = False,
@@ -3252,11 +3586,17 @@ def ruta_cerca_command(
             cause=exc,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        is_bad_fuel = "Tipo de combustible no soportado" in str(exc)
+        err_hint = (
+            "Usa --carburante G95E5 (gasolina 95), G98E5, GOA (diésel), GOA_PLUS o GLP."
+            if is_bad_fuel
+            else "Prueba a ampliar --radio-km, relajar filtros o usar --demo."
+        )
         _fail(
             f"Error buscando gasolineras cercanas: {exc}",
-            code=1,
-            error_code="FUEL_OPTIMIZATION_FAILED",
-            hint="Prueba a ampliar --radio-km, relajar filtros o usar --demo.",
+            code=2 if is_bad_fuel else 1,
+            error_code="VALIDATION_ERROR" if is_bad_fuel else "FUEL_OPTIMIZATION_FAILED",
+            hint=err_hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
             cause=exc,
@@ -3781,7 +4121,11 @@ def gas_calefaccion_command(
     ] = None,
     zona_climatica: Annotated[
         str,
-        typer.Option("--zona-climatica", help="Zona climática invernal CTE: A, B, C, D o E."),
+        typer.Option(
+            "--zona-climatica",
+            "--zona",
+            help="Zona climática invernal CTE: A, B, C, D o E.",
+        ),
     ] = "D",
     aislamiento: Annotated[
         str,
@@ -3791,6 +4135,7 @@ def gas_calefaccion_command(
         str | None,
         typer.Option(
             "--sistema-actual",
+            "--actual",
             help="Sistema actual: gas, gasoleo, electrico, aerotermia o aire_aire.",
         ),
     ] = None,
@@ -3865,8 +4210,14 @@ def gas_calefaccion_command(
         bool,
         typer.Option("--json", help="Devuelve JSON estricto validado en stdout."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Compara coste anual y amortización: gas TUR, aerotermia, aire-aire, eléctrico y gasóleo."""
+    _ = no_input
+    use_json = _json_enabled(json_output)
     from peseta_cli.services.gas import run_heating_comparison
     from peseta_core.gas import GasError
     from peseta_core.privacy import PiiLeakError
@@ -3911,7 +4262,7 @@ def gas_calefaccion_command(
             code=2,
             error_code="INVALID_HEATING_INPUT",
             hint=hint,
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
     except PiiLeakError as exc:
@@ -3920,11 +4271,11 @@ def gas_calefaccion_command(
             code=1,
             error_code="PII_LEAK_BLOCKED",
             hint="Salida bloqueada por seguridad.",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
 
-    if json_output:
+    if use_json:
         sys.stdout.write(out.model_dump_json(indent=2) + "\n")
         return
     _print_heating_summary(out)
@@ -4513,6 +4864,7 @@ def telco_command(
         str | None,
         typer.Option(
             "--penalizacion-baja",
+            "--penalizacion",
             help="Penalización por baja anticipada en EUR (requiere --importe-actual).",
         ),
     ] = None,
@@ -4520,6 +4872,8 @@ def telco_command(
         int | None,
         typer.Option(
             "--meses-permanencia",
+            "--permanencia-meses",
+            "--permanencia",
             help="Meses restantes de permanencia (0..60, art. 67 LGTel).",
         ),
     ] = None,
@@ -4916,11 +5270,19 @@ def _print_deductible_summary(res: Any) -> None:
 def seguros_franquicia_command(
     prima_todo_riesgo: Annotated[
         Decimal | None,
-        typer.Option("--prima-todo-riesgo", help="Prima anual todo riesgo sin franquicia (EUR)."),
+        typer.Option(
+            "--prima-todo-riesgo",
+            "--todo-riesgo",
+            help="Prima anual todo riesgo sin franquicia (EUR).",
+        ),
     ] = None,
     prima_franquicia: Annotated[
         Decimal | None,
-        typer.Option("--prima-franquicia", help="Prima anual todo riesgo con franquicia (EUR)."),
+        typer.Option(
+            "--prima-franquicia",
+            "--con-franquicia",
+            help="Prima anual todo riesgo con franquicia (EUR).",
+        ),
     ] = None,
     franquicia: Annotated[
         Decimal | None,
@@ -4928,7 +5290,11 @@ def seguros_franquicia_command(
     ] = None,
     prima_terceros: Annotated[
         Decimal | None,
-        typer.Option("--prima-terceros", help="Prima anual terceros ampliado opcional (EUR)."),
+        typer.Option(
+            "--prima-terceros",
+            "--terceros",
+            help="Prima anual terceros ampliado opcional (EUR).",
+        ),
     ] = None,
     valor_venal: Annotated[
         Decimal | None,
@@ -4942,8 +5308,14 @@ def seguros_franquicia_command(
         bool,
         typer.Option("--json", help="Emite JSON estricto validado en stdout."),
     ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
 ) -> None:
     """Calcula punto de equilibrio entre todo riesgo, franquicia y terceros ampliado."""
+    _ = no_input
+    use_json = _json_enabled(json_output)
     from peseta_cli.services.insurance import run_insurance_deductible_analysis
     from peseta_core.insurance import InsuranceError
     from peseta_core.privacy import PiiLeakError
@@ -4965,7 +5337,7 @@ def seguros_franquicia_command(
             code=2,
             error_code="INVALID_DEDUCTIBLE_INPUT",
             hint="Indica --prima-todo-riesgo, --prima-franquicia y --franquicia (o --demo).",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
     except PiiLeakError as exc:
@@ -4974,11 +5346,11 @@ def seguros_franquicia_command(
             code=1,
             error_code="PII_LEAK_BLOCKED",
             hint="Salida bloqueada por seguridad.",
-            json_output=json_output,
+            json_output=use_json,
             cause=exc,
         )
 
-    if json_output:
+    if use_json:
         sys.stdout.write(res.model_dump_json(indent=2) + "\n")
         return
     _print_deductible_summary(res)
@@ -5732,6 +6104,118 @@ def config_mcp_command(
         typer.echo(f"Copia de seguridad creada en: {res.backup_path}")
 
 
+@skill_app.command("show")
+def show_skill_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el contenido y metadatos de la skill en JSON."),
+    ] = False,
+) -> None:
+    """Muestra la Agent Skill oficial (SKILL.md) empaquetada con peseta."""
+    from peseta_cli.skill_cmd import load_skill_bundle
+
+    use_json = _json_enabled(json_output)
+    bundle = load_skill_bundle()
+    if use_json:
+        import json
+
+        typer.echo(json.dumps(bundle, ensure_ascii=False, indent=2))
+        return
+    typer.echo(bundle["skill_md"].rstrip())
+
+
+@skill_app.command("path")
+def path_skill_command(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite la ruta y lista de archivos en JSON."),
+    ] = False,
+) -> None:
+    """Muestra la ruta local de la Agent Skill empaquetada."""
+    from peseta_cli.skill_cmd import SKILL_FILES, get_skill_dir
+
+    use_json = _json_enabled(json_output)
+    skill_dir = get_skill_dir()
+    if use_json:
+        import json
+
+        typer.echo(
+            json.dumps(
+                {"name": "peseta", "skill_dir": str(skill_dir), "files": list(SKILL_FILES)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    typer.echo(str(skill_dir))
+
+
+@skill_app.command("install")
+def install_skill_command(
+    target: Annotated[
+        str,
+        typer.Option(
+            "--target",
+            help="Destino: agents, claude, codex, opencode, gemini o una ruta personalizada.",
+        ),
+    ] = "agents",
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Muestra qué archivos se crearían sin escribir en disco."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Sobrescribe archivos existentes de la skill en destino."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite el resultado estructurado en JSON."),
+    ] = False,
+) -> None:
+    """Instala SKILL.md y references/cheatsheet.md de forma segura (anti path-traversal)."""
+    from peseta_cli.skill_cmd import install_skill
+
+    use_json = _json_enabled(json_output)
+    try:
+        res = install_skill(target=target, dry_run=dry_run, force=force)
+    except FileExistsError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="SKILL_ALREADY_EXISTS",
+            hint="Añade --force si deseas sobrescribir la instalación existente.",
+            json_output=use_json,
+            cause=exc,
+        )
+    except (ValueError, OSError) as exc:
+        _fail(
+            f"Destino inválido para instalar la skill: {exc}",
+            code=2,
+            error_code="INVALID_SKILL_TARGET",
+            hint="Usa agents, claude, codex, opencode, gemini o una ruta segura sin '..'.",
+            json_output=use_json,
+            cause=exc,
+        )
+
+    if use_json:
+        import json
+
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if dry_run:
+        typer.echo(f"[dry-run] Destino skill ({res['target']}): {res['install_dir']}")
+        for path_str in res["files"]:
+            typer.echo(f"  - {path_str}")
+        if res["conflicts"]:
+            typer.echo("  Conflictos detectados (requiere --force):")
+            for path_str in res["conflicts"]:
+                typer.echo(f"    * {path_str}")
+        return
+    typer.echo(f"Skill peseta instalada en: {res['install_dir']}")
+    for path_str in res["written"]:
+        typer.echo(f"  - {path_str}")
+
+
 def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
     """Renderiza el perfil local en una tabla Rich limpia."""
     from rich.table import Table
@@ -6015,6 +6499,7 @@ def configurar_perfil_command(
         bool,
         typer.Option(
             "--sin-peajes",
+            "--evitar-peajes",
             help="Evita peajes por defecto en peseta ruta (combustión y --ev).",
         ),
     ] = False,
@@ -6125,8 +6610,10 @@ def reset_perfil_command(
 @app.command("describe", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def describe_command(
     comando: Annotated[
-        str | None,
-        typer.Argument(help="Comando a inspeccionar en detalle (omitir para índice compacto)."),
+        list[str] | None,
+        typer.Argument(
+            help="Comando o subcomando a inspeccionar en detalle (omitir para índice compacto)."
+        ),
     ] = None,
     json_output: Annotated[
         bool,
@@ -6149,8 +6636,9 @@ def describe_command(
     from peseta_core.describe import DescribeCommandResponse, DescribeIndexResponse
     from peseta_core.privacy import PiiLeakError
 
+    joined_cmd = " ".join(tok.strip() for tok in (comando or ()) if tok.strip()) or None
     doc: DescribeIndexResponse | DescribeCommandResponse
-    if comando is None:
+    if joined_cmd is None:
         try:
             doc = build_describe_index(__version__)
         except PiiLeakError as exc:
@@ -6164,7 +6652,7 @@ def describe_command(
             )
     else:
         try:
-            doc = build_describe_command(comando, version=__version__, compact=compact)
+            doc = build_describe_command(joined_cmd, version=__version__, compact=compact)
         except PiiLeakError as exc:
             _fail(
                 str(exc),
@@ -6220,7 +6708,11 @@ def hipoteca_bonificaciones_command(
     ] = None,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses (ej. 300 = 25 años)."),
+        typer.Option(
+            "--plazo-meses",
+            "--meses",
+            help="Plazo restante en meses (ej. 300 = 25 años).",
+        ),
     ] = None,
     tin_sin_bonificar: Annotated[
         Decimal | None,
@@ -6386,7 +6878,7 @@ def hipoteca_amortizar_command(
     ] = False,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+        typer.Option("--plazo-meses", "--meses", help="Plazo restante en meses."),
     ] = None,
     importe: Annotated[
         Decimal | None,
@@ -6531,7 +7023,7 @@ def hipoteca_cambiar_command(
     ] = None,
     plazo_meses: Annotated[
         int | None,
-        typer.Option("--plazo-meses", help="Plazo restante en meses."),
+        typer.Option("--plazo-meses", "--meses", help="Plazo restante en meses."),
     ] = None,
     modalidad_actual: Annotated[
         str,
@@ -6719,12 +7211,165 @@ def hipoteca_cambiar_command(
         console.print(f"[yellow]Aviso: {warning}[/yellow]")
 
 
+@app.command("redactar", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_PROFILE)
+def redactar_command(
+    archivo: Annotated[
+        Path,
+        typer.Argument(help="Ruta al archivo de factura (.txt, .pdf o imagen)."),
+    ],
+    tipo: Annotated[
+        str,
+        typer.Option("--tipo", help="Vertical: auto, luz, gas, telco o seguros."),
+    ] = "auto",
+    extraer_local: Annotated[
+        bool,
+        typer.Option(
+            "--extraer-local/--no-extraer-local",
+            help="Intenta extraer campos en local antes de enmascarar.",
+        ),
+    ] = True,
+    solo_local: Annotated[
+        bool,
+        typer.Option("--solo-local", help="Garantiza 0 llamadas a cualquier LLM externo."),
+    ] = True,
+    salida: Annotated[
+        Path | None,
+        typer.Option("--salida", help="Guarda el texto saneado o PNG redactado (0600)."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
+) -> None:
+    """Enmascara PII en facturas (fail-closed) y extrae campos en local."""
+    _ = no_input
+    import json as _json
+
+    from peseta_cli.ai.errors import AiPipelineError
+    from peseta_cli.redact_cmd import run_redact_file
+    from peseta_core.privacy import PiiLeakError
+    from peseta_core.privacy.shield import PiiRedactionFailedError
+
+    effective_json = _json_enabled(json_output)
+    try:
+        payload = run_redact_file(
+            archivo,
+            tipo=tipo,
+            extraer_local=extraer_local,
+            solo_local=solo_local,
+            salida=salida,
+        )
+    except FileNotFoundError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="FILE_NOT_FOUND",
+            hint="Verifica la ruta del archivo e inténtalo de nuevo.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except (PiiRedactionFailedError, PiiLeakError) as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="PII_REDACTION_FAILED",
+            hint="Escudo PII fail-closed activado: no se ha enviado nada al exterior.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except ValueError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code="INVALID_PARAMETER",
+            hint="Usa --tipo auto, luz, gas, telco o seguros.",
+            json_output=effective_json,
+            cause=exc,
+        )
+    except AiPipelineError as exc:
+        _fail(
+            str(exc),
+            code=1,
+            error_code="AI_PIPELINE_ERROR",
+            hint="Verifica el endpoint local o los requisitos opcionales de peseta[ai].",
+            json_output=effective_json,
+            cause=exc,
+        )
+
+    if effective_json:
+        sys.stdout.write(_json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return
+
+    console = make_console()
+    if payload.get("source_kind") == "image":
+        console.print(
+            f"[bold green]Imagen redactada[/bold green] · "
+            f"Regiones ocultadas: {payload['regions_masked']} · "
+            f"Verificada limpia: {payload['pii_verified_clean']}"
+        )
+        if payload.get("output_file"):
+            console.print(f"Guardado en: {payload['output_file']}")
+        return
+
+    console.print(
+        f"[bold cyan]Escudo PII fail-closed[/bold cyan] · "
+        f"Vertical: {payload['vertical']} · Estado: {payload['status']}"
+    )
+    console.print(
+        f"PII enmascarada: {payload['pii_masked_count']} · "
+        f"Verificada limpia: {payload['pii_verified_clean']} · "
+        f"Confianza local: {payload['confidence']:.2f}"
+    )
+    extracted = payload.get("extracted_local") or {}
+    if extracted:
+        console.print(f"Extraido local: {', '.join(sorted(extracted.keys()))}")
+    missing = payload.get("missing_fields") or []
+    if missing:
+        console.print(f"Campos faltantes: {', '.join(missing)}")
+    if payload.get("output_file"):
+        console.print(f"Texto saneado guardado en: {payload['output_file']}")
+    else:
+        console.print("--- Texto saneado ---")
+        typer.echo(str(payload.get("redacted_text") or ""))
+    for warn in payload.get("warnings") or ():
+        console.print(f"[yellow]Aviso: {warn}[/yellow]")
+
+
+@app.command("privacizar", hidden=True)
+def privacizar_alias_command(
+    archivo: Annotated[
+        Path,
+        typer.Argument(help="Alias de 'peseta redactar'."),
+    ],
+    tipo: Annotated[str, typer.Option("--tipo")] = "auto",
+    extraer_local: Annotated[bool, typer.Option("--extraer-local/--no-extraer-local")] = True,
+    solo_local: Annotated[bool, typer.Option("--solo-local")] = True,
+    salida: Annotated[Path | None, typer.Option("--salida")] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    no_input: Annotated[bool, typer.Option("--no-input")] = False,
+) -> None:
+    """Alias oculto de 'peseta redactar'."""
+    redactar_command(
+        archivo=archivo,
+        tipo=tipo,
+        extraer_local=extraer_local,
+        solo_local=solo_local,
+        salida=salida,
+        json_output=json_output,
+        no_input=no_input,
+    )
+
+
 @app.command("ayuda", cls=_PesetaHelpCommand, rich_help_panel=_PANEL_AGENTS)
 def ayuda_command(
     ctx: typer.Context,
     comando: Annotated[
-        str | None,
-        typer.Argument(help="Comando sobre el que mostrar ayuda extendida."),
+        list[str] | None,
+        typer.Argument(help="Comando o subcomando sobre el que mostrar ayuda extendida."),
     ] = None,
     json_output: Annotated[
         bool,
@@ -6732,18 +7377,20 @@ def ayuda_command(
     ] = False,
 ) -> None:
     """Muestra ayuda progresiva de peseta o detalle extendido de un comando concreto."""
-    if comando is None:
+    joined_cmd = " ".join(tok.strip() for tok in (comando or ()) if tok.strip())
+    if not joined_cmd:
         if ctx.parent is not None:
             typer.echo(ctx.parent.get_help())
         return
 
     from peseta_cli.help_catalog import VALID_COMMAND_NAMES, resolve_canonical_command
 
-    canonical = resolve_canonical_command(comando)
+    parts = joined_cmd.lower().split()
+    canonical = resolve_canonical_command(joined_cmd)
     if canonical is None:
         valid = ", ".join(VALID_COMMAND_NAMES)
         _fail(
-            f"Comando desconocido {comando!r}.",
+            f"Comando desconocido {joined_cmd!r}.",
             code=2,
             error_code="UNKNOWN_COMMAND",
             hint=f"Comandos válidos: {valid}.",
@@ -6751,10 +7398,30 @@ def ayuda_command(
         )
 
     if ctx.parent is not None and isinstance(ctx.parent.command, TyperGroup):
-        sub_cmd = ctx.parent.command.get_command(ctx.parent, canonical)
+        if len(parts) == 2:
+            parent_cmd = ctx.parent.command.get_command(ctx.parent, parts[0])
+            if isinstance(parent_cmd, TyperGroup):
+                with parent_cmd.make_context(
+                    parts[0],
+                    [],
+                    parent=ctx.parent,
+                    resilient_parsing=True,
+                ) as p_ctx:
+                    leaf_cmd = parent_cmd.get_command(p_ctx, parts[1])
+                    if leaf_cmd is not None:
+                        with leaf_cmd.make_context(
+                            parts[1],
+                            [],
+                            parent=p_ctx,
+                            resilient_parsing=True,
+                        ) as l_ctx:
+                            typer.echo(leaf_cmd.get_help(l_ctx))
+                        return
+        root_target = canonical.split()[0]
+        sub_cmd = ctx.parent.command.get_command(ctx.parent, root_target)
         if sub_cmd is not None:
             with sub_cmd.make_context(
-                canonical,
+                root_target,
                 [],
                 parent=ctx.parent,
                 resilient_parsing=True,
@@ -6763,7 +7430,7 @@ def ayuda_command(
             return
 
     _fail(
-        f"No se pudo resolver el comando {comando!r}.",
+        f"No se pudo resolver el comando {joined_cmd!r}.",
         code=2,
         error_code="UNKNOWN_COMMAND",
         hint="Usa 'peseta --help' para ver los comandos disponibles.",

@@ -2290,7 +2290,9 @@ class LocalDatabase:
         now_dt = (now_utc or datetime.now(UTC)).astimezone(UTC)
         if now_dt - fetched_dt > timedelta(hours=ttl_hours):
             return None
-        return self._row_to_euribor(row, source_override="bde_live:cache")
+        stored_src = str(row["source"])
+        override = "bde_mirror" if stored_src == "bde_mirror" else "bde_live:cache"
+        return self._row_to_euribor(row, source_override=override)
 
     def get_stale_euribor_cache(self, series_code: str) -> tuple[Any, datetime] | None:
         """Devuelve la última referencia Euríbor 12M guardada aunque haya caducado."""
@@ -2306,4 +2308,6 @@ class LocalDatabase:
             ).fetchone()
         if row is None:
             return None
-        return self._row_to_euribor(row, source_override="bde_live:stale_cache")
+        stored_src = str(row["source"])
+        override = "bde_mirror" if stored_src == "bde_mirror" else "bde_live:stale_cache"
+        return self._row_to_euribor(row, source_override=override)

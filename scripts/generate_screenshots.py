@@ -12,13 +12,14 @@ from peseta_core.privacy import assert_no_pii
 SCREENSHOTS_DIR = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 
 _TAB_CAPTURES: tuple[tuple[str, str], ...] = (
-    ("1", "electricity.svg"),
+    ("1", "report.svg"),
     ("2", "fuel.svg"),
-    ("3", "insurance.svg"),
+    ("3", "electricity.svg"),
     ("4", "gas.svg"),
     ("5", "telco.svg"),
-    ("6", "profile.svg"),
+    ("6", "insurance.svg"),
     ("7", "mortgage.svg"),
+    ("8", "profile.svg"),
 )
 _RICH_TERMINAL_ID_RE = re.compile(r"terminal-\d+-")
 

@@ -80,6 +80,44 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
         from peseta_core.describe import DescribeDocument
 
         model = DescribeDocument
+    elif canonical == "skill":
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "SkillCommandOutput",
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "skill_dir": {"type": "string"},
+                "install_dir": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean"},
+            },
+        }
+    elif canonical == "redactar":
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "RedactCommandOutput",
+            "type": "object",
+            "properties": {
+                "source_kind": {"type": "string"},
+                "vertical": {"type": "string"},
+                "status": {"type": "string"},
+                "extractor_stage": {"type": "string"},
+                "llm_fallback_used": {"type": "boolean"},
+                "extracted_local": {"type": "object"},
+                "missing_fields": {"type": "array", "items": {"type": "string"}},
+                "coherence_issues": {"type": "array", "items": {"type": "string"}},
+                "confidence": {"type": "number"},
+                "redacted_text": {"type": ["string", "null"]},
+                "pii_masked_count": {"type": "integer"},
+                "pii_verified_clean": {"type": "boolean"},
+                "preserved_postal_codes": {"type": "array", "items": {"type": "string"}},
+                "layers_applied": {"type": "array", "items": {"type": "string"}},
+                "warnings": {"type": "array", "items": {"type": "string"}},
+                "output_file": {"type": ["string", "null"]},
+            },
+            "required": ["source_kind", "status", "pii_verified_clean"],
+        }
 
     if model is not None:
         return _json_schema_for(model)
@@ -144,6 +182,17 @@ def _has_persisted_profile_readonly() -> bool:
         return True
 
 
+_COMMAND_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
+    "gas": ("calefaccion",),
+    "ruta": ("cerca",),
+    "seguros": ("franquicia", "comparar", "baja"),
+    "hipoteca": ("bonificaciones", "amortizar", "cambiar"),
+    "perfil": ("mostrar", "configurar", "reset"),
+    "mcp": ("serve", "config"),
+    "skill": ("show", "path", "install"),
+}
+
+
 def build_describe_index_json_fast(version: str, *, compact: bool = False) -> str:
     """Genera el JSON de `peseta describe --json` en stdlib cuando no hay perfil personalizado."""
     import json
@@ -157,6 +206,7 @@ def build_describe_index_json_fast(version: str, *, compact: bool = False) -> st
             "name": spec.name,
             "panel": spec.panel,
             "summary": spec.summary,
+            "subcommands": list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
             "legacy_aliases": list(spec.legacy_aliases),
             "supports_json": spec.name != "ayuda",
         }
@@ -195,6 +245,7 @@ def build_describe_index(version: str) -> DescribeIndexResponse:
             name=spec.name,
             panel=spec.panel,
             summary=spec.summary,
+            subcommands=list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
             legacy_aliases=list(spec.legacy_aliases),
             supports_json=spec.name != "ayuda",
         )
@@ -315,6 +366,7 @@ def build_describe_command(
         version=version,
         command=spec.name,
         panel=spec.panel,
+        subcommands=list(_COMMAND_SUBCOMMANDS.get(spec.name, ())),
         legacy_aliases=list(spec.legacy_aliases),
         summary=spec.summary,
         description=spec.description,

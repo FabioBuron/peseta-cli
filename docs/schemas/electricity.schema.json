@@ -951,6 +951,7 @@
       "default": "curated_fallback",
       "enum": [
         "cnmc_live",
+        "cnmc_mirror",
         "vps_lkg",
         "curated_fallback",
         "demo"

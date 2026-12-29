@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from peseta_cli.clients.ev_chargers import EvChargersClient, RawEvCharger
+from peseta_cli.clients.ev_chargers import EvChargersClient, EvChargersFetchResult, RawEvCharger
 from peseta_cli.services.fuel import (
     _OPPOSITE_CARRIAGEWAY_PENALTY_KM,
     _OPPOSITE_CARRIAGEWAY_PENALTY_MIN,
@@ -22,17 +22,19 @@ from peseta_cli.services.fuel import (
     _PUBLIC_VALHALLA_BASE,
     _PUBLIC_VALHALLA_DETOUR_SPACING_S,
     _VALHALLA_DISABLED_VALUES,
+    _build_geodesic_fallback_route,
     _downsample_polyline_indexed,
+    _geocode_with_offline_fallback,
     _haversine_m,
     _is_likely_opposite_carriageway,
     _parse_direct_coords,
-    _photon_geocode,
     _public_user_agent,
     _resolve_maps_route_inputs,
     _ResolvedEndpoint,
     _signed_offset_on_polyline,
     _valhalla_public_route_with_tolls,
     _ValhallaRateLimitedError,
+    _ValhallaUnavailableError,
     _validate_http_base_url,
     expand_maps_short_url,
     render_qr_unicode,
@@ -44,6 +46,7 @@ from peseta_core.ev import (
     EvRouteError,
     EvRouteOptimizationResult,
     EvRouteRequest,
+    EvVsCombustionComparison,
     optimize_ev_route,
 )
 from peseta_core.ev.optimizer import _deduplicate_ev_candidates
@@ -1024,14 +1027,22 @@ def run_ev_route_optimization(
         owns_geo = geocoder_http_client is None
         if owns_geo and len(uncached_eps) > 1:
 
-            def _fetch_one(ep_item: _ResolvedEndpoint) -> tuple[_ResolvedEndpoint, GeoPoint]:
+            def _fetch_one(
+                ep_item: _ResolvedEndpoint,
+            ) -> tuple[_ResolvedEndpoint, GeoPoint, bool, str | None]:
                 with httpx.Client(timeout=15.0) as worker_client:
-                    return ep_item, _photon_geocode(
-                        ep_item.query.strip(), safe_geocoder_url, worker_client
-                    )
+                    try:
+                        pt, is_offline, g_warn = _geocode_with_offline_fallback(
+                            ep_item.query.strip(), safe_geocoder_url, worker_client
+                        )
+                    except FuelError as exc:
+                        raise EvRouteError(str(exc), code="GEOCODE_FAILED") from exc
+                    return ep_item, pt, is_offline, g_warn
 
             with ThreadPoolExecutor(max_workers=min(4, len(uncached_eps))) as pool:
-                for ep_item, pt in pool.map(_fetch_one, uncached_eps):
+                for ep_item, pt, is_offline, g_warn in pool.map(_fetch_one, uncached_eps):
+                    if g_warn is not None:
+                        warnings.append(g_warn)
                     raw_q = ep_item.query.strip()
                     safe_pt = (
                         GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
@@ -1039,21 +1050,28 @@ def run_ev_route_optimization(
                         else pt
                     )
                     resolved_pts[raw_q] = safe_pt
-                    if not ep_item.skip_geocode_cache:
+                    if not ep_item.skip_geocode_cache and not is_offline:
                         database.save_geocode_cache(raw_q, pt)
         else:
             geo_client = geocoder_http_client or httpx.Client(timeout=15.0)
             try:
                 for ep_item in uncached_eps:
                     raw_q = ep_item.query.strip()
-                    pt = _photon_geocode(raw_q, safe_geocoder_url, geo_client)
+                    try:
+                        pt, is_offline, g_warn = _geocode_with_offline_fallback(
+                            raw_q, safe_geocoder_url, geo_client
+                        )
+                    except FuelError as exc:
+                        raise EvRouteError(str(exc), code="GEOCODE_FAILED") from exc
+                    if g_warn is not None:
+                        warnings.append(g_warn)
                     safe_pt = (
                         GeoPoint(lat=pt.lat, lon=pt.lon, label=ep_item.safe_label)
                         if ep_item.safe_label
                         else pt
                     )
                     resolved_pts[raw_q] = safe_pt
-                    if not ep_item.skip_geocode_cache:
+                    if not ep_item.skip_geocode_cache and not is_offline:
                         database.save_geocode_cache(raw_q, pt)
             finally:
                 if owns_geo:
@@ -1072,6 +1090,8 @@ def run_ev_route_optimization(
         cached_route = database.get_cached_route_with_meta(
             f"valhalla:{safe_valhalla_url}:{coords_key}"
         )
+    used_geodesic_fallback = False
+    valhalla_error_summary: str | None = None
     if cached_route is not None:
         dist_km = cached_route.dist_km
         dur_min = cached_route.dur_min
@@ -1110,17 +1130,39 @@ def run_ev_route_optimization(
                 toll_km=toll_km,
                 toll_roads=toll_roads,
             )
+        except _ValhallaUnavailableError as val_exc:
+            used_geodesic_fallback = True
+            valhalla_error_summary = str(val_exc)
+            try:
+                dist_km, dur_min, polyline = _build_geodesic_fallback_route(all_pts)
+            except FuelError as geo_exc:
+                raise EvRouteError(str(geo_exc), code="UNREACHABLE_ROUTE") from geo_exc
+            has_toll = None
+            toll_km = None
+            toll_roads = []
         finally:
             if owns_val:
                 val_client.close()
 
-    is_public_fossgis = "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
-    osm_attribution = (
-        "Datos de ruta © OpenStreetMap contributors vía Valhalla "
-        "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de)."
-        if is_public_fossgis
-        else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+    is_public_fossgis = (
+        not used_geodesic_fallback and "valhalla1.openstreetmap.de" in safe_valhalla_url.lower()
     )
+    if used_geodesic_fallback:
+        osm_attribution = (
+            "Distancia y duración estimadas geodésicamente (factor carretera 1,22x) al no "
+            "poder contactar Valhalla."
+        )
+        warnings.append(
+            f"Valhalla no disponible ({valhalla_error_summary}); ruta EV estimada por corredor "
+            "geodésico (1,22x) sin cálculo exacto de peajes."
+        )
+    else:
+        osm_attribution = (
+            "Datos de ruta © OpenStreetMap contributors vía Valhalla "
+            "(servidor comunitario FOSSGIS valhalla1.openstreetmap.de)."
+            if is_public_fossgis
+            else "Datos de ruta © OpenStreetMap contributors vía Valhalla."
+        )
     extra_assumptions.append(osm_attribution)
 
     # Comprobar si llega con 0 paradas antes de consultar red de cargadores
@@ -1141,7 +1183,11 @@ def run_ev_route_optimization(
 
     wp_progs = _compute_via_progresses(wp_pts, polyline)
     if arrival_soc_no_stop >= request.margen_llegada_pct:
-        source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+        source_engine = (
+            "geodesic_fallback"
+            if used_geodesic_fallback
+            else ("valhalla_public" if is_public_fossgis else "valhalla")
+        )
         result = optimize_ev_route(
             origin=origin_pt,
             destination=dest_pt,
@@ -1168,7 +1214,7 @@ def run_ev_route_optimization(
             combustion_price_eur_l=cpo_catalog.default_combustion_price_eur_l,
             data_freshness=datetime.now(UTC),
             source=f"local:{source_engine}+no_stop_needed",
-            degraded_mode=False,
+            degraded_mode=used_geodesic_fallback,
             extra_assumptions=extra_assumptions,
             extra_warnings=warnings,
         )
@@ -1188,12 +1234,22 @@ def run_ev_route_optimization(
         )
 
     ev_client = chargers_client or EvChargersClient(db=database)
-    chargers_res = ev_client.fetch_chargers_for_corridor(
-        polyline,
-        corridor_radius_m=request.corridor_radius_m,
-        min_power_kw=50,
-        offline=offline,
-    )
+    try:
+        chargers_res = ev_client.fetch_chargers_for_corridor(
+            polyline,
+            corridor_radius_m=request.corridor_radius_m,
+            min_power_kw=50,
+            offline=offline,
+        )
+    except EvRouteError as exc:
+        if exc.code != "EV_CHARGERS_UNAVAILABLE":
+            raise
+        chargers_res = EvChargersFetchResult(
+            chargers=[],
+            source="unavailable",
+            degraded_mode=True,
+            warnings=[str(exc)],
+        )
     warnings.extend(chargers_res.warnings)
 
     if round_trip:
@@ -1294,7 +1350,101 @@ def run_ev_route_optimization(
             )
 
     warnings.extend(verify_warnings)
-    source_engine = "valhalla_public" if is_public_fossgis else "valhalla"
+    source_engine = (
+        "geodesic_fallback"
+        if used_geodesic_fallback
+        else ("valhalla_public" if is_public_fossgis else "valhalla")
+    )
+    if not chargers_res.chargers:
+        home_price = cpo_catalog.default_home_electricity_eur_kwh
+        comb_price = cpo_catalog.default_combustion_price_eur_l
+        ev_cost = round_eur(base_trip_kwh * home_price)
+        ev_cost_100 = round_eur(request.consumo_ev_kwh_100km * home_price)
+        comb_liters = ((eff_dist_km / _HUNDRED) * prof.consumo_l_100km).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        comb_cost = round_eur(comb_liters * comb_price)
+        comb_cost_100 = round_eur(prof.consumo_l_100km * comb_price)
+        ev_sav = round_eur(comb_cost - ev_cost)
+        ev_sav_pct = (
+            ((ev_sav / comb_cost) * _HUNDRED).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            if comb_cost > Decimal("0")
+            else Decimal("0.0")
+        )
+        warnings.append(
+            "No hay red de cargadores DC accesible (REVE/OSM no disponibles y sin caché local); "
+            "se devuelve la estimación de energía sin inventar paradas ni precios DC."
+        )
+        result = EvRouteOptimizationResult(
+            origin=origin_pt,
+            destination=dest_pt,
+            via_points=wp_pts,
+            base_distance_km=eff_dist_km,
+            base_duration_min=eff_dur_min,
+            bateria_kwh=request.bateria_kwh,
+            consumo_ev_kwh_100km=request.consumo_ev_kwh_100km,
+            potencia_max_dc_kw=request.potencia_max_dc_kw,
+            soc_inicial_pct=request.soc_inicial_pct,
+            margen_llegada_pct=request.margen_llegada_pct,
+            valor_tiempo_eur_h=request.valor_tiempo_eur_h,
+            round_trip=round_trip,
+            avoid_tolls=request.avoid_tolls,
+            has_toll=has_toll,
+            toll_km=eff_toll_km,
+            toll_roads=toll_roads,
+            stops_required=0,
+            arrival_soc_without_stop_pct=arrival_soc_no_stop,
+            total_trip_duration_min=eff_dur_min,
+            candidate_count=0,
+            best_stop=None,
+            stops=[],
+            planned_stops=[],
+            final_destination_soc_pct=arrival_soc_no_stop,
+            total_energy_added_kwh=Decimal("0.00"),
+            total_charging_min=Decimal("0.0"),
+            total_detour_km=Decimal("0.00"),
+            total_detour_min=Decimal("0.0"),
+            total_charge_cost_eur=Decimal("0.00"),
+            total_net_cost_eur=Decimal("0.00"),
+            combustion_comparison=EvVsCombustionComparison(
+                ev_trip_energy_kwh=base_trip_kwh.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+                ev_home_energy_kwh=base_trip_kwh.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+                ev_home_price_eur_kwh=home_price,
+                ev_home_cost_eur=ev_cost,
+                ev_fast_charge_kwh=Decimal("0.00"),
+                ev_fast_charge_cost_eur=Decimal("0.00"),
+                ev_total_trip_cost_eur=ev_cost,
+                ev_cost_per_100km_eur=ev_cost_100,
+                combustion_fuel_type=prof.carburante,
+                combustion_consumption_l_100km=prof.consumo_l_100km,
+                combustion_price_eur_l=comb_price,
+                combustion_total_liters=comb_liters,
+                combustion_total_trip_cost_eur=comb_cost,
+                combustion_cost_per_100km_eur=comb_cost_100,
+                ev_savings_eur=ev_sav,
+                ev_savings_pct=ev_sav_pct,
+            ),
+            data_freshness=chargers_res.data_freshness,
+            source=f"local:{source_engine}+chargers_unavailable",
+            degraded_mode=True,
+            assumptions=extra_assumptions,
+            warnings=warnings,
+        )
+        assert_no_pii(result.model_dump_json(), context="ev route degraded output")
+        _persist_recent_ev_analysis(database, result)
+        orig_lbl = result.origin.label or "Origen"
+        dest_lbl = result.destination.label or "Destino"
+        return EvRouteOptimizationBundle(
+            result=result,
+            scenario_label=(
+                f"EV: {orig_lbl} ↔ {dest_lbl} (ida y vuelta, degradado)"
+                if round_trip
+                else f"EV: {orig_lbl} → {dest_lbl} (degradado)"
+            ),
+            all_candidates=[],
+            qr_unicode=None,
+        )
+
     result = optimize_ev_route(
         origin=origin_pt,
         destination=dest_pt,
@@ -1321,7 +1471,7 @@ def run_ev_route_optimization(
         combustion_price_eur_l=cpo_catalog.default_combustion_price_eur_l,
         data_freshness=chargers_res.data_freshness,
         source=f"local:{source_engine}+{chargers_res.source}",
-        degraded_mode=chargers_res.degraded_mode,
+        degraded_mode=chargers_res.degraded_mode or used_geodesic_fallback,
         extra_assumptions=extra_assumptions,
         extra_warnings=warnings,
     )

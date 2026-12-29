@@ -2,6 +2,17 @@
 
 Todos los cambios relevantes del monorepo `peseta` (`peseta-core`, `peseta`, `peseta-server`) se documentan aquí.
 
+## [0.8.0] — 2026-12-29
+
+### Añadido
+- **TUI de marca (`peseta-dark` / `peseta-light`) y capturas SVG en README:** 7 pestañas renovadas con tarjetas KPI, gráficas Unicode, paleta de comandos `Ctrl+K`, soporte de `gas calefaccion`, simulador EV/solar en `luz --csv`, `--pasando-por` y `seguros franquicia`.
+- **Agent Skill oficial (`SKILL.md` + `peseta skill`) y ergonomía *open-weight* MCP:** instalación en un paso (`agents`/`claude`/`codex`/`opencode`/`gemini`), `tools/list` reducido a `~16,2 KB` con `19/19` tools anotadas y `0` `$defs`/`$ref`/`anyOf`/`oneOf`/`allOf`, validado en 4 rondas ciegas con `helium low`.
+- **Escudo PII *fail-closed*, `peseta redactar` y modelos locales en Hugging Face:** redacción local en capa texto e imagen/PDF escaneado (`+4 px`, filtro QR solo CNMC, EXIF limpio), carga *lazy* de `OnnxPiiMasker` y publicación verificada de [`FABIOLO222/peseta-pii-ner`](https://huggingface.co/FABIOLO222/peseta-pii-ner) (`beto-int8` ONNX: `100 %` recall, `95,43 %` F1, `0,00 %` fugas verbatim) y [`FABIOLO222/peseta-extract`](https://huggingface.co/FABIOLO222/peseta-extract) (`0.5B v2 Q4_K_M` por defecto, `~512–577 MB` RAM en perfil `low-ram-nommap`, `4/6` PDFs reales OOD + `1.5B v2 Q8_0` opcional).
+- **Resiliencia verificada en *sandboxes* sin DNS / airgap (`v0.7.4` QA):** nuevo valor de catálogo aditivo `cnmc_mirror` (luz, gas, calefacción y 3 esquemas JSON), procedencia fiel de caché espejo para CNMC, REE PVPC (`sqlite_stale:mirror:github_pvpc_snapshot`) y BdE (`bde_mirror`), degradación EV elegante sin cargadores DC (`local:geodesic_fallback+chargers_unavailable`), aviso en `ruta cerca --verificar-desvio` ante Valhalla caído, `openWorldHint: true` y `status="degraded"` en `simulate_mortgage_prepayment`, clasificación exacta de los 52 prefijos postales (`28013` → `peninsula`), aviso Art. 22.3 LCS en `oposicion-subida` fuera de plazo, sugerencia por prefijo (`--zona` → `--zona-climatica`) y hint de ferry + `peseta ruta cerca`. Validado en 3 rondas ciegas (`0 P0 / 0 P1 / 0 P2`) y suite `tests/unit/test_v074_sandbox_dns_hardening.py` (`73` tests).
+
+### Cambiado
+- **Estabilidad, rendimiento y empaquetado:** estabilización de `test_corridor_spatial_grid_parity_and_speed` (mediana de 3 pasadas), `0` dependencias ML en los paquetes base, `0` binarios versionados en Git, `0` CVEs y bump integral a `0.8.0` (`peseta-core>=0.8.0,<0.9.0`, `uv.lock`, `docs/RELEASE_NOTES_v0.8.0.md`).
+
 ## [0.7.3] — 2026-12-28
 
 ### Añadido

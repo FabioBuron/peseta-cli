@@ -26,6 +26,7 @@ class McpToolResponse(BaseModel, Generic[T]):
     warnings: list[str] = Field(default_factory=list)
     status: McpResponseStatus = "ok"
     agent_summary: str | None = None
+    facts: dict[str, Any] | None = None
     detail_level: McpDetailLevel | None = None
     error: dict[str, Any] | None = None
 
@@ -44,7 +45,7 @@ class McpToolResponse(BaseModel, Generic[T]):
         parsed = json.loads(serialized)
         assert isinstance(parsed, dict)
         if exclude_none:
-            for key in ("agent_summary", "detail_level", "error", "data_freshness"):
+            for key in ("agent_summary", "facts", "detail_level", "error", "data_freshness"):
                 if parsed.get(key) is None:
                     parsed.pop(key, None)
         return parsed
