@@ -408,9 +408,20 @@ def run_gas_simulation(
         if cached is not None:
             snap_id, cached_src, cached_at, raw_json = cached
             active_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw_json)
-            norm_gas_src: GasCatalogSource = "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
-            source_label = f"sqlite:{norm_gas_src}:{snap_id}"
-            catalog_source = norm_gas_src
+            if cached_src == "cnmc_mirror":
+                source_label = f"sqlite:mirror:github_cnmc_snapshot:{snap_id}"
+                catalog_source = "cnmc_mirror"
+                degraded_mode = True
+                extra_warnings.append(
+                    f"Modo offline: usando snapshot espejo diario CNMC de GitHub ({snap_id}) "
+                    "en caché local."
+                )
+            else:
+                norm_gas_src: GasCatalogSource = (
+                    "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
+                )
+                source_label = f"sqlite:{norm_gas_src}:{snap_id}"
+                catalog_source = norm_gas_src
             updated_dt = cached_at
     else:
         from peseta_cli.clients.cnmc import CnmcPublicClient
@@ -732,15 +743,31 @@ def run_heating_comparison(
             if g_cached is not None:
                 snap_id, c_src, c_at, raw = g_cached
                 gas_tariffs = TypeAdapter(list[GasTariff]).validate_json(raw)
-                gas_src = "cnmc_live" if c_src == "cnmc_live" else "vps_lkg"
-                source_parts = [f"gas:sqlite:{gas_src}:{snap_id}"]
+                if c_src == "cnmc_mirror":
+                    gas_src = "cnmc_mirror"
+                    source_parts = [f"gas:sqlite:mirror:github_cnmc_snapshot:{snap_id}"]
+                    degraded_mode = True
+                    extra_warnings.append(
+                        f"Modo offline: usando snapshot espejo diario CNMC gas ({snap_id})."
+                    )
+                else:
+                    gas_src = "cnmc_live" if c_src == "cnmc_live" else "vps_lkg"
+                    source_parts = [f"gas:sqlite:{gas_src}:{snap_id}"]
                 freshness = c_at
             e_cached = database.get_stale_catalog_cache("electricity")
             if e_cached is not None:
                 snap_e, c_esrc, c_eat, eraw = e_cached
                 elec_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(eraw)
-                elec_src = "cnmc_live" if c_esrc == "cnmc_live" else "vps_lkg"
-                elec_part = f"elec:sqlite:{elec_src}:{snap_e}"
+                if c_esrc == "cnmc_mirror":
+                    elec_src = "cnmc_mirror"
+                    elec_part = f"elec:sqlite:mirror:github_cnmc_snapshot:{snap_e}"
+                    degraded_mode = True
+                    extra_warnings.append(
+                        f"Modo offline: usando snapshot espejo diario CNMC luz ({snap_e})."
+                    )
+                else:
+                    elec_src = "cnmc_live" if c_esrc == "cnmc_live" else "vps_lkg"
+                    elec_part = f"elec:sqlite:{elec_src}:{snap_e}"
                 freshness = c_eat or freshness
         else:
             from peseta_cli.clients.cnmc import CnmcPublicClient

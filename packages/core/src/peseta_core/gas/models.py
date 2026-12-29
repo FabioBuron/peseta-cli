@@ -11,7 +11,7 @@ from peseta_core.fiscal.rules import Territory
 
 GasTariffType = Literal["TUR", "FREE_MARKET"]
 GasPricingMode = Literal["tur", "fija", "indexada"]
-GasCatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
+GasCatalogSource = Literal["cnmc_live", "cnmc_mirror", "vps_lkg", "curated_fallback", "demo"]
 
 DEFAULT_PCS_KWH_PER_M3 = Decimal("11.70")
 _DECIMAL_ZERO = Decimal("0")

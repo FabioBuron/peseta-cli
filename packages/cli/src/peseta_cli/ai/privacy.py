@@ -14,7 +14,8 @@ from peseta_core.privacy import assert_no_pii, redact_pii
 NerEntityType = Literal["PERSONA", "DIRECCION"]
 
 _EXISTING_PLACEHOLDER_RE = re.compile(
-    r"\[(?:IBAN|CUPS|EMAIL|DNI_NIE|CIF|MATRICULA|TELEFONO|PERSONA|DIRECCION)_\d+\]"
+    r"\[(?:IBAN|CUPS|EMAIL|DNI_NIE|CIF|MATRICULA|TELEFONO|TARJETA|CONTRATO|"
+    r"TITULAR|PERSONA|DIRECCION|ORGANIZACION_PERSONAL)_\d+\]"
 )
 _SPANISH_SPACY_CANDIDATES = ("es_core_news_md", "es_core_news_lg", "es_core_news_sm")
 _STREET_HINT_RE = re.compile(

@@ -37,6 +37,13 @@
           "title": "Panel",
           "type": "string"
         },
+        "subcommands": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Subcommands",
+          "type": "array"
+        },
         "summary": {
           "title": "Summary",
           "type": "string"
@@ -210,6 +217,13 @@
           "default": "1.0",
           "title": "Schema Version",
           "type": "string"
+        },
+        "subcommands": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Subcommands",
+          "type": "array"
         },
         "summary": {
           "title": "Summary",

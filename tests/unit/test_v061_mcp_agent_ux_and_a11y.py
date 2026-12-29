@@ -71,6 +71,7 @@ _NET_RO_TOOLS = frozenset(
         "find_nearby_fuel",
         "optimize_ev_route",
         "optimize_telco_bundle",
+        "simulate_mortgage_prepayment",
         "compare_mortgage_switch",
     }
 )
@@ -78,7 +79,6 @@ _LOCAL_RO_TOOLS = frozenset(
     {
         "get_user_profile",
         "analyze_mortgage_bonuses",
-        "simulate_mortgage_prepayment",
         "audit_insurance_policies",
         "compare_insurance_renewals",
         "generate_cancellation_letter",
@@ -296,7 +296,7 @@ def test_guided_elicitation_and_non_looping_profile(
     )
     assert r_partial["status"] == "needs_input"
     g_partial = GuidancePayload.model_validate(r_partial["data"])
-    assert "origin" not in g_partial.already_known
+    assert g_partial.already_known.get("origin") == "Palencia"
     assert g_partial.already_known["avoid_tolls"] is True
     assert g_partial.already_known["tank_capacity_l"] == 40.0
     assert {m.field for m in g_partial.missing_fields} == {"fuel_type", "initial_fuel_pct"}

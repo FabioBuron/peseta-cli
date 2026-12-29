@@ -62,6 +62,7 @@ from peseta_cli.mcp.guidance import (
 from peseta_cli.mcp.normalize import (
     McpInputValidationError,
     normalize_bono_social,
+    normalize_bool,
     normalize_brand_discounts,
     normalize_brands,
     normalize_decimal,
@@ -80,8 +81,9 @@ _MCP_INSTRUCTIONS = (
     "Servidor MCP peseta (local-first, España, cero PII). Reglas:\n"
     "1. Pasa enlaces maps.app.goo.gl / Google Maps directos a las tools de ruta "
     "(sanitización y anti-SSRF locales).\n"
-    "2. No inventes tarifas ni precios; informa siempre source, degraded_mode y warnings.\n"
-    "3. Nunca pidas DNI/NIE, IBAN, CUPS ni dirección postal exacta (en rutas basta ciudad o CP).\n"
+    "2. No inventes tarifas ni precios; lee agent_summary y facts sin hacer cuentas "
+    "mentales e informa source, degraded_mode y warnings (separa anual vs por ruta).\n"
+    "3. Nunca pidas DNI/NIE, IBAN, CUPS ni dirección postal exacta (basta ciudad o CP).\n"
     "4. Ante status='needs_input' o 'needs_confirmation', haz solo questions_for_user sin "
     "repreguntar already_known y usa next_call_hint (profile_mode: use_saved, always, new)."
 )
@@ -123,6 +125,14 @@ def _sanitize_maps_place_label(raw: str | None, *, fallback: str) -> str:
         return fallback
     cleaned = raw.strip()
     if _STREET_LIKE_RE.search(cleaned):
+        if "," in cleaned:
+            tail = cleaned.rsplit(",", maxsplit=1)[-1].strip()
+            if (
+                2 <= len(tail) <= 50
+                and not _STREET_LIKE_RE.search(tail)
+                and not any(ch.isdigit() for ch in tail)
+            ):
+                return tail
         return fallback
     if len(cleaned) > 60:
         return fallback
@@ -595,6 +605,17 @@ def simulate_electricity_20td(
     out = bundle.output
     data_out, assumptions, warnings = compact_electricity(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    elec_sim_facts: dict[str, Any] = {
+        "territory": out.territory,
+        "cups_masked": out.cups_masked,
+        "degraded_mode": out.degraded_mode,
+    }
+    if out.best_simulation is not None:
+        elec_sim_facts["best_offer_annual_eur"] = str(out.best_simulation.annualized_eur)
+        if out.report.baseline_annualized_eur is not None:
+            elec_sim_facts["annual_savings_eur"] = str(
+                out.report.baseline_annualized_eur - out.best_simulation.annualized_eur
+            )
     return McpToolResponse[ElectricitySimulationOutput](
         data=data_out,
         data_freshness=out.data_freshness,
@@ -605,6 +626,7 @@ def simulate_electricity_20td(
         warnings=warnings,
         status=status,
         agent_summary=summarize_electricity(out),
+        facts=elec_sim_facts,
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -787,6 +809,31 @@ def analyze_electricity_csv(
     out = bundle.output
     data_out, assumptions, warnings = compact_electricity(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    elec_facts: dict[str, Any] = {
+        "territory": out.territory,
+        "cups_masked": out.cups_masked,
+        "degraded_mode": out.degraded_mode,
+    }
+    if out.best_simulation is not None:
+        elec_facts["best_offer_annual_eur"] = str(out.best_simulation.annualized_eur)
+        if out.report.baseline_annualized_eur is not None:
+            elec_facts["annual_savings_eur"] = str(
+                out.report.baseline_annualized_eur - out.best_simulation.annualized_eur
+            )
+    if out.ev_charging_simulation is not None:
+        elec_facts["ev_annual_home_charging_eur"] = str(
+            out.ev_charging_simulation.annual_home_charging_eur
+        )
+        elec_facts["ev_annual_savings_vs_public_eur"] = str(
+            out.ev_charging_simulation.annual_savings_vs_public_eur
+        )
+        elec_facts["ev_annual_savings_vs_gasoline_eur"] = str(
+            out.ev_charging_simulation.annual_savings_vs_gasoline_eur
+        )
+    if out.solar_simulation is not None:
+        elec_facts["solar_annual_savings_eur"] = str(out.solar_simulation.annual_savings_eur)
+        if out.solar_simulation.payback_years is not None:
+            elec_facts["solar_payback_years"] = str(out.solar_simulation.payback_years)
     return McpToolResponse[ElectricitySimulationOutput](
         data=data_out,
         data_freshness=out.data_freshness,
@@ -797,6 +844,7 @@ def analyze_electricity_csv(
         warnings=warnings,
         status=status,
         agent_summary=summarize_electricity(out),
+        facts=elec_facts,
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -1068,6 +1116,58 @@ def optimize_fuel_route(
                     next_call_hint=NextCallHint(tool="optimize_fuel_route", arguments=hint_v),
                 )
 
+    inferred_tank_from_liters = False
+    if not demo and int_init_pct is not None and dec_tank is None:
+        if dec_liters is not None:
+            dec_tank = dec_liters
+            inferred_tank_from_liters = True
+        else:
+            from peseta_cli.services.profile import show_profile
+
+            saved_tank = show_profile().profile.deposito_litros if use_profile else None
+            if saved_tank is None:
+                hint_tank: dict[str, Any] = {
+                    "fuel_type": normalized_fuel,
+                    "initial_fuel_pct": int_init_pct,
+                    "tank_capacity_l": "<litros_deposito>",
+                }
+                if eff_url is not None:
+                    hint_tank["maps_url"] = "<enlace_maps_recibido>"
+                else:
+                    if eff_origin:
+                        hint_tank["origin"] = eff_origin
+                    if eff_dest:
+                        hint_tank["destination"] = eff_dest
+                if dec_cons is not None:
+                    hint_tank["consumption_l_per_100km"] = float(dec_cons)
+                if avoid_tolls is not None:
+                    hint_tank["avoid_tolls"] = avoid_tolls
+                return build_guidance_response(
+                    status="needs_input",
+                    agent_summary=(
+                        "Falta tank_capacity_l para calcular los litros exactos a partir de "
+                        "initial_fuel_pct."
+                    ),
+                    already_known={
+                        k: v
+                        for k, v in hint_tank.items()
+                        if k != "tank_capacity_l" and v is not None
+                    },
+                    missing_fields=[
+                        MissingFieldSpec(
+                            field="tank_capacity_l",
+                            label="Capacidad del depósito (L)",
+                            required=True,
+                            suggested_default=50,
+                        )
+                    ],
+                    questions_for_user=[
+                        "¿Cuántos litros tiene el depósito de tu coche? (por ejemplo, 45 o 50 L)."
+                    ],
+                    never_ask_for=["dirección exacta", "DNI/NIF", "matrícula"],
+                    next_call_hint=NextCallHint(tool="optimize_fuel_route", arguments=hint_tank),
+                )
+
     try:
         bundle = run_fuel_optimization(
             demo=demo,
@@ -1110,7 +1210,35 @@ def optimize_fuel_route(
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_fuel_route(res, detail_level=dl)
+    if inferred_tank_from_liters:
+        assumptions.append(
+            "Capacidad del depósito inferida desde liters al indicar initial_fuel_pct."
+        )
+    if demo and any(
+        val is not None
+        for val in (origin, destination, maps_url, fuel_type, liters, consumption_l_per_100km)
+    ):
+        warnings.append(
+            "Modo demo activo: se usan datos de ejemplo; omite demo=True para usar tus cifras."
+        )
     status: Literal["ok", "degraded"] = "degraded" if res.degraded_mode else "ok"
+    route_facts: dict[str, Any] = {
+        "distance_km": str(res.base_distance_km),
+        "duration_min": str(res.base_duration_min),
+        "has_toll": res.has_toll,
+        "avoid_tolls": res.avoid_tolls,
+        "degraded_mode": res.degraded_mode,
+        "per_trip_savings_eur": (
+            str(res.total_estimated_savings_eur)
+            if res.total_estimated_savings_eur is not None
+            else None
+        ),
+        "estimated_trip_liters": (
+            str(res.estimated_trip_liters) if res.estimated_trip_liters is not None else None
+        ),
+        "best_station": res.best_stop.rotulo if res.best_stop is not None else None,
+        "best_price_eur_l": str(res.best_stop.price_eur_l) if res.best_stop is not None else None,
+    }
     return McpToolResponse[FuelRouteOptimizationResult](
         data=data_out,
         data_freshness=res.data_freshness,
@@ -1121,6 +1249,7 @@ def optimize_fuel_route(
         warnings=warnings,
         status=status,
         agent_summary=summarize_fuel_route(res),
+        facts={k: v for k, v in route_facts.items() if v is not None},
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -1271,7 +1400,31 @@ def find_nearby_fuel(
         )
     res = bundle.result
     data_out, assumptions, warnings = compact_nearby_fuel(res, detail_level=dl)
+    if demo and any(
+        val is not None
+        for val in (
+            location,
+            maps_url,
+            fuel_type,
+            liters,
+            consumption_l_per_100km,
+            brand_discounts,
+        )
+    ):
+        warnings.append(
+            "Modo demo activo: se usan datos de ejemplo; omite demo=True para usar tus cifras."
+        )
     status: Literal["ok", "degraded"] = "degraded" if res.degraded_mode else "ok"
+    nearby_facts: dict[str, Any] = {
+        "fuel_type": res.fuel_type,
+        "candidate_count": res.candidate_count,
+        "best_station": res.best_stop.rotulo if res.best_stop is not None else None,
+        "best_price_eur_l": str(res.best_stop.price_eur_l) if res.best_stop is not None else None,
+        "per_fill_savings_eur": (
+            str(res.best_stop.estimated_savings_eur) if res.best_stop is not None else None
+        ),
+        "degraded_mode": res.degraded_mode,
+    }
     return McpToolResponse[NearbyFuelResult](
         data=data_out,
         data_freshness=res.data_freshness,
@@ -1282,6 +1435,7 @@ def find_nearby_fuel(
         warnings=warnings,
         status=status,
         agent_summary=summarize_nearby_fuel(res),
+        facts={k: v for k, v in nearby_facts.items() if v is not None},
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -1731,6 +1885,17 @@ def simulate_gas_tur(
     out = bundle.output
     data_out, assumptions, warnings = compact_gas(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    gas_facts: dict[str, Any] = {
+        "territory": out.territory,
+        "inferred_toll": out.inferred_toll,
+        "degraded_mode": out.degraded_mode,
+    }
+    if out.best_simulation is not None:
+        gas_facts["best_offer_annual_eur"] = str(out.best_simulation.annualized_eur)
+        if out.baseline_annualized_eur is not None:
+            gas_facts["annual_savings_eur"] = str(
+                out.baseline_annualized_eur - out.best_simulation.annualized_eur
+            )
     return McpToolResponse[GasSimulationOutput](
         data=data_out,
         data_freshness=out.data_freshness,
@@ -1741,6 +1906,7 @@ def simulate_gas_tur(
         warnings=warnings,
         status=status,
         agent_summary=summarize_gas(out),
+        facts=gas_facts,
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -1857,6 +2023,16 @@ def compare_heating_systems(
     )
     data_out, assumptions, warnings = compact_heating(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    heating_facts: dict[str, Any] = {
+        "cheapest_system": out.cheapest_system.system_id,
+        "cheapest_annual_eur": str(out.cheapest_system.total_annual_eur),
+        "climate_zone": out.climate_zone,
+        "degraded_mode": out.degraded_mode,
+    }
+    if out.payback is not None:
+        heating_facts["annual_savings_eur"] = str(out.payback.annual_savings_eur)
+        if out.payback.payback_years is not None:
+            heating_facts["payback_years"] = str(out.payback.payback_years)
     if dl == "compact":
         return McpToolResponse[dict[str, Any]](
             data=compact_heating_payload(data_out),
@@ -1868,6 +2044,7 @@ def compare_heating_systems(
             warnings=warnings,
             status=status,
             agent_summary=summarize_heating(out),
+            facts=heating_facts,
             detail_level=dl,
         ).to_safe_dict(exclude_none=True)
     return McpToolResponse[HeatingComparisonOutput](
@@ -1880,6 +2057,7 @@ def compare_heating_systems(
         warnings=warnings,
         status=status,
         agent_summary=summarize_heating(out),
+        facts=heating_facts,
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -2078,6 +2256,24 @@ def optimize_telco_bundle(
     )
     data_out, assumptions, warnings = compact_telco(out, detail_level=dl)
     status: Literal["ok", "degraded"] = "degraded" if out.degraded_mode else "ok"
+    telco_facts: dict[str, Any] = {
+        "best_operators": list(out.best_overall.operators),
+        "best_monthly_eur": str(out.best_overall.definitive_monthly_eur),
+        "annual_savings_eur": (
+            str(out.annual_savings_eur) if out.annual_savings_eur is not None else None
+        ),
+        "catalog_source": out.catalog_source,
+        "degraded_mode": out.degraded_mode,
+    }
+    if out.commitment_analysis is not None:
+        ca = out.commitment_analysis
+        telco_facts["recommendation"] = ca.recommendation
+        telco_facts["break_even_months"] = (
+            str(ca.break_even_months) if ca.break_even_months is not None else None
+        )
+        telco_facts["net_advantage_switch_now_vs_wait_eur"] = str(
+            ca.net_advantage_switch_now_vs_wait_eur
+        )
     return McpToolResponse[TelcoOptimizationOutput](
         data=data_out,
         data_freshness=out.catalog_updated_at,
@@ -2088,6 +2284,7 @@ def optimize_telco_bundle(
         warnings=warnings,
         status=status,
         agent_summary=summarize_telco(out),
+        facts={k: v for k, v in telco_facts.items() if v is not None},
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -2198,6 +2395,12 @@ def analyze_insurance_deductible(
         vehicle_market_value_eur=dec_val,
     )
     data_out, assumptions, warnings = compact_insurance_deductible(res, detail_level=dl)
+    ded_facts: dict[str, Any] = {
+        "annual_savings_deductible_eur": str(res.annual_savings_deductible_vs_comprehensive_eur),
+        "annual_savings_third_party_eur": str(res.annual_savings_third_party_vs_comprehensive_eur),
+        "break_even_months": res.break_even_months_no_claim,
+        "high_premium_to_value_alert": res.high_premium_to_value_alert,
+    }
     return McpToolResponse[InsuranceDeductibleAnalysisResult](
         data=data_out,
         data_freshness=datetime.now(UTC),
@@ -2208,6 +2411,7 @@ def analyze_insurance_deductible(
         warnings=warnings,
         status="ok",
         agent_summary=summarize_insurance_deductible(res),
+        facts={k: v for k, v in ded_facts.items() if v is not None},
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -2388,8 +2592,10 @@ def generate_cancellation_letter(
             "verifica manualmente el canal oficial de notificaciones antes de enviar el escrito."
         )
     warnings = clean_mcp_texts([*result.warnings, *extra_warnings])
+    cleaned_checklist = clean_mcp_texts(list(result.checklist))
+    data_out = result.model_copy(update={"warnings": warnings, "checklist": cleaned_checklist})
     return McpToolResponse[CancellationLetterResult](
-        data=result,
+        data=data_out,
         data_freshness=datetime.now(UTC),
         source="demo.json" if demo else "local:art22_lcs",
         degraded_mode=False,
@@ -2603,6 +2809,12 @@ def generate_executive_report(
         warnings=warnings,
         status="ok",
         agent_summary=summarize_report(report),
+        facts={
+            "annual_savings_eur": str(report.total_annual_savings_eur),
+            "per_trip_savings_eur": str(report.fuel_route_savings_eur),
+            "included_verticals": list(report.included_verticals),
+            "is_partial": report.is_partial,
+        },
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -2891,6 +3103,13 @@ def simulate_mortgage_prepayment(
     )
     assumptions = clean_mcp_texts(list(res.assumptions), limit=2 if dl == "compact" else None)
     warnings = clean_mcp_texts(list(res.warnings), limit=4 if dl == "compact" else None)
+    if demo and any(
+        val is not None
+        for val in (capital_pendiente_eur, tin_pct, plazo_meses, importe_amortizar_eur)
+    ):
+        warnings.append(
+            "Modo demo activo: se usan datos de ejemplo; omite demo=True para usar tus cifras."
+        )
     data_out = res.model_copy(update={"assumptions": assumptions, "warnings": warnings})
     return McpToolResponse[MortgagePrepaymentResult](
         data=data_out,
@@ -2900,8 +3119,15 @@ def simulate_mortgage_prepayment(
         taxes_included=True,
         assumptions=assumptions,
         warnings=warnings,
-        status="ok",
+        status="degraded" if res.degraded_mode else "ok",
         agent_summary=summarize_mortgage_prepayment(res),
+        facts={
+            "recommended_action": res.recommended_action,
+            "annual_savings_eur": str(res.estimated_annual_savings_eur),
+            "reduce_term_net_savings_eur": str(res.reduce_term.net_savings_eur),
+            "reduce_term_months_saved": res.reduce_term.months_saved,
+            "reduce_payment_net_savings_eur": str(res.reduce_payment.net_savings_eur),
+        },
         detail_level=dl,
     ).to_safe_dict(exclude_none=True)
 
@@ -3070,13 +3296,194 @@ def compare_mortgage_switch(
     ).to_safe_dict(exclude_none=True)
 
 
+_MCP_PARAM_ALIASES: dict[str, str] = {
+    "territory": "territorio",
+    "territorio": "territory",
+    "fuel": "fuel_type",
+    "carburante": "fuel_type",
+    "litros": "liters",
+    "consumo": "consumption_l_per_100km",
+    "avoid_toll": "avoid_tolls",
+    "descuentos": "brand_discounts",
+    "discounts": "brand_discounts",
+    "aislamiento": "insulation",
+    "sistema_actual": "current_system",
+    "zona_climatica": "climate_zone",
+}
+
+_TOOL_COERCION_META: dict[str, dict[str, Any]] = {}
+
+
+def _is_bool_annotation(annotation: Any) -> bool:
+    import types
+    from typing import Union, get_args, get_origin
+
+    if annotation is bool:
+        return True
+    if get_origin(annotation) in (Union, types.UnionType):
+        non_none = [a for a in get_args(annotation) if a is not type(None)]
+        return len(non_none) == 1 and non_none[0] is bool
+    if isinstance(annotation, str):
+        stripped = annotation.replace(" ", "")
+        return stripped in {"bool", "bool|None", "None|bool"}
+    return False
+
+
+def _is_str_only_annotation(annotation: Any) -> bool:
+    import types
+    from typing import Union, get_args, get_origin
+
+    if annotation is str:
+        return True
+    if get_origin(annotation) in (Union, types.UnionType):
+        non_none = [a for a in get_args(annotation) if a is not type(None)]
+        return bool(non_none) and all(a is str for a in non_none)
+    if isinstance(annotation, str):
+        stripped = annotation.replace(" ", "")
+        return stripped in {"str", "str|None", "None|str"}
+    return False
+
+
+def _json_error_tool_result(payload: dict[str, Any]) -> ToolResult:
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return ToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+
 class _CompactFunctionTool(FunctionTool):
-    """Omite title autogenerado y _meta vacío de FastMCP para ahorrar contexto."""
+    """Omite title/_meta, emite esquemas escalares y normaliza entradas open-weight sin trazas."""
 
     def to_mcp_tool(self, **overrides: Any) -> Any:
         overrides.setdefault("title", None)
         overrides.setdefault("_meta", None)
         return super().to_mcp_tool(**overrides)
+
+    async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        import difflib
+
+        from pydantic import ValidationError
+
+        meta = _TOOL_COERCION_META.get(self.name)
+        if not meta:
+            return await super().run(arguments)
+
+        sig_params: dict[str, inspect.Parameter] = meta["sig_params"]
+        bool_params: set[str] = meta["bool_params"]
+        discount_params: set[str] = meta["discount_params"]
+        non_str_params: set[str] = meta["non_str_params"]
+        expected_fields = sorted(sig_params.keys())
+
+        raw_args = dict(arguments or {})
+        cleaned: dict[str, Any] = {}
+        for key, value in raw_args.items():
+            target = key
+            if target not in sig_params:
+                alias = _MCP_PARAM_ALIASES.get(key.lower())
+                if alias and alias in sig_params and alias not in raw_args and alias not in cleaned:
+                    target = alias
+            cleaned[target] = value
+
+        unknown = sorted(k for k in cleaned if k not in sig_params)
+        if unknown:
+            suggestions: dict[str, str] = {}
+            for bad in unknown:
+                match = difflib.get_close_matches(bad, expected_fields, n=1, cutoff=0.55)
+                if match:
+                    suggestions[bad] = match[0]
+            hint = (
+                f"Campos esperados: {', '.join(expected_fields)}."
+                if expected_fields
+                else "Esta tool no acepta argumentos."
+            )
+            if suggestions:
+                sug_txt = ", ".join(f"{k}->{v}" for k, v in suggestions.items())
+                hint = f"¿Quisiste decir {sug_txt}? {hint}"
+            return _json_error_tool_result(
+                build_error_response(
+                    code="INVALID_INPUT",
+                    message=f"Parámetro(s) desconocido(s) en '{self.name}': {', '.join(unknown)}.",
+                    hint=hint,
+                    source=self.name,
+                    details={
+                        "unknown_fields": unknown,
+                        "expected_fields": expected_fields,
+                        **({"suggestions": suggestions} if suggestions else {}),
+                    },
+                )
+            )
+
+        try:
+            for key in list(cleaned.keys()):
+                val = cleaned[key]
+                param = sig_params[key]
+                if key in discount_params and isinstance(val, dict):
+                    cleaned[key] = [f"{bk}:{bv}" for bk, bv in val.items() if str(bk).strip()]
+                    continue
+                if key in bool_params:
+                    norm_b = normalize_bool(val, field=key)
+                    if norm_b is None:
+                        if isinstance(param.default, bool):
+                            cleaned[key] = param.default
+                        else:
+                            cleaned[key] = None
+                    else:
+                        cleaned[key] = norm_b
+                    continue
+                if (
+                    val is None
+                    and param.default is not inspect.Parameter.empty
+                    and param.default is not None
+                ):
+                    cleaned.pop(key, None)
+                    continue
+                if isinstance(val, str) and not val.strip() and key in non_str_params:
+                    if param.default is inspect.Parameter.empty or param.default is None:
+                        cleaned[key] = None
+                    else:
+                        cleaned.pop(key, None)
+        except McpInputValidationError as exc:
+            return _json_error_tool_result(_validation_error_dict(exc))
+
+        try:
+            return await super().run(cleaned)
+        except McpInputValidationError as exc:
+            return _json_error_tool_result(_validation_error_dict(exc))
+        except ValidationError as exc:
+            compact_errs = [
+                {
+                    "field": ".".join(str(p) for p in err.get("loc", ())),
+                    "message": str(err.get("msg", "Valor inválido.")),
+                }
+                for err in exc.errors()
+            ]
+            first_field = compact_errs[0]["field"] if compact_errs else self.name
+            first_msg = compact_errs[0]["message"] if compact_errs else "Valor inválido."
+            return _json_error_tool_result(
+                build_error_response(
+                    code="INVALID_INPUT",
+                    message=f"Entrada inválida en '{first_field}': {first_msg}",
+                    hint=f"Campos esperados: {', '.join(expected_fields)}.",
+                    source=self.name,
+                    details={"expected_fields": expected_fields, "errors": compact_errs},
+                )
+            )
+        except Exception as exc:
+            err_txt = str(exc)
+            if "validation error" in err_txt.lower() and "pydantic" in err_txt.lower():
+                clean_txt = re.sub(
+                    r"\s*For further information visit https?://\S+",
+                    "",
+                    err_txt,
+                ).strip()[:240]
+                return _json_error_tool_result(
+                    build_error_response(
+                        code="INVALID_INPUT",
+                        message=f"Entrada inválida en '{self.name}': {clean_txt}",
+                        hint=f"Campos esperados: {', '.join(expected_fields)}.",
+                        source=self.name,
+                        details={"expected_fields": expected_fields},
+                    )
+                )
+            raise
 
 
 def _register_compact_tool(
@@ -3086,6 +3493,17 @@ def _register_compact_tool(
     annotations: ToolAnnotations,
 ) -> None:
     sig = inspect.signature(fn)
+    bool_params = {name for name, p in sig.parameters.items() if _is_bool_annotation(p.annotation)}
+    discount_params = {name for name in sig.parameters if name == "brand_discounts"}
+    non_str_params = {
+        name for name, p in sig.parameters.items() if not _is_str_only_annotation(p.annotation)
+    }
+    _TOOL_COERCION_META[fn.__name__] = {
+        "sig_params": dict(sig.parameters),
+        "bool_params": bool_params,
+        "discount_params": discount_params,
+        "non_str_params": non_str_params,
+    }
 
     @functools.wraps(fn)
     def _adapter(*args: Any, **kwargs: Any) -> ToolResult:
@@ -3149,7 +3567,7 @@ def _register_compact_tool(
     _adapter.__signature__ = sig.replace(return_annotation=ToolResult)  # type: ignore[attr-defined]
     base_tool = FunctionTool.from_function(_adapter, annotations=annotations, output_schema=None)
     tool = _CompactFunctionTool.model_construct(**base_tool.__dict__)
-    tool.parameters = compact_json_schema(base_tool.parameters)
+    tool.parameters = compact_json_schema(base_tool.parameters, open_weight_scalar_types=True)
     server.add_tool(tool)
 
 
@@ -3285,7 +3703,7 @@ def create_mcp_server() -> FastMCP:
     _register_compact_tool(server, analyze_insurance_deductible, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, generate_cancellation_letter, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, analyze_mortgage_bonuses, annotations=_ANN_LOCAL_RO)
-    _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_LOCAL_RO)
+    _register_compact_tool(server, simulate_mortgage_prepayment, annotations=_ANN_NET_RO)
     _register_compact_tool(server, compare_mortgage_switch, annotations=_ANN_NET_RO)
     _register_compact_tool(server, generate_executive_report, annotations=_ANN_LOCAL_RO)
     _register_compact_tool(server, get_user_profile, annotations=_ANN_LOCAL_RO)

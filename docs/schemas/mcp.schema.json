@@ -72,6 +72,19 @@
       "default": null,
       "title": "Error"
     },
+    "facts": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Facts"
+    },
     "source": {
       "title": "Source",
       "type": "string"

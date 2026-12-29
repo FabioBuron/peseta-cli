@@ -171,6 +171,12 @@ def generate_cancellation_letter(params: CancellationLetterInput) -> Cancellatio
             f"{insurer_notice_iso} (2 meses de preaviso), puedes oponerte igualmente por "
             "incumplimiento del art. 22.3 LCS."
         )
+    elif window_status == "fuera_de_plazo" and params.document_type == "oposicion-subida":
+        warnings.append(
+            f"ATENCIÓN — PLAZO ORDINARIO VENCIDO ({cancel_iso}): aporta fecha de notificación "
+            "(--fecha-aviso) o prueba de que la aseguradora no preavisó antes del "
+            f"{insurer_notice_iso} (art. 22.3 LCS)."
+        )
     elif window_status == "urgente" and params.document_type == "baja":
         warnings.append(
             f"URGENTE: quedan {deadlines.days_until_cancel_deadline} días hasta el vencimiento "

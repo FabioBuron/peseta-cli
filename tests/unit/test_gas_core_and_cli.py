@@ -250,7 +250,7 @@ def test_tui_demo_navigates_four_tabs_including_gas() -> None:
     """Textual app.run_test() navega 1 -> 2 -> 3 -> 4 y renderiza Gas Natural con IEH."""
 
     async def _exercise() -> None:
-        tui = PesetaApp(demo=True)
+        tui = PesetaApp(demo=True, initial_tab="tab-electricity")
         async with tui.run_test(size=(135, 45)) as pilot:
             await pilot.pause()
             tabs = tui.query_one("#main-tabs", TabbedContent)
@@ -260,7 +260,7 @@ def test_tui_demo_navigates_four_tabs_including_gas() -> None:
             await pilot.pause()
             assert tabs.active == "tab-fuel"
 
-            await pilot.press("3")
+            await pilot.press("6")
             await pilot.pause()
             assert tabs.active == "tab-insurance"
 

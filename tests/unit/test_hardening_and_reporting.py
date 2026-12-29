@@ -53,10 +53,11 @@ def test_tui_responsive_layout_help_modal_and_global_summary(
 
             tabs = tui.query_one("#main-tabs", TabbedContent)
             for key, expected_tab in (
-                ("1", "tab-electricity"),
+                ("1", "tab-report"),
                 ("2", "tab-fuel"),
-                ("3", "tab-insurance"),
+                ("3", "tab-electricity"),
                 ("4", "tab-gas"),
+                ("6", "tab-insurance"),
             ):
                 await pilot.press(key)
                 await pilot.pause()

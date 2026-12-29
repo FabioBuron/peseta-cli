@@ -86,7 +86,7 @@ def test_tui_demo_renders_kpis_table_and_handles_navigation() -> None:
     """La TUI Textual arranca en --demo, puebla KPIs + 9 filas y responde a atajos."""
 
     async def _exercise() -> None:
-        tui = PesetaApp(demo=True)
+        tui = PesetaApp(demo=True, initial_tab="tab-electricity")
         async with tui.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
 
@@ -110,7 +110,7 @@ def test_tui_demo_renders_kpis_table_and_handles_navigation() -> None:
             tabs = tui.query_one("#main-tabs", TabbedContent)
             assert tabs.active == "tab-fuel"
 
-            await pilot.press("1")
+            await pilot.press("3")
             assert tabs.active == "tab-electricity"
 
             await pilot.press("q")

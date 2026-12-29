@@ -89,7 +89,8 @@ def test_p2_02_omit_cosmetic_origin_maps_label(
     )
     assert fuel_res["status"] == "needs_input"
     assert fuel_res["data"]["already_known"].get("origin") != "Origen (Maps)"
-    assert "origin" not in fuel_res["data"]["already_known"]
+    assert fuel_res["data"]["already_known"].get("origin") == "Madrid"
+    assert "Calle" not in str(fuel_res["data"]["already_known"])
 
     ev_res = optimize_ev_route(
         maps_url="https://www.google.com/maps/dir/Calle+Mayor+1,+Madrid/Valencia",
@@ -98,7 +99,8 @@ def test_p2_02_omit_cosmetic_origin_maps_label(
     assert ev_res["status"] in ("needs_input", "ok", "degraded")
     if ev_res["status"] == "needs_input":
         assert ev_res["data"]["already_known"].get("origin") != "Origen (Maps)"
-        assert "origin" not in ev_res["data"]["already_known"]
+        assert ev_res["data"]["already_known"].get("origin") == "Madrid"
+        assert "Calle" not in str(ev_res["data"]["already_known"])
 
 
 def test_p2_03_compact_report_markdown_never_longer_than_full() -> None:

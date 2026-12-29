@@ -35,6 +35,7 @@ class CommandIndexEntry(BaseModel):
     name: str
     panel: str
     summary: str
+    subcommands: list[str] = Field(default_factory=list)
     legacy_aliases: list[str] = Field(default_factory=list)
     supports_json: bool = True
 
@@ -81,6 +82,7 @@ class DescribeCommandResponse(BaseModel):
     version: str
     command: str
     panel: str
+    subcommands: list[str] = Field(default_factory=list)
     legacy_aliases: list[str] = Field(default_factory=list)
     summary: str
     description: str
