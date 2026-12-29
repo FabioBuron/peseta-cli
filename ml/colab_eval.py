@@ -298,6 +298,7 @@ def run_hf_batched_eval(
     max_new_tokens: int,
     out_json: Path,
     save_errors: Path | None,
+    extract_only: bool = False,
 ) -> dict[str, Any]:
     """Ejecuta inferencia batched en GPU (transformers/unsloth) y guarda métricas JSON."""
     if save_errors is not None and "test_unseen" in split_path.name.lower():
@@ -306,7 +307,6 @@ def run_hf_batched_eval(
         )
 
     import torch  # type: ignore[import-not-found]
-    from peft import PeftModel  # type: ignore[import-not-found]
     from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore[import-not-found]
 
     rows = [
@@ -314,6 +314,8 @@ def run_hf_batched_eval(
         for line in split_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    if extract_only:
+        rows = [r for r in rows if r.get("task", "extract_invoice") == "extract_invoice"]
     tokenizer = AutoTokenizer.from_pretrained(adapter_path or model_path)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
@@ -330,6 +332,8 @@ def run_hf_batched_eval(
         device_map="auto",
     )
     if adapter_path:
+        from peft import PeftModel  # type: ignore[import-not-found]
+
         model = PeftModel.from_pretrained(model, adapter_path)
     model.eval()
 
@@ -399,6 +403,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-new-tokens", type=int, default=320)
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--save-errors", type=Path, default=None)
+    parser.add_argument(
+        "--extract-only",
+        action="store_true",
+        help="Evalúa solo filas extract_invoice (para extractores puros 135M-360M).",
+    )
     args = parser.parse_args(argv)
     summary = run_hf_batched_eval(
         label=args.label,
@@ -409,6 +418,7 @@ def main(argv: list[str] | None = None) -> None:
         max_new_tokens=args.max_new_tokens,
         out_json=args.out_json,
         save_errors=args.save_errors,
+        extract_only=args.extract_only,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
