@@ -453,7 +453,10 @@ def test_mirror_security_guards_and_ree_cnmc_bde_roundtrips(
             db=db,
             cnmc_client=cnmc_c,
         )
-        assert gas_cached_bundle.output.source == "sqlite_cache:cnmc_live:cnmc-2026-12-28"
+        assert (
+            gas_cached_bundle.output.source
+            == "sqlite_cache:mirror:github_cnmc_snapshot:cnmc-2026-12-28"
+        )
 
         # En DB vacía, gas también cae directamente al espejo GitHub en modo degradado.
         gas_db = LocalDatabase(tmp_path / "gas_mirror.db")

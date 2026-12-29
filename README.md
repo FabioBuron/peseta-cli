@@ -96,6 +96,7 @@ También puedes previsualizar la configuración con `uvx peseta mcp config --tar
 - Caché local y resúmenes anonimizados en `~/.local/share/peseta/peseta.db`.
 - Cero PII persistida: descarte local de `CUPS` y direcciones privadas, sin guardar enlaces crudos de Google Maps, y verificación `assert_no_pii` antes de emitir salidas.
 - Para PDFs sin QR y pólizas existe el extra opcional `peseta[ai]` (`uv tool install "peseta[ai]"` y `python -m spacy download es_core_news_md`), con redacción en dos capas antes de consultar `OLLAMA_HOST` o una API propia.
+- Modelos locales opcionales (Hugging Face, `SHA256SUMS.txt`): [`peseta-pii-ner`](https://huggingface.co/FABIOLO222/peseta-pii-ner) (`beto-int8` ONNX) y [`peseta-extract`](https://huggingface.co/FABIOLO222/peseta-extract) (`0.5B v2 Q4_K_M` + `1.5B v2 Q8_0` opcional) para `peseta redactar --extraer-local`.
 
 ## Documentación y licencia
 

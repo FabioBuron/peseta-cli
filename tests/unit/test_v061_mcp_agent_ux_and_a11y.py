@@ -71,6 +71,7 @@ _NET_RO_TOOLS = frozenset(
         "find_nearby_fuel",
         "optimize_ev_route",
         "optimize_telco_bundle",
+        "simulate_mortgage_prepayment",
         "compare_mortgage_switch",
     }
 )
@@ -78,7 +79,6 @@ _LOCAL_RO_TOOLS = frozenset(
     {
         "get_user_profile",
         "analyze_mortgage_bonuses",
-        "simulate_mortgage_prepayment",
         "audit_insurance_policies",
         "compare_insurance_renewals",
         "generate_cancellation_letter",
