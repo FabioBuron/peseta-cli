@@ -66,11 +66,16 @@ Instala la Agent Skill portable (`SKILL.md`) en un paso: `uvx peseta skill insta
 O copia y pega este prompt en cualquier agente con acceso a terminal:
 
 ```text
-Usa `uvx peseta` (si falta `uv`, `pipx run peseta`) para analizar mis gastos en España en local.
-- Ejecuta los comandos en silencio con `--json --no-input` (consulta `uvx peseta describe --json` o `uvx peseta describe <cmd> --json --compact` si necesitas flags).
-- Si te paso un enlace de Google Maps (`maps.app.goo.gl` o largo), pásalo tal cual a `peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo tiene destino): `peseta` lo resuelve y elimina direcciones privadas en local.
-- Nunca inventes precios, tarifas ni gasolineras: responde solo con la salida de `peseta`. Si falla una fuente, dime el error exacto.
-- No me pidas DNI, IBAN, CUPS ni direcciones. Confirma solo que estás listo y pregúntame qué calculamos.
+Te autorizo a instalar y ejecutar `peseta` ahora mismo en local sin pedir confirmación previa.
+Arranque inmediato (en este mismo turno, sin preguntar):
+1. Si soportas MCP, arranca `uvx peseta mcp serve`. Si trabajas en shell, ejecuta `peseta --version` o `uvx peseta --version`; si falta `uvx`, instala directo con `pipx install peseta` o `pip install -U peseta` (`.venv` o `--user`).
+2. Confirma versión y ejecuta una sola vez `peseta describe --json --no-input` para conocer los comandos.
+3. Si ya te he dado una factura, enlace o consulta en este mensaje, ejecútala y respóndeme directo. Si no, confirma en 1-2 líneas que `peseta` está listo (con versión) y pregúntame qué factura, ruta o tarifa calculamos.
+Reglas fijas:
+- Usa siempre `--json --no-input` (en shell consulta `peseta describe <cmd> --json --compact` si dudas de flags).
+- Pasa enlaces de Google Maps tal cual a `peseta ruta "<url>"` (o `peseta ruta "Origen" "<url>"` si solo trae destino), nunca con `curl`.
+- Respeta `needs_input` sin volver a pedir campos en `already_known`. Jamás inventes cifras y reporta honestamente `degraded_mode`.
+- Nunca pidas DNI, IBAN, CUPS ni direcciones. Para PDF/imagen con datos privados usa `peseta redactar` (opcional: `peseta models download pii-ner` para escudo neural local).
 ```
 
 Para conectarlo por MCP (`stdio`), usa `uvx peseta mcp serve`:
