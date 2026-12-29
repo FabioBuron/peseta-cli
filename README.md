@@ -69,6 +69,7 @@ Instala la Agent Skill portable (`SKILL.md`) en un paso: `uvx peseta skill insta
 O copia y pega este prompt en cualquier agente con acceso a terminal:
 
 ```text
+`peseta` es una herramienta local (CLI/MCP) de ahorro doméstico en España con datos oficiales (MITECO, REE, CNMC): compara luz (PVPC/libre, CSV, carga EV y solar), gas y calefacción, rutas de gasolina/EV, fibra y móvil, seguros y franquicias, hipotecas y anonimización de facturas en local sin filtrar datos privados.
 Te autorizo a instalar y ejecutar `peseta` ahora mismo en local sin pedir confirmación previa.
 Arranque inmediato (en este mismo turno, sin preguntar):
 1. Si soportas MCP, arranca `uvx peseta mcp serve`. Si trabajas en shell, ejecuta `peseta --version` o `uvx peseta --version`; si falta `uvx`, instala directo con `pipx install peseta` o `pip install -U peseta` (`.venv` o `--user`).
