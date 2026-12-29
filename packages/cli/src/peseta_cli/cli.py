@@ -196,10 +196,18 @@ def _localize_click_error(exc: ClickException, *, root_group: TyperGroup) -> tup
 
     if isinstance(exc, NoSuchOption):
         bad_opt = exc.option_name
-        possibilities = list(getattr(exc, "possibilities", None) or [])
-        if not possibilities:
-            candidates = _collect_visible_options(ctx)
-            possibilities = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
+        candidates = _collect_visible_options(ctx)
+        low_bad = bad_opt.lower()
+        prefix_hits = sorted(
+            (c for c in candidates if c.lower().startswith(f"{low_bad}-")),
+            key=len,
+        )
+        if prefix_hits:
+            possibilities = [prefix_hits[0]]
+        else:
+            possibilities = list(getattr(exc, "possibilities", None) or [])
+            if not possibilities:
+                possibilities = difflib.get_close_matches(bad_opt, candidates, n=1, cutoff=0.5)
         msg = f"Opción desconocida: {bad_opt}."
         if possibilities:
             return msg, f"¿Quisiste decir '{possibilities[0]}'?"
@@ -2270,11 +2278,18 @@ def _execute_fuel(
             json_output=json_output,
         )
     except (FuelError, PiiLeakError, ValueError, OSError) as exc:
+        err_text = str(exc)
+        hint = (
+            "Solo se admiten trayectos continuos por carretera (sin ferry entre islas/península); "
+            "para precios locales usa 'peseta ruta cerca \"CIUDAD\"'."
+            if "ferry" in err_text.lower() or "alcanzable por carretera" in err_text.lower()
+            else "Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."
+        )
         _fail(
-            f"Error optimizando carburante en ruta: {exc}",
+            f"Error optimizando carburante en ruta: {err_text}",
             code=1,
             error_code="FUEL_OPTIMIZATION_FAILED",
-            hint=("Comprueba la URL, PESETA_VALHALLA_URL o ORS_API_KEY, o prueba con '--demo'."),
+            hint=hint,
             json_output=json_output,
             details=getattr(exc, "details", None),
             cause=exc,

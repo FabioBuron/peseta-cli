@@ -902,9 +902,20 @@ def run_electricity_simulation(
         if cached_cat is not None:
             snap_id, cached_src, cached_at, raw_lkg_json = cached_cat
             market_tariffs = TypeAdapter(list[ElectricityTariff]).validate_json(raw_lkg_json)
-            norm_cat_src: CatalogSource = "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
-            cnmc_source_label = f"sqlite:{norm_cat_src}:{snap_id}"
-            catalog_source = norm_cat_src
+            if cached_src == "cnmc_mirror":
+                cnmc_source_label = f"sqlite:mirror:github_cnmc_snapshot:{snap_id}"
+                catalog_source = "cnmc_mirror"
+                degraded_mode = True
+                warnings.append(
+                    f"Modo offline: usando snapshot espejo diario CNMC de GitHub ({snap_id}) "
+                    "en caché local."
+                )
+            else:
+                norm_cat_src: CatalogSource = (
+                    "cnmc_live" if cached_src == "cnmc_live" else "vps_lkg"
+                )
+                cnmc_source_label = f"sqlite:{norm_cat_src}:{snap_id}"
+                catalog_source = norm_cat_src
             catalog_updated_at = cached_at
         else:
             cached_lkg = database.get_active_cnmc_lkg()
@@ -945,7 +956,11 @@ def run_electricity_simulation(
         if cnmc_client is None:
             fresh_cnmc = local_cnmc_for_db._load_fresh_electricity(fetch_now)
             if fresh_cnmc is not None:
-                cnmc_prefetched = (fresh_cnmc, [], False)
+                cnmc_prefetched = (
+                    fresh_cnmc,
+                    list(fresh_cnmc.warnings),
+                    fresh_cnmc.degraded_mode,
+                )
             else:
                 need_cnmc_http = True
 
@@ -984,10 +999,20 @@ def run_electricity_simulation(
                 pvpc_fetch.source in {"apidatos.ree.es", "mirror:github_pvpc_snapshot"}
                 and pvpc_fetch.prices
             ):
+                pvpc_fresh_dt = pvpc_fetch.data_freshness or fetch_now
                 database.upsert_pvpc_prices(
                     geo_id,
                     pvpc_fetch.prices,
-                    fetched_at=pvpc_fetch.data_freshness or fetch_now,
+                    fetched_at=pvpc_fresh_dt,
+                )
+                database.save_catalog_cache(
+                    f"pvpc_meta:{geo_id}",
+                    snapshot_id=f"pvpc-{pvpc_fresh_dt.date().isoformat()}",
+                    catalog_source=(
+                        "ree_mirror" if pvpc_fetch.source.startswith("mirror:") else "ree_live"
+                    ),
+                    payload_json="{}",
+                    fetched_at=pvpc_fresh_dt,
                 )
             elif pvpc_fetch.degraded_mode:
                 stale_map = {pt.ts_utc: pt for pt in pvpc_fetch.prices}
@@ -1007,23 +1032,30 @@ def run_electricity_simulation(
 
         if cnmc_client is None and need_cnmc_http:
             if cnmc_res is not None and cnmc_res.tariffs:
-                madrid_day = fetch_now.astimezone(MADRID_TZ).date()
-                snap_id = f"cnmc-{madrid_day.isoformat()}"
+                is_mirror_src = cnmc_res.source.startswith("mirror:")
+                cat_fetched_at = (
+                    cnmc_res.data_freshness
+                    if is_mirror_src and cnmc_res.data_freshness
+                    else fetch_now
+                )
+                if is_mirror_src:
+                    tail_snap = cnmc_res.source.rsplit(":", 1)[-1].strip()
+                    snap_id = tail_snap or f"cnmc-{cat_fetched_at.date().isoformat()}"
+                    stored_cat_src = "cnmc_mirror"
+                else:
+                    madrid_day = fetch_now.astimezone(MADRID_TZ).date()
+                    snap_id = f"cnmc-{madrid_day.isoformat()}"
+                    stored_cat_src = "cnmc_live"
                 if len(cnmc_res.tariffs) >= 5:
                     elec_json = (
                         TypeAdapter(list[ElectricityTariff])
                         .dump_json(cnmc_res.tariffs, exclude_none=True, exclude_defaults=True)
                         .decode("utf-8")
                     )
-                    cat_fetched_at = (
-                        cnmc_res.data_freshness
-                        if cnmc_res.source.startswith("mirror:") and cnmc_res.data_freshness
-                        else fetch_now
-                    )
                     database.save_catalog_cache(
                         "electricity",
                         snapshot_id=snap_id,
-                        catalog_source="cnmc_live",
+                        catalog_source=stored_cat_src,
                         payload_json=elec_json,
                         fetched_at=cat_fetched_at,
                     )

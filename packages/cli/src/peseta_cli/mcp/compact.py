@@ -29,6 +29,8 @@ _CLI_FLAG_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("usa --verificar-desvio", "usa verify_detour=True"),
     ("`--tipo reclamacion-dgsfp`", '`document_type="reclamacion-dgsfp"`'),
     ("--tipo reclamacion-dgsfp", 'document_type="reclamacion-dgsfp"'),
+    ("(--fecha-aviso)", "(notice_date)"),
+    ("--fecha-aviso", "notice_date"),
     ("(--producto)", "(productos)"),
     (
         "--producto 'vida:420:180:0.40' --producto 'hogar:350:220:0.20'",
@@ -475,11 +477,42 @@ def compact_mortgage_switch(
     return trimmed, trimmed.assumptions, trimmed.warnings
 
 
+_REPORT_CLI_TO_MCP: tuple[tuple[str, str], ...] = (
+    (
+        "peseta luz <factura-o-csv>  # o: peseta luz --kwh-p1 100 --kwh-p2 110 --kwh-p3 180",
+        "simulate_electricity_20td / analyze_electricity_csv",
+    ),
+    (
+        "peseta gas <factura-o-qr>   # o: peseta gas --kwh 450 --dias 60",
+        "simulate_gas_tur / compare_heating_systems",
+    ),
+    ('peseta ruta "Origen" "Destino"', "optimize_fuel_route / optimize_ev_route"),
+    ("peseta telco --fibra 600 --moviles 50,100", "optimize_telco_bundle"),
+    (
+        "peseta seguros poliza.pdf --presupuesto oferta.pdf  "
+        "# o: peseta seguros baja --vencimiento 2027-06-30",
+        "audit_insurance_policies / generate_cancellation_letter",
+    ),
+    (
+        "peseta hipoteca bonificaciones --demo  # o: amortizar / cambiar",
+        "analyze_mortgage_bonuses / simulate_mortgage_prepayment / compare_mortgage_switch",
+    ),
+)
+
+
+def _rewrite_report_markdown_for_mcp(markdown: str) -> str:
+    out = markdown
+    for old, new in _REPORT_CLI_TO_MCP:
+        out = out.replace(old, new)
+    return out
+
+
 def compact_report(report: Any, *, detail_level: DetailLevel) -> Any:
     """Devuelve versión compacta o íntegra de ReportJsonOutput respetando su esquema."""
+    mcp_md = _rewrite_report_markdown_for_mcp(report.markdown)
     if detail_level == "full":
-        return report
-    return report.model_copy(update={"markdown": compact_report_markdown(report.markdown)})
+        return report.model_copy(update={"markdown": mcp_md})
+    return report.model_copy(update={"markdown": compact_report_markdown(mcp_md)})
 
 
 def summarize_electricity(out: Any) -> str:
@@ -536,7 +569,7 @@ def summarize_fuel_route(res: Any) -> str:
     toll_txt = (
         "sin peaje" if res.has_toll is False else ("con peaje" if res.has_toll else "peaje n/d")
     )
-    if res.degraded_mode:
+    if res.degraded_mode and res.best_stop is None:
         reason = res.degraded_reason or "MITECO no disponible"
         liters = (
             f"{res.estimated_trip_liters:.1f} L est."
@@ -553,8 +586,9 @@ def summarize_fuel_route(res: Any) -> str:
             f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}): "
             f"sin paradas candidatas. Fuente: {res.source}."
         )
+    deg = " [degradado]" if res.degraded_mode else ""
     return (
-        f"Ruta {res.fuel_type} ({res.base_distance_km:.0f} km, {toll_txt}, "
+        f"Ruta {res.fuel_type}{deg} ({res.base_distance_km:.0f} km, {toll_txt}, "
         f"{res.stops_required} parada/s): mejor '{best.rotulo}' ({best.municipality}) "
         f"a {best.price_eur_l:.3f} €/L, neto {best.net_cost_eur:.2f} EUR. Fuente: {res.source}."
     )
@@ -575,6 +609,12 @@ def summarize_nearby_fuel(res: Any) -> str:
 def summarize_ev_route(res: Any) -> str:
     """Resumen en español de ruta EV."""
     deg = " [degradado]" if res.degraded_mode else ""
+    if res.degraded_mode and "chargers_unavailable" in (res.source or ""):
+        return (
+            f"Ruta EV{deg} ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "
+            f"sin cargadores DC disponibles; estimación sin paradas ni precios DC). "
+            f"Fuente: {res.source}."
+        )
     stops_n = len(res.planned_stops or [])
     return (
         f"Ruta EV{deg} ({res.base_distance_km:.0f} km, {res.base_duration_min:.0f} min, "

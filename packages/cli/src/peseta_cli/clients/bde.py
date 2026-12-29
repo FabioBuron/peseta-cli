@@ -230,6 +230,16 @@ class BdeEuriborClient:
             )
             if fresh is not None:
                 snap, fetched_at = fresh
+                if snap.source == "bde_mirror":
+                    return (
+                        snap,
+                        fetched_at,
+                        True,
+                        [
+                            "Usando snapshot espejo diario de GitHub en caché local "
+                            f"({snap.rate_pct:.3f} %, {snap.reference_period})."
+                        ],
+                    )
                 return snap, fetched_at, False, []
 
         if offline:
@@ -237,6 +247,16 @@ class BdeEuriborClient:
                 stale = self._db.get_stale_euribor_cache(BDE_EURIBOR_12M_SERIES)
                 if stale is not None:
                     snap, fetched_at = stale
+                    if snap.source == "bde_mirror":
+                        return (
+                            snap,
+                            fetched_at,
+                            True,
+                            [
+                                "Modo --offline: usando snapshot espejo diario de GitHub en caché "
+                                f"local caducada ({snap.reference_period})."
+                            ],
+                        )
                     return (
                         snap.model_copy(update={"source": "bde_live:stale_cache"}),
                         fetched_at,
