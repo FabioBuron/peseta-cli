@@ -34,6 +34,44 @@ from peseta_core.privacy import PiiShield, assert_shield_clean, contains_pii, fi
 
 ModeName = Literal["deterministic", "local-slm", "hybrid-shield"]
 
+
+def build_low_ram_llama_server_args(
+    *,
+    model_path: str | Path,
+    host: str = "127.0.0.1",
+    port: int = 11434,
+    ctx_size: int = 1536,
+    batch_size: int = 256,
+    parallel: int = 1,
+    threads: int = 4,
+    no_mmap: bool = False,
+) -> list[str]:
+    """Construye los flags de bajo consumo RAM para `llama-server` CPU."""
+    args = [
+        "--model",
+        str(model_path),
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--ctx-size",
+        str(ctx_size),
+        "--batch-size",
+        str(batch_size),
+        "--parallel",
+        str(parallel),
+        "--threads",
+        str(threads),
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+    ]
+    if no_mmap:
+        args.extend(["--load-mode", "none"])
+    return args
+
+
 _CANONICAL_PLACEHOLDERS_RE = re.compile(
     r"\[(CUPS|DNI_NIE|DNI|CIF|IBAN|TARJETA|TITULAR|PERSONA|DIRECCION|TELEFONO|EMAIL|CONTRATO)(?:_\d+)?\]"
 )
