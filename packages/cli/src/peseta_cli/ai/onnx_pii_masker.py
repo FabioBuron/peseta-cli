@@ -37,7 +37,7 @@ _LABEL_TO_PLACEHOLDER: dict[str, str] = {
 
 
 def resolve_onnx_pii_model_dir(model_dir: Path | str | None = None) -> Path | None:
-    """Resuelve el directorio del modelo ONNX: arg -> PESETA_PII_ONNX_DIR -> XDG data dir."""
+    """Resuelve el directorio ONNX: arg -> PESETA_PII_ONNX_DIR -> PESETA_MODELS_DIR -> XDG."""
     if model_dir is not None:
         cand = Path(model_dir).expanduser()
         return cand if cand.is_dir() else None
@@ -45,6 +45,11 @@ def resolve_onnx_pii_model_dir(model_dir: Path | str | None = None) -> Path | No
     env_dir = os.environ.get("PESETA_PII_ONNX_DIR", "").strip()
     if env_dir:
         cand = Path(env_dir).expanduser()
+        return cand if cand.is_dir() else None
+
+    models_env = os.environ.get("PESETA_MODELS_DIR", "").strip()
+    if models_env:
+        cand = Path(models_env).expanduser() / "peseta-pii-ner"
         return cand if cand.is_dir() else None
 
     xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
@@ -235,7 +240,8 @@ class OnnxPiiMasker:
         if resolved_dir is None:
             self._unavailable_reason = (
                 "No se encontró directorio ONNX de peseta-pii-ner "
-                "(define PESETA_PII_ONNX_DIR o ~/.local/share/peseta/models/peseta-pii-ner)."
+                "(ejecuta 'peseta models download pii-ner' o define PESETA_PII_ONNX_DIR / "
+                "PESETA_MODELS_DIR)."
             )
             return False
 
