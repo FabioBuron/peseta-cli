@@ -261,7 +261,7 @@ def test_mcp_defensive_open_weight_coercion_and_zero_pydantic_tracebacks(
         )
         assert not r_heat.is_error
         heat_body = json.loads(r_heat.content[0].text)
-        assert heat_body["facts"]["cheapest_system"] == "aerotermia"
+        assert heat_body["facts"]["cheapest_system"] == "aire_aire"
 
         r_prof = await server.call_tool(
             "save_user_profile",

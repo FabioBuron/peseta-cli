@@ -112,7 +112,7 @@ def test_tui_brand_themes_navigation_palette_and_submodes(
             await pilot.press("enter")
             await pilot.pause()
             assert tabs.active == "tab-gas"
-            assert tui.query_one("#heat-table", DataTable).row_count == 4
+            assert tui.query_one("#heat-table", DataTable).row_count == 5
             heat_chart = tui.query_one("#heat-chart", BarComparisonChart)
             assert heat_chart.size.width > 0 and heat_chart.size.height > 0
             assert "Aerotermia" in str(heat_chart.render())
