@@ -592,7 +592,9 @@ def _valhalla_public_route_with_tolls(
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         if isinstance(exc, FuelError):
             raise
-        if isinstance(exc, httpx.HTTPError):
+        if isinstance(exc, httpx.RequestError) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {502, 503, 504}
+        ):
             raise _ValhallaUnavailableError(
                 f"Error calculando ruta con Valhalla ({valhalla_base_url}): {exc}"
             ) from exc
@@ -2963,6 +2965,12 @@ def _verify_nearby_with_valhalla(
                         "Valhalla limitó temporalmente (HTTP 429) verificando distancias locales."
                     )
                     break
+                except _ValhallaUnavailableError as val_exc:
+                    warnings.append(
+                        f"No se pudo verificar el desvío real en Valhalla ({val_exc}); "
+                        "se mantienen distancias estimadas por Haversine (1,25x)."
+                    )
+                    break
                 except FuelError:
                     continue
             verified_by_id[cand.station_id] = cand.model_copy(
@@ -3134,13 +3142,16 @@ def run_nearby_fuel(
 
     warnings: list[str] = []
     used_offline_nearby_geo = False
+    used_direct_coords = False
     if maps_ep is not None and maps_ep.coords is not None:
+        used_direct_coords = True
         loc_pt = GeoPoint(
             lat=maps_ep.coords[0],
             lon=maps_ep.coords[1],
             label=maps_ep.safe_label or "Ubicación (Maps)",
         )
     elif direct := _parse_direct_coords(raw_query):
+        used_direct_coords = True
         loc_pt = (
             GeoPoint(lat=direct.lat, lon=direct.lon, label=maps_ep.safe_label)
             if (maps_ep is not None and maps_ep.safe_label)
@@ -3286,11 +3297,21 @@ def run_nearby_fuel(
             )
             warnings.extend(v_warns)
 
+    if verify_detour and discounted and verified_count == 0 and not warnings:
+        warnings.append(
+            "No se pudo verificar el desvío real en Valhalla; "
+            "se mantienen distancias estimadas por Haversine (1,25x)."
+        )
     detour_note = (
         f"Distancia real por carretera verificada en Valhalla ({verified_count} estación(es))."
         if verified_count > 0
         else "Distancia por carretera estimada (1.25x Haversine; usa --verificar-desvio "
         "para Valhalla)."
+    )
+    geo_src = (
+        "coords"
+        if used_direct_coords
+        else ("offline_gazetteer" if used_offline_nearby_geo else "photon")
     )
     res = optimize_nearby_fuel(
         location=loc_pt,
@@ -3306,8 +3327,8 @@ def run_nearby_fuel(
         stations_excluded_by_brand=b_excl,
         brand_discounts_applied=resolved_discounts,
         data_freshness=miteco_res.data_freshness,
-        source=f"local:photon+{miteco_res.source}",
-        degraded_mode=miteco_res.degraded_mode,
+        source=f"local:{geo_src}+{miteco_res.source}",
+        degraded_mode=miteco_res.degraded_mode or used_offline_nearby_geo,
         extra_assumptions=[detour_note, *b_notes, *d_notes],
         extra_warnings=warnings,
     )

@@ -30,7 +30,7 @@ from peseta_core.fiscal.rules import (
 
 TariffPricingMode = Literal["fixed_24h", "three_periods", "indexed", "pvpc"]
 PowerConfidence = Literal["exact", "orientativo"]
-CatalogSource = Literal["cnmc_live", "vps_lkg", "curated_fallback", "demo"]
+CatalogSource = Literal["cnmc_live", "cnmc_mirror", "vps_lkg", "curated_fallback", "demo"]
 
 DEFAULT_SURPLUS_COMPENSATION_EUR_KWH = Decimal("0.05")
 _DECIMAL_ZERO = Decimal("0")

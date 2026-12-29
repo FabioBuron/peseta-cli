@@ -237,6 +237,13 @@ class ReePvpcClient:
                 snapshot_dt = now_utc
         if self.db is not None and all_points:
             self.db.upsert_pvpc_prices(geo_id, all_points, fetched_at=snapshot_dt)
+            self.db.save_catalog_cache(
+                f"pvpc_meta:{geo_id}",
+                snapshot_id=f"pvpc-{snapshot_dt.date().isoformat()}",
+                catalog_source="ree_mirror",
+                payload_json="{}",
+                fetched_at=snapshot_dt,
+            )
         ordered = [matched[ts] for ts in sorted(matched)]
         return PvpcFetchResult(
             prices=ordered,
@@ -308,6 +315,22 @@ class ReePvpcClient:
 
         if expected_hours.issubset(cached_map):
             ordered = [cached_map[ts] for ts in sorted(expected_hours)]
+            if self.db is not None:
+                meta = self.db.get_stale_catalog_cache(f"pvpc_meta:{geo_id}")
+                if meta is not None and meta[1] == "ree_mirror":
+                    meta_snap_id, _, meta_dt, _ = meta
+                    return PvpcFetchResult(
+                        prices=ordered,
+                        source="sqlite_cache:mirror:github_pvpc_snapshot",
+                        degraded_mode=True,
+                        data_freshness=meta_dt,
+                        geo_id=geo_id,
+                        geo_limit=geo_limit,
+                        warnings=[
+                            "Usando snapshot espejo diario PVPC de GitHub en caché local "
+                            f"({meta_snap_id}) en modo degradado."
+                        ],
+                    )
             return PvpcFetchResult(
                 prices=ordered,
                 source="sqlite_cache",
@@ -344,6 +367,13 @@ class ReePvpcClient:
                     chunk_points = self._fetch_chunk_http(client, c_start, c_end, geo_id, geo_limit)
                     if self.db is not None:
                         self.db.upsert_pvpc_prices(geo_id, chunk_points, fetched_at=current_now)
+                        self.db.save_catalog_cache(
+                            f"pvpc_meta:{geo_id}",
+                            snapshot_id=f"pvpc-{current_now.date().isoformat()}",
+                            catalog_source="ree_live",
+                            payload_json="{}",
+                            fetched_at=current_now,
+                        )
                     for pt in chunk_points:
                         if pt.ts_utc in expected_hours:
                             fetched_map[pt.ts_utc] = pt
@@ -405,8 +435,20 @@ class ReePvpcClient:
 
         ordered = [merged[ts] for ts in sorted(merged)]
         if ordered:
-            warnings = [f"{reason} Se usan precios PVPC cacheados localmente (modo degradado)."]
-            source = "sqlite_stale_cache"
+            meta = (
+                self.db.get_stale_catalog_cache(f"pvpc_meta:{geo_id}")
+                if self.db is not None
+                else None
+            )
+            if meta is not None and meta[1] == "ree_mirror":
+                warnings = [
+                    f"{reason} Se usan precios PVPC del snapshot espejo diario de GitHub "
+                    f"({meta[0]}) en caché local (modo degradado)."
+                ]
+                source = "sqlite_stale:mirror:github_pvpc_snapshot"
+            else:
+                warnings = [f"{reason} Se usan precios PVPC cacheados localmente (modo degradado)."]
+                source = "sqlite_stale_cache"
         else:
             warnings = [f"{reason} No hay precios PVPC cacheados para el periodo solicitado."]
             source = "unavailable"
