@@ -980,7 +980,10 @@ def run_electricity_simulation(
 
         assert pvpc_fetch is not None
         if ree_client is None and need_ree_http:
-            if pvpc_fetch.source == "apidatos.ree.es" and pvpc_fetch.prices:
+            if (
+                pvpc_fetch.source in {"apidatos.ree.es", "mirror:github_pvpc_snapshot"}
+                and pvpc_fetch.prices
+            ):
                 database.upsert_pvpc_prices(
                     geo_id,
                     pvpc_fetch.prices,
@@ -1012,12 +1015,17 @@ def run_electricity_simulation(
                         .dump_json(cnmc_res.tariffs, exclude_none=True, exclude_defaults=True)
                         .decode("utf-8")
                     )
+                    cat_fetched_at = (
+                        cnmc_res.data_freshness
+                        if cnmc_res.source.startswith("mirror:") and cnmc_res.data_freshness
+                        else fetch_now
+                    )
                     database.save_catalog_cache(
                         "electricity",
                         snapshot_id=snap_id,
                         catalog_source="cnmc_live",
                         payload_json=elec_json,
-                        fetched_at=fetch_now,
+                        fetched_at=cat_fetched_at,
                     )
             elif cnmc_degraded:
                 warn = cnmc_warns[0] if cnmc_warns else "API pública CNMC no disponible."

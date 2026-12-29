@@ -33,7 +33,7 @@ from peseta_core.gas.simulator import simulate_gas_bill
 
 ClimateZone = Literal["A", "B", "C", "D", "E"]
 InsulationLevel = Literal["malo", "medio", "bueno"]
-HeatingSystemId = Literal["gas", "aerotermia", "electrico", "gasoleo"]
+HeatingSystemId = Literal["gas", "aerotermia", "aire_aire", "electrico", "gasoleo"]
 HeatingDemandSource = Literal["explicit_kwh", "estimated_cte"]
 
 _DECIMAL_ZERO = Decimal("0")
@@ -57,6 +57,14 @@ DEFAULT_SCOP_BY_ZONE: dict[ClimateZone, Decimal] = {
     "E": Decimal("3.00"),
 }
 
+DEFAULT_AIR_TO_AIR_SCOP_BY_ZONE: dict[ClimateZone, Decimal] = {
+    "A": Decimal("4.30"),
+    "B": Decimal("4.10"),
+    "C": Decimal("3.90"),
+    "D": Decimal("3.55"),
+    "E": Decimal("3.20"),
+}
+
 DEFAULT_GAS_EFFICIENCY = Decimal("0.92")
 DEFAULT_OIL_EFFICIENCY = Decimal("0.85")
 HEATING_OIL_PCI_KWH_PER_LITER = Decimal("10.00")
@@ -65,6 +73,7 @@ DEFAULT_HEATING_OIL_EUR_LITER = Decimal("1.15")
 _SYSTEM_NAMES: dict[HeatingSystemId, str] = {
     "gas": "Caldera de gas natural",
     "aerotermia": "Aerotermia / bomba de calor",
+    "aire_aire": "Bomba de calor aire-aire (splits)",
     "electrico": "Radiadores eléctricos",
     "gasoleo": "Caldera de gasóleo C",
 }
@@ -144,6 +153,16 @@ def normalize_heating_system(raw: str) -> HeatingSystemId:
         "bomba_calor": "aerotermia",
         "bomba_de_calor": "aerotermia",
         "heat_pump": "aerotermia",
+        "aire_aire": "aire_aire",
+        "aire_a_aire": "aire_aire",
+        "splits": "aire_aire",
+        "split": "aire_aire",
+        "splits_inverter": "aire_aire",
+        "bomba_aire_aire": "aire_aire",
+        "bomba_de_calor_aire_aire": "aire_aire",
+        "air_to_air": "aire_aire",
+        "ac": "aire_aire",
+        "aire_acondicionado": "aire_aire",
         "electrico": "electrico",
         "electrica": "electrico",
         "electric": "electrico",
@@ -164,7 +183,7 @@ def normalize_heating_system(raw: str) -> HeatingSystemId:
         return mapping[cleaned]
     raise HeatingError(
         f"Sistema de calefacción no válido: {raw!r}. "
-        "Valores permitidos: gas, aerotermia, electrico o gasoleo."
+        "Valores permitidos: gas, aerotermia, aire_aire, electrico o gasoleo."
     )
 
 
@@ -358,6 +377,7 @@ def compare_heating_systems(
     switch_cost_eur: Decimal | None = None,
     gas_efficiency: Decimal = DEFAULT_GAS_EFFICIENCY,
     scop: Decimal | None = None,
+    scop_aire_aire: Decimal | None = None,
     oil_efficiency: Decimal = DEFAULT_OIL_EFFICIENCY,
     heating_oil_price_eur_l: Decimal | None = None,
     electric_offpeak_storage: bool = False,
@@ -372,7 +392,7 @@ def compare_heating_systems(
     extra_assumptions: Sequence[str] = (),
     extra_warnings: Sequence[str] = (),
 ) -> HeatingComparisonOutput:
-    """Compara el coste anual real y payback entre gas, aerotermia, eléctrico y gasóleo C."""
+    """Compara coste anual y payback entre gas, aerotermia, aire-aire, eléctrico y gasóleo C."""
     zone = normalize_climate_zone(climate_zone)
     ins_level = normalize_insulation_level(insulation)
     norm_current = normalize_heating_system(current_system) if current_system is not None else None
@@ -385,6 +405,7 @@ def compare_heating_systems(
         ("--rendimiento-gas", gas_efficiency),
         ("--rendimiento-gasoleo", oil_efficiency),
         ("--scop", scop),
+        ("--scop-aire-aire", scop_aire_aire),
         ("--precio-gasoleo-c", heating_oil_price_eur_l),
     ):
         if _val is not None and (not _val.is_finite() or abs(_val) > _max_dec):
@@ -409,6 +430,12 @@ def compare_heating_systems(
     resolved_scop = scop if scop is not None else DEFAULT_SCOP_BY_ZONE[zone]
     if resolved_scop <= _DECIMAL_ZERO or resolved_scop > Decimal("7.0"):
         raise HeatingError("El SCOP de aerotermia debe estar entre 0 y 7,0.")
+
+    resolved_a2a_scop = (
+        scop_aire_aire if scop_aire_aire is not None else DEFAULT_AIR_TO_AIR_SCOP_BY_ZONE[zone]
+    )
+    if resolved_a2a_scop <= _DECIMAL_ZERO or resolved_a2a_scop > Decimal("7.0"):
+        raise HeatingError("El SCOP de bomba aire-aire debe estar entre 0 y 7,0.")
 
     using_default_oil = heating_oil_price_eur_l is None
     oil_price = (
@@ -523,6 +550,33 @@ def compare_heating_systems(
     assumptions.append(
         f"Aerotermia: SCOP {resolved_scop:.2f} (zona {zone}), reparto horario 25/35/40% "
         "(P1/P2/P3) y +1,0 kW P1/P2 incremental sobre la potencia actual."
+    )
+
+    # 2b. Bomba de calor aire-aire (splits inverter)
+    a2a_final_kwh = (demand_kwh / resolved_a2a_scop).quantize(_TWO_DP, rounding=ROUND_HALF_UP)
+    a2a_row, a2a_warns = _pick_best_electricity_cost(
+        system_id="aire_aire",
+        system_name=_SYSTEM_NAMES["aire_aire"],
+        efficiency=resolved_a2a_scop,
+        thermal_demand_kwh=demand_kwh,
+        final_kwh=a2a_final_kwh,
+        split_p1_p2_p3=(Decimal("0.30"), Decimal("0.35"), Decimal("0.35")),
+        add_p1_kw=Decimal("0.5"),
+        add_p2_kw=Decimal("0.5"),
+        tariffs=electricity_tariffs,
+        start_date=start_date,
+        end_date=end_date,
+        territory=territory,
+        pvpc_period_means=pvpc_period_means,
+    )
+    warnings.extend(a2a_warns)
+    if a2a_row is None:
+        raise HeatingError("No hay tarifas eléctricas simulables para bomba aire-aire.")
+    systems.append(a2a_row)
+    assumptions.append(
+        f"Bomba aire-aire (splits inverter): SCOP {resolved_a2a_scop:.2f} (zona {zone}), "
+        "reparto 30/35/35% (P1/P2/P3), +0,5 kW P1/P2 incremental; cubre calefacción y "
+        "refrigeración (sin ACS, inversión muy inferior a aerotermia aire-agua)."
     )
 
     # 3. Radiadores eléctricos directos o acumuladores valle P3

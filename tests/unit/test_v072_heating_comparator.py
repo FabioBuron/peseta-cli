@@ -33,6 +33,8 @@ def test_heating_normalizers_and_cte_demand() -> None:
     assert normalize_insulation_level("Eficiente") == "bueno"
     assert normalize_heating_system("Gasóleo C") == "gasoleo"
     assert normalize_heating_system("bomba de calor") == "aerotermia"
+    assert normalize_heating_system("splits inverter") == "aire_aire"
+    assert normalize_heating_system("aire-aire") == "aire_aire"
     assert normalize_heating_system("Radiadores") == "electrico"
     assert normalize_heating_system("gas natural") == "gas"
 
@@ -71,9 +73,15 @@ def test_compare_heating_four_systems_payback_and_offpeak_storage() -> None:
     )
     assert out.demand_source == "estimated_cte"
     assert out.thermal_demand_kwh == Decimal("7380.00")
-    assert len(out.systems) == 4
-    assert [s.rank for s in out.systems] == [1, 2, 3, 4]
-    assert {s.system_id for s in out.systems} == {"gas", "aerotermia", "electrico", "gasoleo"}
+    assert len(out.systems) == 5
+    assert [s.rank for s in out.systems] == [1, 2, 3, 4, 5]
+    assert {s.system_id for s in out.systems} == {
+        "gas",
+        "aerotermia",
+        "aire_aire",
+        "electrico",
+        "gasoleo",
+    }
     for row in out.systems:
         assert row.energy_annual_eur + row.fixed_annual_eur + row.taxes_annual_eur == (
             row.total_annual_eur
@@ -129,7 +137,7 @@ def test_heating_cli_json_human_a11y_and_gas_non_regression(
     r_json = runner.invoke(app, ["gas", "calefaccion", "--demo", "--json"])
     assert r_json.exit_code == 0, r_json.output
     parsed = HeatingComparisonOutput.model_validate_json(r_json.output)
-    assert len(parsed.systems) == 4
+    assert len(parsed.systems) == 5
     assert parsed.payback is not None
     assert_no_pii(r_json.output, context="gas calefaccion demo json")
 
@@ -161,7 +169,7 @@ def test_heating_service_offline_and_mcp_tool(monkeypatch: pytest.MonkeyPatch) -
     comp = mcp_compare_heating(demo=True, detail_level="compact")
     full = mcp_compare_heating(demo=True, detail_level="full")
     assert comp["status"] == "ok"
-    assert len(comp["data"]["systems"]) == 4
+    assert len(comp["data"]["systems"]) == 5
     assert len(json.dumps(comp)) <= len(json.dumps(full))
     assert "Calefacción" in comp["agent_summary"]
 
@@ -173,4 +181,4 @@ def test_heating_service_offline_and_mcp_tool(monkeypatch: pytest.MonkeyPatch) -
         offline=True,
     )
     assert can_out.territory == "CANARIAS"
-    assert len(can_out.systems) == 4
+    assert len(can_out.systems) == 5

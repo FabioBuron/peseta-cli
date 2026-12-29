@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "15 6 * * *"
   workflow_dispatch:
+    inputs:
+      feeds:
+        description: "Feeds a generar (all o lista separada por comas: miteco,pvpc,cnmc,bde)"
+        required: false
+        default: "all"
+        type: string
 
 permissions:
   contents: write
@@ -14,7 +20,7 @@ concurrency:
 
 jobs:
   snapshot:
-    name: Build & Publish Daily MITECO Snapshot
+    name: Build & Publish Daily Data Snapshots
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,35 +37,42 @@ jobs:
       - name: Sync workspace (peseta CLI only)
         run: uv sync --package peseta --locked
 
-      - name: Build compact MITECO snapshot (< 1 MB, zero PII)
+      - name: Build compact data snapshots (< 1 MB each, zero PII)
         run: |
-          uv run --package peseta python scripts/build_miteco_snapshot.py --output-dir snapshot_out
+          FEEDS="${{ inputs.feeds || 'all' }}"
+          uv run --package peseta python scripts/build_data_snapshots.py \
+            --output-dir snapshot_out \
+            --allow-partial \
+            --feeds "$FEEDS"
           ls -lh snapshot_out/
-          size=$(stat -c%s snapshot_out/miteco_snapshot.json.gz)
-          echo "Snapshot gzip size: ${size} bytes"
-          test "$size" -lt 1048576
+          for gz in snapshot_out/*.json.gz; do
+            [ -f "$gz" ] || continue
+            size=$(stat -c%s "$gz")
+            echo "$gz size: ${size} bytes"
+            test "$size" -lt 1048576
+          done
 
-      - name: Publish snapshot to fixed pre-release (data-miteco-latest)
+      - name: Publish snapshots to fixed pre-release (data-miteco-latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="data-miteco-latest"
+          FILES=()
+          for f in snapshot_out/*; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+          test "${#FILES[@]}" -gt 0
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              snapshot_out/miteco_snapshot.json.gz \
-              snapshot_out/miteco_snapshot_meta.json \
-              --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
             gh release edit "$TAG" \
               --prerelease \
               --latest=false \
-              --title "Daily MITECO Fuel Snapshot (auto)" \
-              --notes-file snapshot_out/miteco_snapshot_meta.json
+              --title "Daily Data Snapshots (MITECO, PVPC, CNMC, BdE)" \
+              --notes-file snapshot_out/data_snapshots_meta.json
           else
-            gh release create "$TAG" \
-              snapshot_out/miteco_snapshot.json.gz \
-              snapshot_out/miteco_snapshot_meta.json \
+            gh release create "$TAG" "${FILES[@]}" \
               --prerelease \
               --latest=false \
-              --title "Daily MITECO Fuel Snapshot (auto)" \
-              --notes-file snapshot_out/miteco_snapshot_meta.json
+              --title "Daily Data Snapshots (MITECO, PVPC, CNMC, BdE)" \
+              --notes-file snapshot_out/data_snapshots_meta.json
           fi

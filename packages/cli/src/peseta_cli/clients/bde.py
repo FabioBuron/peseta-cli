@@ -9,7 +9,14 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from peseta_cli import __version__
+from peseta_cli.clients.mirror import (
+    BDE_MIRROR_URL,
+    download_mirror_json,
+    is_mirror_disabled,
+)
 from peseta_core.mortgage.models import EuriborSnapshot
+
+BDE_MIRROR_MAX_BYTES = 64 * 1024
 
 if TYPE_CHECKING:
     import httpx
@@ -149,11 +156,61 @@ class BdeEuriborClient:
         http_client: httpx.Client | None = None,
         csv_url: str = BDE_EURIBOR_CSV_URL,
         ttl_hours: int = _DEFAULT_TTL_HOURS,
+        allow_mirror: bool = True,
+        mirror_url: str = BDE_MIRROR_URL,
+        mirror_http_client: httpx.Client | None = None,
     ) -> None:
         self._db = db
         self._http_client = http_client
         self._csv_url = csv_url
         self._ttl_hours = ttl_hours
+        self.allow_mirror = allow_mirror
+        self.mirror_url = mirror_url
+        self._mirror_http_client = mirror_http_client
+
+    def _mirror_enabled(self) -> bool:
+        return self.allow_mirror and not is_mirror_disabled()
+
+    def _download_bde_mirror(
+        self,
+        now_dt: datetime,
+    ) -> tuple[EuriborSnapshot, datetime] | None:
+        # Aislamiento estricto en tests que inyectan http_client sin mirror_http_client.
+        if not self._mirror_enabled():
+            return None
+        if self._mirror_http_client is None and self._http_client is not None:
+            return None
+        payload = download_mirror_json(
+            self.mirror_url,
+            gzipped=False,
+            max_compressed_bytes=BDE_MIRROR_MAX_BYTES,
+            max_decompressed_bytes=BDE_MIRROR_MAX_BYTES,
+            timeout_seconds=10.0,
+            user_agent=_user_agent(),
+            http_client=self._mirror_http_client,
+        )
+        if payload is None:
+            return None
+        raw_snap = payload.get("euribor_12m")
+        if not isinstance(raw_snap, dict):
+            return None
+        try:
+            snap = EuriborSnapshot.model_validate({**raw_snap, "source": "bde_mirror"})
+        except ValueError:
+            return None
+        snapshot_dt = now_dt
+        raw_fetched = payload.get("fetched_at_utc")
+        if isinstance(raw_fetched, str) and raw_fetched.strip():
+            try:
+                parsed_dt = datetime.fromisoformat(raw_fetched.strip().replace("Z", "+00:00"))
+                snapshot_dt = (
+                    parsed_dt.astimezone(UTC)
+                    if parsed_dt.tzinfo is not None
+                    else parsed_dt.replace(tzinfo=UTC)
+                )
+            except ValueError:
+                snapshot_dt = now_dt
+        return snap, snapshot_dt
 
     def fetch_euribor_12m(
         self,
@@ -222,6 +279,28 @@ class BdeEuriborClient:
                     )
             return snap, now_dt, False, []
         except (httpx.HTTPError, ValueError) as exc:
+            mirror_hit = self._download_bde_mirror(now_dt)
+            if mirror_hit is not None:
+                m_snap, m_dt = mirror_hit
+                if self._db is not None:
+                    import logging
+                    import sqlite3
+
+                    try:
+                        self._db.save_euribor_cache(BDE_EURIBOR_12M_SERIES, m_snap, fetched_at=m_dt)
+                    except sqlite3.Error as db_exc:
+                        logging.getLogger("peseta_cli.clients.bde").warning(
+                            "No se pudo guardar Euríbor mirror en caché SQLite: %s", db_exc
+                        )
+                return (
+                    m_snap,
+                    m_dt,
+                    True,
+                    [
+                        f"Banco de España no disponible ({exc}); usando snapshot espejo "
+                        f"diario de GitHub ({m_snap.rate_pct:.3f} %, {m_snap.reference_period})."
+                    ],
+                )
             if self._db is not None:
                 stale = self._db.get_stale_euribor_cache(BDE_EURIBOR_12M_SERIES)
                 if stale is not None:
