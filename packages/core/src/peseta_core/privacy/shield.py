@@ -43,6 +43,14 @@ _PLACEHOLDER_TOKEN_RE = re.compile(
 # Candidato de tarjeta bancaria (13..19 dígitos con espacios/guiones), validado con Luhn
 _CARD_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9])(?:\d[\s-]?){12,18}\d(?![A-Za-z0-9])")
 
+# CUPS con etiqueta explícita (atrapa CUPS sintéticos o con letra de control dañada por OCR)
+_LABELED_CUPS_RE = re.compile(
+    r"(?i)(?P<label>\bCUPS\s*[:#-]?\s*)"
+    r"(?P<val>(?!\[CUPS(?:_\d+)?\])"
+    r"ES[ \t.-]?\d(?:[ \t.-]?\d){15}[ \t.-]?[A-Z0-9]{2,4}(?![A-Z0-9]))"
+)
+_EXISTING_CUPS_PH_RE = re.compile(r"\[CUPS_(\d+)\]")
+
 # Referencias de contrato, póliza, cliente o mandato SEPA (preserva etiqueta)
 _LABELED_CONTRACT_RE = re.compile(
     r"(?i)(?P<label>"
@@ -326,6 +334,26 @@ def _apply_layer1_shield_rules(
 
     current = _CARD_CANDIDATE_RE.sub(_replace_card, current)
 
+    # 1b. CUPS con etiqueta explícita que haya fallado checksum (OCR/sintético)
+    existing_cups_nums = [int(m.group(1)) for m in _EXISTING_CUPS_PH_RE.finditer(current)]
+    cups_idx = max(existing_cups_nums, default=0)
+    cups_cache: dict[str, str] = {}
+
+    def _replace_labeled_cups(match: re.Match[str]) -> str:
+        nonlocal cups_idx
+        label = match.group("label")
+        val = match.group("val")
+        key = re.sub(r"[\s.-]+", "", val).upper()
+        ph = cups_cache.get(key)
+        if ph is None:
+            cups_idx += 1
+            ph = f"[CUPS_{cups_idx}]"
+            cups_cache[key] = ph
+        _record("CUPS", ph)
+        return f"{label}{ph}"
+
+    current = _LABELED_CUPS_RE.sub(_replace_labeled_cups, current)
+
     # 2. Contratos / pólizas / mandatos SEPA
     contract_idx = 0
     contract_cache: dict[str, str] = {}
@@ -469,6 +497,16 @@ def find_shield_spans(text: str) -> list[ShieldSpan]:
                 )
             )
 
+    for match in _LABELED_CUPS_RE.finditer(cleaned):
+        spans.append(
+            ShieldSpan(
+                entity_type="CUPS",
+                start=match.start("val"),
+                end=match.end("val"),
+                reason="CUPS_ETIQUETADO",
+            )
+        )
+
     for pattern in (_LABELED_CONTRACT_RE, _BARE_SEPA_MANDATE_RE):
         for match in pattern.finditer(cleaned):
             val = match.group("val")
@@ -546,6 +584,9 @@ def find_shield_residuals(text: str) -> list[str]:
         if is_valid_luhn_card(match.group(0)):
             residuals.append("TARJETA")
             break
+
+    if _LABELED_CUPS_RE.search(cleaned):
+        residuals.append("CUPS_ETIQUETADO")
 
     for pattern in (_LABELED_CONTRACT_RE, _BARE_SEPA_MANDATE_RE):
         if any(_is_contract_token_sensitive(m.group("val")) for m in pattern.finditer(cleaned)):

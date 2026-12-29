@@ -118,6 +118,23 @@ def _output_schema_for_command(canonical: str) -> dict[str, Any]:
             },
             "required": ["source_kind", "status", "pii_verified_clean"],
         }
+    elif canonical == "models":
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "ModelsCommandOutput",
+            "type": "object",
+            "properties": {
+                "models_dir": {"type": "string"},
+                "target": {"type": "string"},
+                "ok": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+                "models": {"type": "array", "items": {"type": "object"}},
+                "files": {"type": "array", "items": {"type": "object"}},
+                "removed": {"type": "array", "items": {"type": "string"}},
+                "slm_runtime": {"type": ["object", "null"]},
+            },
+            "required": ["models_dir"],
+        }
 
     if model is not None:
         return _json_schema_for(model)
@@ -190,6 +207,7 @@ _COMMAND_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
     "perfil": ("mostrar", "configurar", "reset"),
     "mcp": ("serve", "config"),
     "skill": ("show", "path", "install"),
+    "models": ("status", "download", "verify", "remove"),
 }
 
 

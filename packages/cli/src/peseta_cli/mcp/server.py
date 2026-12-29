@@ -1011,28 +1011,44 @@ def optimize_fuel_route(
             known_route["initial_fuel_pct"] = int_init_pct
 
         if eff_url is None and not (eff_origin and eff_dest):
-            return build_guidance_response(
-                status="needs_input",
-                agent_summary="Faltan origen y destino (o un enlace de Google/Apple Maps).",
-                already_known=known_route,
-                missing_fields=[
-                    MissingFieldSpec(field="origin", label="Ciudad o CP de origen", required=True),
+            missing_route: list[MissingFieldSpec] = []
+            hint_args_route: dict[str, Any] = {**known_route}
+            if not eff_origin:
+                missing_route.append(
+                    MissingFieldSpec(field="origin", label="Ciudad o CP de origen", required=True)
+                )
+                hint_args_route["origin"] = "<ciudad o CP>"
+            if not eff_dest:
+                missing_route.append(
                     MissingFieldSpec(
                         field="destination", label="Ciudad o CP de destino", required=True
-                    ),
-                ],
-                questions_for_user=[
+                    )
+                )
+                hint_args_route["destination"] = "<ciudad o CP>"
+            if not eff_origin and not eff_dest:
+                summary_route = "Faltan origen y destino (o un enlace de Google/Apple Maps)."
+                question_route = (
                     "¿Cuál es la ciudad (o código postal) de origen y de destino, "
                     "o prefieres pegar el enlace de Google Maps? (sin calle exacta)."
-                ],
+                )
+            elif not eff_dest:
+                summary_route = "Falta el destino de la ruta (el origen ya está indicado)."
+                question_route = (
+                    "¿Cuál es la ciudad (o código postal) de destino? (sin calle exacta)."
+                )
+            else:
+                summary_route = "Falta el origen de la ruta (el destino ya está indicado)."
+                question_route = "¿Desde qué ciudad o código postal sales? (sin calle exacta)."
+            return build_guidance_response(
+                status="needs_input",
+                agent_summary=summary_route,
+                already_known=known_route,
+                missing_fields=missing_route,
+                questions_for_user=[question_route],
                 never_ask_for=["dirección exacta", "calle y número", "DNI/NIF", "matrícula"],
                 next_call_hint=NextCallHint(
                     tool="optimize_fuel_route",
-                    arguments={
-                        **known_route,
-                        "origin": "<ciudad o CP>",
-                        "destination": "<ciudad o CP>",
-                    },
+                    arguments=hint_args_route,
                 ),
             )
 
