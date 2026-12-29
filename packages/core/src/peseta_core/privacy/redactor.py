@@ -119,8 +119,9 @@ _PATTERNS: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], bool] | N
         "DNI_NIE",
         re.compile(
             r"(?:(?<![A-Z0-9])|(?<=DNI)|(?<=NIF)|(?<=NIE))"
-            r"(?:[0-9XYZ](?:[\s-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}|[XYZ][\s.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
-            r"[\s.-]?[A-Z](?![A-Z0-9])",
+            r"(?:[0-9XYZ](?:[ \t-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}"
+            r"|[XYZ][ \t.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
+            r"[ \t.-]?[A-Z](?![A-Z0-9ÁÉÍÓÚÜÑ])",
             re.IGNORECASE,
         ),
         is_valid_dni_nie,
@@ -181,8 +182,9 @@ _PATTERNS_UPPER: tuple[tuple[PiiEntityType, re.Pattern[str], Callable[[str], boo
         "DNI_NIE",
         re.compile(
             r"(?:(?<![A-Z0-9])|(?<=DNI)|(?<=NIF)|(?<=NIE))"
-            r"(?:[0-9XYZ](?:[\s-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}|[XYZ][\s.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
-            r"[\s.-]?[A-Z](?![A-Z0-9])"
+            r"(?:[0-9XYZ](?:[ \t-]?\d){7}|[0-9]{1,2}\.\d{3}\.\d{3}"
+            r"|[XYZ][ \t.-]?\d{1,4}\.\d{3}(?:\.\d{3})?)"
+            r"[ \t.-]?[A-Z](?![A-Z0-9ÁÉÍÓÚÜÑ])"
         ),
         is_valid_dni_nie,
     ),
@@ -219,6 +221,7 @@ _DIG_ALPHA_PRE_RE = re.compile(r"\d[\s.-]?[A-Z]")
 _CIF_PRE_RE = re.compile(r"[ABCDEFGHJNPQRSUVW][\s.-]?\d[\s.-]?\d")
 _TEL_PRE_RE = re.compile(r"[6789]\d{2}[\s.-]?\d{2}")
 _NON_DIGIT_RE = re.compile(r"\D")
+_ISO_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:\D|$)")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _HEX_LETTERS = frozenset("abcdefABCDEF")
 _INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
@@ -379,6 +382,8 @@ def redact_pii(text: str) -> RedactionResult:
             raw_value = cleaned[start:end]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
+            if entity_type == "DNI_NIE" and _ISO_DATE_PREFIX_RE.match(raw_value):
+                continue
             if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
                 continue
             if validator is not None and not validator(raw_value):
@@ -441,6 +446,8 @@ def contains_pii(text: str) -> bool:
             raw_value = cleaned[start:end]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
+            if entity_type == "DNI_NIE" and _ISO_DATE_PREFIX_RE.match(raw_value):
+                continue
             if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
                 continue
             if validator is None or validator(raw_value):
@@ -468,6 +475,8 @@ def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
             if validator is not None and not validator(raw_value):
                 continue
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
+                continue
+            if entity_type == "DNI_NIE" and _ISO_DATE_PREFIX_RE.match(raw_value):
                 continue
             if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
                 continue

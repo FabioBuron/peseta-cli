@@ -3018,14 +3018,11 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             "Modelos: pii-ner, extract (alias extract-0.5b), extract-1.5b y all.",
             "Directorio: --dir -> PESETA_MODELS_DIR -> XDG_DATA_HOME/peseta/models.",
         ),
-        profile_integration=(
-            "OnnxPiiMasker y `peseta redactar` autodetectan PESETA_MODELS_DIR/peseta-pii-ner "
-            "y XDG_DATA_HOME/peseta/models/peseta-pii-ner sin modificar SQLite."
-        ),
+        profile_integration=("OnnxPiiMasker y redactar detectan PESETA_MODELS_DIR o XDG."),
         privacy_and_fallback=(
-            "Allowlist cerrada HTTPS (huggingface.co, hf.co, *.hf.co, *.huggingface.co).",
-            "Descarga a .part con tope de bytes y os.replace() atómico tras SHA-256 exacto.",
-            "remove solo borra ficheros conocidos del registro; nunca borra carpetas ajenas.",
+            "Allowlist HTTPS: huggingface.co, hf.co, *.hf.co, *.huggingface.co.",
+            "Descarga a .part y os.replace() tras validar SHA-256.",
+            "remove solo borra ficheros del registro, nunca carpetas ajenas.",
         ),
         examples=(
             ("Ver estado de modelos y runtimes", "peseta models status --check-runtime --json"),
