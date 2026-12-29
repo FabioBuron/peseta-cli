@@ -891,6 +891,13 @@ skill_app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode=None,
 )
+models_app = typer.Typer(
+    cls=_PesetaHelpGroup,
+    name="models",
+    help="Descarga y verifica modelos locales opcionales (SHA-256).",
+    no_args_is_help=True,
+    rich_markup_mode=None,
+)
 hipoteca_app = typer.Typer(
     cls=_PesetaHelpGroup,
     name="hipoteca",
@@ -913,6 +920,7 @@ app.add_typer(hipoteca_app, name="hipoteca", rich_help_panel=_PANEL_MAIN)
 app.add_typer(perfil_app, name="perfil", rich_help_panel=_PANEL_PROFILE)
 app.add_typer(mcp_app, name="mcp", rich_help_panel=_PANEL_AGENTS)
 app.add_typer(skill_app, name="skill", rich_help_panel=_PANEL_AGENTS)
+app.add_typer(models_app, name="models", rich_help_panel=_PANEL_AGENTS)
 
 # Alias legacy ocultos (100% compatibles con v0.2.0)
 app.add_typer(electricity_app, name="electricity", hidden=True)
@@ -6216,6 +6224,279 @@ def install_skill_command(
         typer.echo(f"  - {path_str}")
 
 
+@models_app.command("status")
+def models_status_command(
+    models_dir: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Directorio raíz de modelos (override de PESETA_MODELS_DIR)."),
+    ] = None,
+    check_runtime: Annotated[
+        bool,
+        typer.Option(
+            "--check-runtime",
+            help="Comprueba Ollama y llama-server en loopback (timeout <= 1 s).",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
+) -> None:
+    """Muestra estado local (installed/partial/missing) y disponibilidad de runtimes."""
+    _ = no_input
+    import json as _json
+
+    from peseta_cli.ai.model_registry import (
+        ModelPathError,
+        get_models_status,
+        resolve_models_root_dir,
+    )
+    from peseta_cli.models_cmd import render_models_status_human
+    from peseta_core.privacy import assert_no_pii
+
+    use_json = _json_enabled(json_output)
+    try:
+        root_dir = resolve_models_root_dir(models_dir)
+        payload = get_models_status(root_dir=root_dir, check_runtime=check_runtime)
+    except ModelPathError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code=exc.code,
+            hint="Usa una ruta segura sin '..', bytes nulos ni enlaces simbólicos.",
+            json_output=use_json,
+            cause=exc,
+        )
+    text_json = _json.dumps(payload, ensure_ascii=False, indent=2)
+    assert_no_pii(text_json, context="peseta models status")
+    if use_json:
+        sys.stdout.write(text_json + "\n")
+        return
+    render_models_status_human(payload)
+
+
+@models_app.command("download")
+def models_download_command(
+    model: Annotated[
+        str,
+        typer.Argument(help="Modelo a descargar: pii-ner, extract, extract-1.5b o all."),
+    ] = "all",
+    models_dir: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Directorio raíz de modelos (override de PESETA_MODELS_DIR)."),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Re-descarga aunque el SHA-256 ya coincida en disco."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Muestra el plan sin escribir en disco ni usar red."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
+) -> None:
+    """Descarga modelos oficiales desde Hugging Face verificando SHA-256 exacto."""
+    _ = no_input
+    import json as _json
+
+    from peseta_cli.ai.model_registry import (
+        ModelChecksumMismatchError,
+        ModelDownloadBlockedError,
+        ModelDownloadFailedError,
+        ModelPathError,
+    )
+    from peseta_cli.models_cmd import render_models_download_human, run_models_download
+    from peseta_core.privacy import assert_no_pii
+
+    use_json = _json_enabled(json_output)
+    try:
+        payload = run_models_download(
+            model,
+            explicit_dir=models_dir,
+            force=force,
+            dry_run=dry_run,
+            json_output=use_json,
+        )
+    except (ValueError, ModelPathError) as exc:
+        err_code = exc.code if isinstance(exc, ModelPathError) else "INVALID_MODEL_TARGET"
+        _fail(
+            str(exc),
+            code=2,
+            error_code=err_code,
+            hint="Usa pii-ner, extract, extract-1.5b o all y una ruta segura sin '..'.",
+            json_output=use_json,
+            cause=exc,
+        )
+    except (ModelDownloadBlockedError, ModelChecksumMismatchError, ModelDownloadFailedError) as exc:
+        hint = (
+            "Solo se permiten descargas HTTPS desde huggingface.co / *.hf.co."
+            if isinstance(exc, ModelDownloadBlockedError)
+            else "Se ha eliminado el fichero temporal .part; reintenta la descarga."
+        )
+        _fail(
+            str(exc),
+            code=1,
+            error_code=exc.code,
+            hint=hint,
+            json_output=use_json,
+            cause=exc,
+        )
+    text_json = _json.dumps(payload, ensure_ascii=False, indent=2)
+    assert_no_pii(text_json, context="peseta models download")
+    if use_json:
+        sys.stdout.write(text_json + "\n")
+        return
+    render_models_download_human(payload)
+
+
+@models_app.command("verify")
+def models_verify_command(
+    model: Annotated[
+        str,
+        typer.Argument(help="Modelo a verificar: pii-ner, extract, extract-1.5b o all."),
+    ] = "all",
+    models_dir: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Directorio raíz de modelos (override de PESETA_MODELS_DIR)."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo."),
+    ] = False,
+) -> None:
+    """Recalcula el SHA-256 real en disco de los modelos solicitados."""
+    _ = no_input
+    import json as _json
+
+    from peseta_cli.ai.model_registry import (
+        ModelPathError,
+        resolve_models_root_dir,
+        verify_models,
+    )
+    from peseta_cli.models_cmd import render_models_verify_human
+    from peseta_core.privacy import assert_no_pii
+
+    use_json = _json_enabled(json_output)
+    try:
+        root_dir = resolve_models_root_dir(models_dir)
+        payload = verify_models(model, root_dir=root_dir)
+    except (ValueError, ModelPathError) as exc:
+        err_code = exc.code if isinstance(exc, ModelPathError) else "INVALID_MODEL_TARGET"
+        _fail(
+            str(exc),
+            code=2,
+            error_code=err_code,
+            hint="Usa pii-ner, extract, extract-1.5b o all y una ruta segura sin '..'.",
+            json_output=use_json,
+            cause=exc,
+        )
+    text_json = _json.dumps(payload, ensure_ascii=False, indent=2)
+    assert_no_pii(text_json, context="peseta models verify")
+    if use_json:
+        sys.stdout.write(text_json + "\n")
+    else:
+        render_models_verify_human(payload)
+    if not payload["ok"]:
+        raise typer.Exit(code=1)
+
+
+@models_app.command("remove")
+def models_remove_command(
+    model: Annotated[
+        str,
+        typer.Argument(help="Modelo a eliminar: pii-ner, extract, extract-1.5b o all."),
+    ],
+    models_dir: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Directorio raíz de modelos (override de PESETA_MODELS_DIR)."),
+    ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", help="Confirma el borrado sin preguntar."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emite JSON estricto en stdout."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Fuerza modo no interactivo (permite borrado)."),
+    ] = False,
+) -> None:
+    """Elimina exclusivamente los ficheros oficiales conocidos del registro."""
+    import json as _json
+
+    from peseta_cli.ai.model_registry import (
+        ModelPathError,
+        remove_models,
+        resolve_model_specs,
+        resolve_models_root_dir,
+    )
+    from peseta_cli.models_cmd import render_models_remove_human
+    from peseta_core.privacy import assert_no_pii
+
+    use_json = _json_enabled(json_output)
+    try:
+        resolve_model_specs(model)
+        root_dir = resolve_models_root_dir(models_dir)
+    except (ValueError, ModelPathError) as exc:
+        err_code = exc.code if isinstance(exc, ModelPathError) else "INVALID_MODEL_TARGET"
+        _fail(
+            str(exc),
+            code=2,
+            error_code=err_code,
+            hint="Usa pii-ner, extract, extract-1.5b o all y una ruta segura sin '..'.",
+            json_output=use_json,
+            cause=exc,
+        )
+
+    if not yes and not no_input:
+        if use_json or not _stdin_is_tty():
+            _fail(
+                "Se requiere confirmación explícita para eliminar modelos en modo no interactivo.",
+                code=2,
+                error_code="CONFIRMATION_REQUIRED",
+                hint="Añade --yes o --no-input para confirmar el borrado.",
+                json_output=use_json,
+            )
+        if not typer.confirm(f"¿Eliminar los archivos registrados de '{model}' en {root_dir}?"):
+            typer.echo("Operación cancelada.")
+            return
+
+    try:
+        payload = remove_models(model, root_dir=root_dir)
+    except ModelPathError as exc:
+        _fail(
+            str(exc),
+            code=2,
+            error_code=exc.code,
+            hint="No se eliminan symlinks ni rutas fuera del directorio de modelos.",
+            json_output=use_json,
+            cause=exc,
+        )
+    text_json = _json.dumps(payload, ensure_ascii=False, indent=2)
+    assert_no_pii(text_json, context="peseta models remove")
+    if use_json:
+        sys.stdout.write(text_json + "\n")
+        return
+    render_models_remove_human(payload)
+
+
 def _print_profile_summary(snapshot: "ProfileSnapshot") -> None:
     """Renderiza el perfil local en una tabla Rich limpia."""
     from rich.table import Table
@@ -7295,7 +7576,10 @@ def redactar_command(
             str(exc),
             code=1,
             error_code="AI_PIPELINE_ERROR",
-            hint="Verifica el endpoint local o los requisitos opcionales de peseta[ai].",
+            hint=(
+                "Verifica el endpoint local, los requisitos opcionales de peseta[ai] "
+                "o ejecuta 'peseta models download pii-ner'."
+            ),
             json_output=effective_json,
             cause=exc,
         )
@@ -7337,6 +7621,10 @@ def redactar_command(
         typer.echo(str(payload.get("redacted_text") or ""))
     for warn in payload.get("warnings") or ():
         console.print(f"[yellow]Aviso: {warn}[/yellow]")
+    if "layer2_ner" not in (payload.get("layers_applied") or ()):
+        console.print(
+            "[dim]Tip Capa 2 neural: ejecuta 'peseta models download pii-ner' con peseta[ai].[/dim]"
+        )
 
 
 @app.command("privacizar", hidden=True)

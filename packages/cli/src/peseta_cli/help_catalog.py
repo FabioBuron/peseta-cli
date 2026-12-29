@@ -24,6 +24,7 @@ VALID_COMMAND_NAMES: tuple[str, ...] = (
     "redactar",
     "mcp",
     "skill",
+    "models",
     "describe",
     "ayuda",
 )
@@ -78,7 +79,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "luz": CommandHelpSpec(
         name="luz",
         panel="Comandos principales",
-        summary="Simula tarifas eléctricas 2.0TD y potencia óptima (QR CNMC, PDF, CSV o manual).",
+        summary="Tarifas 2.0TD y potencia óptima (QR, PDF, CSV o manual).",
         description=(
             "Calcula el coste real al céntimo en 2.0TD desglosando potencia, energía P1/P2/P3, "
             "financiación y descuento de bono social, IEE histórico, alquiler e IVA/IGIC/IPSI. "
@@ -547,7 +548,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "gas": CommandHelpSpec(
         name="gas",
         panel="Comandos principales",
-        summary="Simula Gas Natural (peajes RL.1/RL.2/RL.3, TUR BOE, IEH e impuestos).",
+        summary="Gas Natural (RL.1/2/3, TUR BOE e IEH) y calefacción.",
         description=(
             "Simula el coste regulado y de mercado libre de Gas Natural aplicando el orden legal: "
             "término fijo, término variable, IEH (0,00234 EUR/kWh Península/Baleares), alquiler "
@@ -793,10 +794,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "ruta": CommandHelpSpec(
         name="ruta",
         panel="Comandos principales",
-        summary=(
-            "Optimiza paradas de repostaje o recarga EV en ruta "
-            "(ORIGEN DESTINO o URL de Google/Apple Maps)."
-        ),
+        summary="Repostaje o recarga EV (ciudades o URL Google/Apple Maps).",
         description=(
             "Calcula el coste neto real de cada estación o cargador DC (--ev) del corredor "
             "sumando energía/repostaje + desvío + valoración opcional del tiempo. "
@@ -1319,7 +1317,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "telco": CommandHelpSpec(
         name="telco",
         panel="Comandos principales",
-        summary="Optimiza combinaciones de fibra, fijo, móvil y streaming (17 operadores/OMVs).",
+        summary="Fibra, fijo, móvil y streaming (17 operadores/OMVs).",
         description=(
             "Evalúa de forma exacta y determinista (0 a 10 líneas móviles) paquetes "
             "convergentes de un solo operador frente a combinaciones divididas multioperador, "
@@ -1603,7 +1601,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "seguros": CommandHelpSpec(
         name="seguros",
         panel="Comandos principales",
-        summary="Audita pólizas PDF, compara renovaciones y genera bajas/reclamaciones LCS/DGSFP.",
+        summary="Pólizas PDF, renovaciones, franquicia y bajas LCS.",
         description=(
             "Compara prima, franquicia, capitales y exclusiones entre la póliza actual y "
             "1-3 presupuestos alternativos. Además incluye 'peseta seguros comparar' "
@@ -1762,7 +1760,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "perfil": CommandHelpSpec(
         name="perfil",
         panel="Perfil e Informes",
-        summary="Configura territorio, bono social, vehículo y potencia persistidos en SQLite.",
+        summary="Territorio, bono social, vehículo y potencia (SQLite).",
         description=(
             "Gestiona las preferencias locales no sensibles almacenadas en la tabla singleton "
             "`user_profile` (SQLite user_version=9). Permite consulta (`mostrar`), actualización "
@@ -2045,9 +2043,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "informe": CommandHelpSpec(
         name="informe",
         panel="Perfil e Informes",
-        summary=(
-            "Genera el informe ejecutivo consolidado (Luz, Gas, Ruta, Telco, Seguros e Hipoteca)."
-        ),
+        summary="Informe consolidado de las 6 verticales.",
         description=(
             "Consolida en un informe Markdown determinista el ahorro anual desglosado "
             "(tarifa eléctrica, ajuste de potencia, gas, telco y seguros) junto con ahorro "
@@ -2116,7 +2112,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "mcp": CommandHelpSpec(
         name="mcp",
         panel="Integraciones y Agentes",
-        summary="Servidor MCP stdio y configurador seguro de clientes (Claude, Cursor, etc.).",
+        summary="Servidor MCP stdio e instalador de clientes.",
         description=(
             "Expone las 10 tools MCP de peseta por transporte stdio limpio (sin logs ni prints "
             "contaminando stdout) e instala la configuración JSON mediante merge seguro con .bak."
@@ -2176,7 +2172,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "describe": CommandHelpSpec(
         name="describe",
         panel="Integraciones y Agentes",
-        summary="Introspección estructurada de comandos, defaults y JSON Schemas embebidos.",
+        summary="Comandos, defaults y JSON Schemas.",
         description=(
             "Expone en baja densidad de tokens el índice global (`peseta describe --json`) "
             "o la especificación exhaustiva de un comando concreto (`peseta describe COMANDO "
@@ -2232,7 +2228,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "ayuda": CommandHelpSpec(
         name="ayuda",
         panel="Integraciones y Agentes",
-        summary="Muestra la ayuda general o la guía detallada de un comando concreto.",
+        summary="Ayuda general o detalle por comando.",
         description=(
             "Punto de entrada de documentación progresiva: sin argumentos muestra la ayuda "
             "raíz; con COMANDO muestra flags, formatos autodetectados, integración con perfil "
@@ -2392,7 +2388,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "hipoteca": CommandHelpSpec(
         name="hipoteca",
         panel="Comandos principales",
-        summary="Analiza bonificaciones, amortización parcial y cambio hipotecario (BdE).",
+        summary="Bonificaciones, amortización y cambio hipotecario.",
         description=(
             "Optimiza hipotecas en España 100% en local y en Decimal exacto: "
             "`bonificaciones` evalúa todos los subconjuntos 2^k de productos vinculados; "
@@ -2804,7 +2800,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "skill": CommandHelpSpec(
         name="skill",
         panel="Integraciones y Agentes",
-        summary="Muestra o instala la Agent Skill oficial (SKILL.md) sin red.",
+        summary="Agent Skill oficial (SKILL.md), offline.",
         description=(
             "Gestiona la Agent Skill portable empaquetada dentro del paquete peseta "
             "(SKILL.md y references/cheatsheet.md) para agentes con acceso a terminal "
@@ -2886,7 +2882,7 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
     "redactar": CommandHelpSpec(
         name="redactar",
         panel="Perfil e Informes",
-        summary="Enmascara PII (fail-closed) y extrae campos en local.",
+        summary="Enmascara PII (fail-closed) y extrae campos.",
         description=(
             "Aplica el Escudo PII fail-closed en local (CUPS, DNI/NIE/CIF, IBAN, tarjetas "
             "Luhn, contratos/mandatos SEPA, titular, dirección postal con CP opcional y cajas "
@@ -3007,6 +3003,132 @@ COMMAND_SPECS: dict[str, CommandHelpSpec] = {
             ),
         ),
     ),
+    "models": CommandHelpSpec(
+        name="models",
+        panel="Integraciones y Agentes",
+        summary="Modelos locales opcionales (HF + SHA-256).",
+        description=(
+            "Gestiona los modelos locales opcionales oficiales alojados en Hugging Face "
+            "(pii-ner INT8 ONNX, extract 0.5B v2 Q4_K_M y extract-1.5B v2 Q8_0 opcional) "
+            "con allowlist HTTPS cerrada, descarga atómica .part y verificación SHA-256 exacta."
+        ),
+        legacy_aliases=(),
+        autodetected_formats=(
+            "Subcomandos: status, download, verify y remove.",
+            "Modelos: pii-ner, extract (alias extract-0.5b), extract-1.5b y all.",
+            "Directorio: --dir -> PESETA_MODELS_DIR -> XDG_DATA_HOME/peseta/models.",
+        ),
+        profile_integration=(
+            "OnnxPiiMasker y `peseta redactar` autodetectan PESETA_MODELS_DIR/peseta-pii-ner "
+            "y XDG_DATA_HOME/peseta/models/peseta-pii-ner sin modificar SQLite."
+        ),
+        privacy_and_fallback=(
+            "Allowlist cerrada HTTPS (huggingface.co, hf.co, *.hf.co, *.huggingface.co).",
+            "Descarga a .part con tope de bytes y os.replace() atómico tras SHA-256 exacto.",
+            "remove solo borra ficheros conocidos del registro; nunca borra carpetas ajenas.",
+        ),
+        examples=(
+            ("Ver estado de modelos y runtimes", "peseta models status --check-runtime --json"),
+            ("Descargar pii-ner y extract 0.5B", "peseta models download all --no-input"),
+            ("Verificar integridad SHA-256", "peseta models verify pii-ner --json"),
+            ("Eliminar un modelo", "peseta models remove extract-1.5b --yes"),
+        ),
+        exit_codes=(
+            (0, "Operación completada y SHA-256 verificado."),
+            (1, "Error de red, bloqueo SSRF, mismatch SHA-256 o verificación fallida."),
+            (2, "Modelo o ruta inválida, o falta confirmación --yes/--no-input en remove."),
+        ),
+        params=(
+            ParamHelpSpec(
+                name="model",
+                kind="argument",
+                flags=("MODEL",),
+                type="string",
+                required=False,
+                allowed_values=("pii-ner", "extract", "extract-0.5b", "extract-1.5b", "all"),
+                factory_default="all",
+                profile_field=None,
+                description="Selector de modelo (all incluye pii-ner y extract 0.5B).",
+            ),
+            ParamHelpSpec(
+                name="dir",
+                kind="option",
+                flags=("--dir",),
+                type="path | null",
+                required=False,
+                allowed_values=None,
+                factory_default=None,
+                profile_field=None,
+                description="Directorio raíz de modelos (override de PESETA_MODELS_DIR).",
+            ),
+            ParamHelpSpec(
+                name="check_runtime",
+                kind="option",
+                flags=("--check-runtime",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="En status, consulta Ollama y llama-server en loopback (<=1 s).",
+            ),
+            ParamHelpSpec(
+                name="force",
+                kind="option",
+                flags=("--force",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="En download, vuelve a descargar aunque SHA-256 ya coincida.",
+            ),
+            ParamHelpSpec(
+                name="dry_run",
+                kind="option",
+                flags=("--dry-run",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="En download, muestra el plan sin red ni escrituras.",
+            ),
+            ParamHelpSpec(
+                name="yes",
+                kind="option",
+                flags=("--yes",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="En remove, confirma el borrado sin prompt interactivo.",
+            ),
+            ParamHelpSpec(
+                name="json",
+                kind="option",
+                flags=("--json",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Emite JSON estricto en stdout.",
+            ),
+            ParamHelpSpec(
+                name="no_input",
+                kind="option",
+                flags=("--no-input",),
+                type="boolean",
+                required=False,
+                allowed_values=None,
+                factory_default=False,
+                profile_field=None,
+                description="Fuerza modo no interactivo.",
+            ),
+        ),
+    ),
 }
 
 
@@ -3018,6 +3140,7 @@ _KNOWN_NESTED_PARENTS: dict[str, frozenset[str]] = {
     "ruta": frozenset({"cerca"}),
     "mcp": frozenset({"serve", "config"}),
     "skill": frozenset({"show", "path", "install"}),
+    "models": frozenset({"status", "download", "verify", "remove"}),
 }
 
 

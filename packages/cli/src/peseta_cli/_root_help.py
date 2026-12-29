@@ -98,6 +98,7 @@ ROOT_HELP_PANELS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ),
             ("mcp", "Servidor MCP stdio e instalador seguro de configuración."),
             ("skill", "Skill portable (SKILL.md) e instalador para agentes."),
+            ("models", "Descarga y verifica modelos locales opcionales (SHA-256)."),
         ),
     ),
 )

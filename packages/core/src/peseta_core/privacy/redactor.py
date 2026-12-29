@@ -219,6 +219,8 @@ _DIG_ALPHA_PRE_RE = re.compile(r"\d[\s.-]?[A-Z]")
 _CIF_PRE_RE = re.compile(r"[ABCDEFGHJNPQRSUVW][\s.-]?\d[\s.-]?\d")
 _TEL_PRE_RE = re.compile(r"[6789]\d{2}[\s.-]?\d{2}")
 _NON_DIGIT_RE = re.compile(r"\D")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_HEX_LETTERS = frozenset("abcdefABCDEF")
 _INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 _INVISIBLE_TRANS = str.maketrans("", "", _INVISIBLE_CHARS)
 _SPACE_RE = re.compile(r"\s+")
@@ -251,6 +253,25 @@ def _load_allowlisted_sac_emails() -> frozenset[str]:
 def _is_allowlisted_corporate_email(raw_value: str) -> bool:
     """Devuelve True solo si el correo coincide exactamente con un SAC verificado."""
     return raw_value.lower() in _load_allowlisted_sac_emails()
+
+
+def _is_inside_sha256_hex(text: str, start: int, end: int) -> bool:
+    """Evita falsos positivos de TELEFONO dentro de un digest SHA-256 hexadecimal."""
+    lo = start
+    hi = end
+    length = len(text)
+    while lo > 0 and text[lo - 1] in _HEX_CHARS:
+        lo -= 1
+    while hi < length and text[hi] in _HEX_CHARS:
+        hi += 1
+    if hi - lo != 64:
+        return False
+    if lo > 0 and text[lo - 1].isalnum():
+        return False
+    if hi < length and text[hi].isalnum():
+        return False
+    hex_letter_count = sum(1 for ch in text[lo:hi] if ch in _HEX_LETTERS)
+    return hex_letter_count >= 8
 
 
 def _strip_invisible(text: str) -> str:
@@ -358,6 +379,8 @@ def redact_pii(text: str) -> RedactionResult:
             raw_value = cleaned[start:end]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
                 continue
+            if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
+                continue
             if validator is not None and not validator(raw_value):
                 continue
             occupied.append((start, end))
@@ -414,8 +437,11 @@ def contains_pii(text: str) -> bool:
     scan_text, active_patterns = _iter_candidate_patterns(cleaned)
     for entity_type, pattern, validator in active_patterns:
         for match in pattern.finditer(scan_text):
-            raw_value = cleaned[match.start() : match.end()]
+            start, end = match.span()
+            raw_value = cleaned[start:end]
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
+                continue
+            if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
                 continue
             if validator is None or validator(raw_value):
                 return True
@@ -442,6 +468,8 @@ def assert_no_pii(text: str, *, context: str = "outbound payload") -> str:
             if validator is not None and not validator(raw_value):
                 continue
             if entity_type == "EMAIL" and _is_allowlisted_corporate_email(raw_value):
+                continue
+            if entity_type == "TELEFONO" and _is_inside_sha256_hex(cleaned, start, end):
                 continue
             occupied.append((start, end))
             found_types.add(entity_type)

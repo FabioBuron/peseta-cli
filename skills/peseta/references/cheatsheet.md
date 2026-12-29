@@ -10,7 +10,7 @@ peseta describe ruta --json --compact
 # 2. Luz con CSV de distribuidora (el CUPS se descarta en local) + EV + solar
 peseta luz --csv curva.csv --km-mensuales-ev 1000 --potencia-cargador-kw 3.7 --placas-kwp 3.0 --zona-solar III --coste-instalacion-eur 4800 --json --no-input
 
-# 3. Gas natural y comparativa de calefacción (4 sistemas + payback)
+# 3. Gas natural y comparativa de calefacción (5 sistemas + payback)
 peseta gas --kwh 450 --dias 60 --json --no-input
 peseta gas calefaccion --m2 90 --zona-climatica D --aislamiento medio --sistema-actual gasoleo --coste-cambio-eur 8500 --json --no-input
 
@@ -31,6 +31,11 @@ peseta hipoteca amortizar --capital 150000 --meses 240 --tin 3,2 --importe 15000
 
 # 8. Informe consolidado desde SQLite local (ejecuta antes al menos una vertical)
 peseta informe --json --no-input
+
+# 9. Redactar PII en factura local y gestionar modelos opcionales (SHA-256)
+peseta redactar factura.txt --tipo luz --json --no-input
+peseta models status --json --no-input
+peseta models download pii-ner --json --no-input
 ```
 
 ## Alias útiles aceptados
@@ -38,7 +43,7 @@ peseta informe --json --no-input
 - Combustibles: `G95E5` (`gasolina`, `sinplomo`, `e5`), `G98E5`, `GOA` (`gasoleo`, `diesela`), `GOA+` (`gasoleo+`, `dieselpremium`), `GLP`.
 - Números españoles: decimales con coma (`3,2`, `50,25`) y miles con punto (`180.000`).
 - Flags frecuentes: `--actual`, `--penalizacion`, `--permanencia-meses`, `--evitar-peajes`, `--p1`, `--p2`, `--prima-todo-riesgo`, `--prima-franquicia`, `--prima-terceros`, `--meses`.
-- Calefacción: aislamiento `malo|medio|bueno` (también `low|medium|high`); sistema `gas|aerotermia|electrico|gasoleo`.
+- Calefacción: aislamiento `malo|medio|bueno` (también `low|medium|high`); sistema `gas|aerotermia|aire_aire|electrico|gasoleo`.
 
 ## Códigos de salida y modo demo
 
